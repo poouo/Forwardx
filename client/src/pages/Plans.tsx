@@ -1,4 +1,5 @@
 import { getFormatLocale } from "@/i18n";
+import TrafficCheckInSettingsDialog from "@/components/TrafficCheckInSettingsDialog";
 import { t as translateText } from "@/i18n";
 import DashboardLayout from "@/components/DashboardLayout";
 import UserSelect from "@/components/UserSelect";
@@ -654,6 +655,7 @@ export default function Plans() {
   const [planDialogTab, setPlanDialogTab] = useState<PlanDialogTab>("settings");
   const [assignOpen, setAssignOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [checkInSettingsOpen, setCheckInSettingsOpen] = useState(false);
   const [assignUserId, setAssignUserId] = useState("");
   const [assignPlanId, setAssignPlanId] = useState("");
   const [assignDurationDays, setAssignDurationDays] = useState("30");
@@ -1049,6 +1051,7 @@ export default function Plans() {
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight">{translateText("套餐管理")}</h1>
           </div>
           <div className="responsive-actions flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+            <Button variant="outline" onClick={() => setCheckInSettingsOpen(true)}>{translateText("签到设置")}</Button>
             <Button variant="outline" onClick={() => setSettingsOpen(true)}>
               <Settings2 className="mr-2 h-4 w-4" />{translateText("设置")}
             </Button>
@@ -1059,6 +1062,7 @@ export default function Plans() {
             </Button>
           </div>
         </div>
+        {checkInSettingsOpen && <TrafficCheckInSettingsDialog onClose={() => setCheckInSettingsOpen(false)} />}
 
         <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as PlanManageTab)} className="space-y-4">
           <SlidingTabsList items={PLAN_MANAGE_TAB_ITEMS} activeValue={activeTab} onValueChange={setActiveTab} ariaLabel={translateText("套餐管理")} minItemWidthRem={9.5} />

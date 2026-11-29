@@ -115,3 +115,133 @@ test("multi-pack purchases atomically charge total price and grant current-cycle
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("daily check-in rewards are atomic, scoped and expire according to their configured validity", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-traffic-check-in-"));
+  const script = String.raw`
+    import assert from "node:assert/strict";
+    import crypto from "node:crypto";
+    import path from "node:path";
+    import { mock } from "node:test";
+    import { pathToFileURL } from "node:url";
+    const url = file => pathToFileURL(path.join(process.cwd(), file)).href;
+    const runtime = await import(url("server/dbRuntime.ts"));
+    const schema = await import(url("server/dbSchema.ts"));
+    const billing = await import(url("server/repositories/billingRepository.ts"));
+    const { plansRouter } = await import(url("server/routers/plans.ts"));
+    const { CHECK_IN_MB_BYTES: MB } = await import(url("shared/trafficCheckIn.ts"));
+    const now = new Date("2026-09-30T23:59:59+08:00");
+    const startedAt = new Date("2026-09-05T00:00:00+08:00");
+    const expiresAt = new Date("2027-01-05T00:00:00+08:00");
+    const cycleEnd = new Date("2026-10-05T00:00:00+08:00");
+    const caller = (id, role) => plansRouter.createCaller({ user: { id, role, username: "check-in-" + id }, req: { headers: {}, socket: {} }, res: {} });
+    mock.timers.enable({ apis: ["Date"], now });
+    try {
+      await runtime.connectDatabase({ type: "sqlite", sqlite: { path: process.env.FORWARDX_TEST_DB } });
+      await schema.ensureDatabaseSchema();
+      for (const [id, role] of [[1, "user"], [2, "admin"], [3, "user"]]) {
+        await runtime.insertAndGetId("users", { id, username: "check-in-" + id, password: "unused", role });
+      }
+      for (const [id, trafficLimit] of [[1, 1000 * MB], [2, 1000 * MB], [3, 0]]) {
+        await runtime.insertAndGetId("subscription_plans", { id, name: "Plan " + id, trafficLimit, portCount: 0 });
+      }
+      for (const [id, userId, planId] of [[11, 1, 1], [12, 1, 1], [21, 1, 2], [31, 3, 3]]) {
+        await runtime.insertAndGetId("user_subscriptions", { id, userId, planId, status: "active", source: "balance", startedAt, expiresAt, nextTrafficResetAt: cycleEnd, createdAt: startedAt });
+      }
+      const admin = caller(2, "admin");
+      const user = caller(1, "user");
+      const noPlan = caller(3, "user");
+      const defaults = await admin.trafficCheckInSettings();
+      assert.equal(defaults.enabled, false);
+      assert.deepEqual(await user.trafficCheckInStatus(), { enabled: false, eligible: false, claimedToday: false });
+      await assert.rejects(() => user.claimTrafficCheckIn(), { code: "FORBIDDEN" });
+      const settings = { ...defaults, enabled: true, scope: "all", planIds: [1, 2, 3], tiers: [{ minMb: 100, maxMb: 100, weight: 10000 }] };
+      await assert.rejects(() => user.setTrafficCheckInSettings(settings), { code: "FORBIDDEN" });
+      for (const patch of [{ tiers: [] }, { tiers: [{ minMb: 100, maxMb: 100, weight: 9999 }] }, { planIds: [999] }, { scope: "specific" }]) {
+        await assert.rejects(() => admin.setTrafficCheckInSettings({ ...settings, ...patch }), { code: "BAD_REQUEST" });
+      }
+      await admin.setTrafficCheckInSettings(settings);
+      assert.equal((await user.trafficCheckInStatus()).eligible, true);
+      assert.equal((await noPlan.trafficCheckInStatus()).eligible, false);
+      await assert.rejects(() => noPlan.claimTrafficCheckIn(), { code: "FORBIDDEN" });
+      await runtime.executeRaw("CREATE TRIGGER fail_check_in BEFORE INSERT ON user_traffic_addons WHEN NEW.planId = 1 BEGIN SELECT RAISE(ABORT, 'forced claim failure'); END");
+      await assert.rejects(() => user.claimTrafficCheckIn(), /forced claim failure/);
+      assert.equal(await billing.getActiveUserTrafficAddonBytes(1), 0);
+      assert.equal((await user.trafficCheckInStatus()).claimedToday, false);
+      await runtime.executeRaw("DROP TRIGGER fail_check_in");
+      const claims = await Promise.allSettled([user.claimTrafficCheckIn(), user.claimTrafficCheckIn()]);
+      const success = claims.filter(claim => claim.status === "fulfilled");
+      const rejected = claims.filter(claim => claim.status === "rejected");
+      assert.equal(success.length, 1);
+      assert.equal(rejected[0].reason.code, "CONFLICT");
+      const rewards = success[0].value.rewards;
+      assert.deepEqual(rewards.map(reward => reward.subscriptionId).sort((a, b) => a - b), [12, 21]);
+      assert.ok(rewards.every(reward => reward.trafficBytes === 100 * MB && reward.expiresAt.getTime() === cycleEnd.getTime()));
+      const listing = await user.mySubscriptions();
+      const rewarded = listing.find(subscription => subscription.id === 21);
+      assert.equal(rewarded.checkInTrafficAddonBytes, 100 * MB);
+      assert.equal(rewarded.purchasedTrafficAddonBytes, 0);
+      assert.equal(rewarded.grantedTrafficAddonBytes, 0);
+      assert.equal(rewarded.activeTrafficAddonBytes, 100 * MB);
+
+      mock.timers.tick(1000);
+      assert.equal((await user.trafficCheckInStatus()).claimedToday, false, "a new day starts at Beijing midnight");
+      const fixed = { ...settings, scope: "random", validity: { kind: "months", months: 2 } };
+      await admin.setTrafficCheckInSettings(fixed);
+      const { rewards: randomRewards } = await user.claimTrafficCheckIn();
+      assert.equal(randomRewards.length, 1);
+      assert.ok([12, 21].includes(randomRewards[0].subscriptionId));
+      assert.equal(randomRewards[0].expiresAt.toISOString(), "2026-11-30T16:00:00.000Z");
+      const [userRow] = await runtime.queryRaw("SELECT trafficLimit, balanceCents FROM users WHERE id = 1");
+      assert.equal(userRow.trafficLimit, 3300 * MB);
+      assert.equal(userRow.balanceCents, 0);
+
+      mock.timers.setTime(cycleEnd.getTime() + 1000);
+      await billing.settleSubscriptionTrafficCyclesForUser(1);
+      assert.equal(await billing.getActiveUserTrafficAddonBytes(1), 100 * MB, "a cycle reset leaves the fixed-duration reward intact");
+      const single = { ...settings, scope: "specific", planIds: [2] };
+      await admin.setTrafficCheckInSettings(single);
+      assert.deepEqual((await user.claimTrafficCheckIn()).rewards.map(reward => reward.subscriptionId), [21]);
+      await admin.setTrafficCheckInSettings({ ...single, enabled: false });
+      assert.equal((await user.trafficCheckInStatus()).enabled, false);
+      await assert.rejects(() => user.claimTrafficCheckIn(), { code: "FORBIDDEN" });
+      assert.equal(await billing.getActiveUserTrafficAddonBytes(1), 200 * MB, "disabling claims preserves earned credit");
+      await admin.setTrafficCheckInSettings(single);
+      await assert.rejects(() => user.claimTrafficCheckIn(), { code: "CONFLICT" });
+
+      mock.timers.setTime(randomRewards[0].expiresAt.getTime());
+      await billing.expireDueTrafficAddons(1);
+      assert.equal(await billing.getActiveUserTrafficAddonBytes(1), 0);
+
+      await runtime.insertAndGetId("user_subscriptions", { id: 32, userId: 3, planId: 2, status: "active", startedAt, expiresAt });
+      await admin.setTrafficCheckInSettings({ ...single, tiers: [
+        { minMb: 100, maxMb: 400, weight: 6000 },
+        { minMb: 400, maxMb: 800, weight: 3000 },
+        { minMb: 800, maxMb: 1200, weight: 1000 },
+      ] });
+      const random = mock.method(crypto, "randomInt", (min, max) => {
+        if (max === undefined) {
+          assert.equal(min, 10000);
+          return 6000;
+        }
+        assert.deepEqual([min, max], [400, 801]);
+        return 684;
+      });
+      const weighted = await noPlan.claimTrafficCheckIn();
+      random.mock.restore();
+      assert.deepEqual(weighted.rewards.map(reward => reward.trafficBytes), [684 * MB]);
+    } finally {
+      mock.timers.reset();
+      await runtime.closeDatabase();
+    }
+  `;
+  try {
+    const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], {
+      cwd: process.cwd(), encoding: "utf8", timeout: 60_000,
+      env: { ...process.env, DATABASE_TYPE: "sqlite", FORWARDX_TEST_DB: path.join(directory, "check-in.db"), FORWARDX_LOG_DIR: path.join(directory, "logs") },
+    });
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

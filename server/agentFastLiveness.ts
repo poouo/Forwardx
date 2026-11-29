@@ -251,6 +251,14 @@ export class AgentFastLivenessTracker {
     return !!hostId && this.hosts.get(hostId)?.confirmedOffline === true;
   }
 
+  confirmedOfflineHostIds() {
+    const ids: number[] = [];
+    for (const [hostId, state] of this.hosts) {
+      if (state.confirmedOffline) ids.push(hostId);
+    }
+    return ids;
+  }
+
   isCurrentTransition(hostIdValue: unknown, transitionEpochValue: unknown, confirmedOffline?: boolean) {
     const hostId = positiveHostId(hostIdValue);
     const transitionEpoch = Number(transitionEpochValue);
@@ -370,6 +378,10 @@ export function subscribeAgentFastLiveness(
 
 export function isAgentFastLivenessConfirmedOffline(hostId: unknown) {
   return agentFastLivenessTracker.isConfirmedOffline(hostId);
+}
+
+export function getConfirmedOfflineHostIds() {
+  return agentFastLivenessTracker.confirmedOfflineHostIds();
 }
 
 export function getAgentFastLivenessState(hostId: unknown) {

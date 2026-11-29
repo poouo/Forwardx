@@ -30,6 +30,7 @@ import HostDeleteDialog from "@/components/hosts/HostDeleteDialog";
 import HostStatusNotificationSetting from "@/components/hosts/HostStatusNotificationSetting";
 import HostAgentPanelUrlSetting from "@/components/hosts/HostAgentPanelUrlSetting";
 import { normalizeAgentPanelUrl } from "@shared/agentPanelUrl";
+import { normalizeHostCountryOverride } from "@shared/hostCountry";
 import HostReminderSettings from "@/components/hosts/HostReminderSettings";
 import HostTrafficShutdownSetting from "@/components/hosts/HostTrafficShutdownSetting";
 import HostAddressSelectors from "@/components/hosts/HostAddressSelectors";
@@ -117,6 +118,7 @@ import {
   Gauge,
   AlertTriangle,
   Filter,
+  FolderOpen,
   Loader2,
   MemoryStick,
   RefreshCw,
@@ -364,7 +366,9 @@ function renderHostGlobeTooltip(point: HostGlobePoint) {
     status: point.statusText,
     rows: [
       { label: translateText("地址"), value: point.addressText },
-      { label: translateText("地区"), value: point.regionText || translateText("地区获取中") },
+      { label: translateText("地区"), value: point.host.geoLocationApproximate
+        ? `${point.regionText} · ${translateText("国家或地区级近似位置")}`
+        : point.regionText || translateText("地区获取中") },
       { label: translateText("系统"), value: point.host.osInfo || translateText("系统信息未上报") },
       { label: "Agent", value: point.host.agentVersion ? `v${point.host.agentVersion}` : translateText("未上报") },
     ],
@@ -547,6 +551,8 @@ type HostFormData = {
   agentPanelUrl: string;
   name: string;
   ip: string;
+  countryOverrideEnabled: boolean;
+  countryOverrideCode: string;
   hostType: "master" | "slave";
   networkInterface: string;
   entryIp: string;
@@ -591,6 +597,8 @@ const defaultFormData: HostFormData = {
   agentPanelUrl: "",
   name: "",
   ip: "",
+  countryOverrideEnabled: false,
+  countryOverrideCode: "",
   hostType: "slave",
   networkInterface: "",
   entryIp: "",
@@ -1181,54 +1189,49 @@ function hostMatchesTextFilter(host: any, query: string) {
   return tokens.every((token) => haystack.includes(token));
 }
 
+type HostCategory = "offline" | "ungrouped";
+type HostGroupFilter = number | "all" | HostCategory;
+
 function HostGroupFilterBar({
   groups,
   totalHosts,
   groupCounts,
+  categoryCounts,
   selectedGroupId,
   onSelectGroup,
 }: {
   groups: HostGroupView[];
   totalHosts: number;
   groupCounts: Record<number, number>;
-  selectedGroupId: number | "all";
-  onSelectGroup: (groupId: number | "all") => void;
+  categoryCounts?: Record<HostCategory, number>;
+  selectedGroupId: HostGroupFilter;
+  onSelectGroup: (groupId: HostGroupFilter) => void;
 }) {
-  const enabledGroups = useMemo(
-    () => [...(groups || [])]
-      .filter((group) => group.isEnabled !== false)
-      .sort(compareHostGroupDisplayOrder),
-    [groups],
-  );
-  if (enabledGroups.length === 0) return null;
   const chipClass = (active: boolean) => [
     "inline-flex h-9 shrink-0 items-center gap-2 rounded-md border px-3 text-sm transition-colors",
     active
       ? "border-chart-1/35 bg-chart-1/10 text-chart-1 shadow-sm"
       : "border-border/45 bg-card/60 text-muted-foreground hover:bg-muted/45 hover:text-foreground",
   ].join(" ");
-  const countForGroup = (group: HostGroupView) => Number(groupCounts[Number(group.id)] || 0);
+  const filters = [
+    { id: "all" as const, label: translateText("全部"), count: totalHosts, icon: Server },
+    ...groups.map((group) => ({ id: Number(group.id), label: group.name, count: groupCounts[Number(group.id)] ?? 0, icon: FolderKanban })),
+    { id: "offline" as const, label: translateText("离线"), count: categoryCounts?.offline, icon: XCircle },
+    { id: "ungrouped" as const, label: translateText("未分组"), count: categoryCounts?.ungrouped, icon: FolderOpen },
+  ];
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-border/40 bg-card/50 p-2 backdrop-blur-md">
-      <button type="button" className={chipClass(selectedGroupId === "all")} onClick={() => onSelectGroup("all")}>
-        <Server className="h-3.5 w-3.5" />
-        <span>{translateText("全部")}</span>
-        <span className={cn("rounded px-1.5 py-0.5 text-[11px] tabular-nums", selectedGroupId === "all" ? "bg-chart-1/15 text-chart-1" : "bg-background/70 text-muted-foreground")}>{totalHosts}</span>
-      </button>
-      {enabledGroups.map((group) => (
-        <button
-          key={group.id}
-          type="button"
-          className={chipClass(selectedGroupId === Number(group.id))}
-          onClick={() => onSelectGroup(Number(group.id))}
-          title={group.name}
-        >
-          <FolderKanban className="h-3.5 w-3.5" />
-          <span className="max-w-[160px] truncate">{group.name}</span>
-          <span className={cn("rounded px-1.5 py-0.5 text-[11px] tabular-nums", selectedGroupId === Number(group.id) ? "bg-chart-1/15 text-chart-1" : "bg-background/70 text-muted-foreground")}>{countForGroup(group)}</span>
-        </button>
-      ))}
+      {filters.map(({ id, label, count, icon: Icon }) => {
+        const active = selectedGroupId === id;
+        return (
+          <button key={id} type="button" aria-pressed={active} className={chipClass(active)} onClick={() => onSelectGroup(id)} title={label}>
+            <Icon aria-hidden="true" className="h-3.5 w-3.5" />
+            <span className="max-w-[160px] truncate">{label}</span>
+            {count !== undefined && <span className={cn("rounded px-1.5 py-0.5 text-[11px] tabular-nums", active ? "bg-chart-1/15 text-chart-1" : "bg-background/70 text-muted-foreground")}>{count}</span>}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -1249,7 +1252,7 @@ function HostsContent() {
     defaultValue: "hosts",
     storageKey: HOST_MANAGE_TAB_STORAGE_KEY,
   });
-  const [selectedHostGroupId, setSelectedHostGroupId] = useState<number | "all">("all");
+  const [selectedHostGroupId, setSelectedHostGroupId] = useState<HostGroupFilter>("all");
   const [hostGroupCreateSignal, setHostGroupCreateSignal] = useState(0);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [summaryCollapsed, setSummaryCollapsed] = useSummaryCollapsed("hosts");
@@ -1270,7 +1273,10 @@ function HostsContent() {
     setHostPageSize(nextPageSize);
     storeHostPageSize(nextPageSize);
   };
-  const hostListRefreshInterval = visiblePollingInterval("slow", pageVisible);
+  const hostGroupId = typeof selectedHostGroupId === "number" ? selectedHostGroupId : null;
+  const hostCategory = typeof selectedHostGroupId === "string" && selectedHostGroupId !== "all" ? selectedHostGroupId : undefined;
+  const hostFilter = { search: hostSearchQuery, groupId: hostGroupId, category: hostCategory };
+  const hostListRefreshInterval = visiblePollingInterval(hostCategory === "offline" ? "fast" : "slow", pageVisible);
   const managementCountsQuery = trpc.hosts.managementCounts.useQuery(undefined, {
     enabled: user?.role === "admin",
     staleTime: 25_000,
@@ -1278,10 +1284,9 @@ function HostsContent() {
     refetchOnWindowFocus: true,
   });
   const hostPageQuery = trpc.hosts.listPage.useQuery({
+    ...hostFilter,
     page: hostPageRequest.page,
     pageSize: hostPageSize,
-    search: hostSearchQuery,
-    groupId: selectedHostGroupId === "all" ? null : Number(selectedHostGroupId),
   }, {
     enabled: activeManageTab === "hosts",
     refetchInterval: adaptivePollingInterval(hostListRefreshInterval),
@@ -1289,6 +1294,7 @@ function HostsContent() {
     staleTime: 25_000,
     placeholderData: (previousData) => previousData,
   });
+  const isHostCategoryLoading = !!hostCategory && hostPageQuery.isPlaceholderData;
   const hostPageFilterKey = `${selectedHostGroupId}:${hostSearchQuery.trim()}`;
   const previousHostPageFilterKey = useRef(hostPageFilterKey);
   useEffect(() => {
@@ -1299,16 +1305,16 @@ function HostsContent() {
 
   const isHostMapView = activeManageTab === "hosts" && (viewMode === "map" || viewMode === "flat-map");
   const hostMapQuery = trpc.hosts.mapPoints.useInfiniteQuery({
+    ...hostFilter,
     limit: 100,
-    search: hostSearchQuery,
-    groupId: selectedHostGroupId === "all" ? null : Number(selectedHostGroupId),
   }, {
     enabled: isHostMapView,
     initialCursor: 0,
     getNextPageParam: (lastPage) => lastPage.nextCursor,
     staleTime: 25_000,
     refetchOnWindowFocus: false,
-    placeholderData: (previousData) => previousData,
+    refetchInterval: adaptivePollingInterval(hostCategory === "offline" ? hostListRefreshInterval : false),
+    placeholderData: (previousData) => hostCategory ? undefined : previousData,
   });
   const mapHosts = useMemo<any[]>(
     () => hostMapQuery.data?.pages.flatMap((page) => page.items as any[]) || [],
@@ -1344,12 +1350,12 @@ function HostsContent() {
     ? mapHosts
     : needsFullHostList
       ? fullHostQuery.data
-      : hostPageQuery.data?.items) as any[] | undefined;
+      : isHostCategoryLoading ? undefined : hostPageQuery.data?.items) as any[] | undefined;
   const isLoading = isHostMapView
     ? hostMapQuery.isLoading
     : needsFullHostList
       ? fullHostQuery.isLoading
-      : hostPageQuery.isLoading;
+      : hostPageQuery.isLoading || isHostCategoryLoading;
   const isError = isHostMapView
     ? hostMapQuery.isError
     : needsFullHostList
@@ -1432,7 +1438,7 @@ function HostsContent() {
   const [optimisticHostOrder, setOptimisticHostOrder] = useState<number[] | null>(null);
   const displayHosts = useMemo<any[]>(() => {
     const merged = baseDisplayHosts.map((host: any) => {
-      const status = hostStatusById.get(Number(host?.id));
+      const status = hostCategory === "offline" ? undefined : hostStatusById.get(Number(host?.id));
       return status ? { ...host, ...status } : host;
     });
     if (!optimisticHostOrder) return merged;
@@ -1441,9 +1447,9 @@ function HostsContent() {
     // filtering moved on) so it can never hide or duplicate a row.
     if (merged.length !== rank.size || merged.some((host: any) => !rank.has(Number(host.id)))) return merged;
     return merged.sort((a: any, b: any) => Number(rank.get(Number(a.id))) - Number(rank.get(Number(b.id))));
-  }, [baseDisplayHosts, hostStatusById, optimisticHostOrder]);
+  }, [baseDisplayHosts, hostCategory, hostStatusById, optimisticHostOrder]);
   const hasDisplayHosts = displayHosts.length > 0 || Number(hostPageQuery.data?.totalItems || 0) > 0;
-  const isInitialLoadingWithoutCache = isLoading && !hasDisplayHosts;
+  const isInitialLoadingWithoutCache = isLoading && (!hasDisplayHosts || !!hostCategory);
   const [manageFilterStats, setManageFilterStats] = useState<Record<HostManageTab, HostManageFilterStats>>({
     hosts: { filtered: 0, total: 0 },
     groups: { filtered: 0, total: 0 },
@@ -1480,13 +1486,11 @@ function HostsContent() {
     [hostGroups],
   );
   const selectedHostGroup = useMemo(
-    () => selectedHostGroupId === "all"
-      ? null
-      : enabledHostGroups.find((group) => Number(group.id) === Number(selectedHostGroupId)) || null,
-    [enabledHostGroups, selectedHostGroupId],
+    () => enabledHostGroups.find((group) => Number(group.id) === hostGroupId) || null,
+    [enabledHostGroups, hostGroupId],
   );
   const groupFilteredDisplayHosts = useMemo(() => {
-    if (!usesFullHostDisplay) return displayHosts;
+    if (!usesFullHostDisplay || hostCategory) return displayHosts;
     const hostsById = new Map(displayHosts.map((host: any) => [Number(host.id), host]));
     if (selectedHostGroupId !== "all") {
       return hostGroupHostIds(selectedHostGroup)
@@ -1511,14 +1515,14 @@ function HostsContent() {
       orderedHosts.push(host);
     }
     return orderedHosts;
-  }, [displayHosts, enabledHostGroups, selectedHostGroup, selectedHostGroupId, usesFullHostDisplay]);
+  }, [displayHosts, enabledHostGroups, hostCategory, selectedHostGroup, selectedHostGroupId, usesFullHostDisplay]);
   const normalizedHostSearchQuery = hostSearchQuery.trim().toLowerCase();
   const isHostTextFiltered = normalizedHostSearchQuery.length > 0;
   const filteredDisplayHosts = useMemo(() => {
-    if (!usesFullHostDisplay) return groupFilteredDisplayHosts;
+    if (!usesFullHostDisplay || hostCategory) return groupFilteredDisplayHosts;
     if (!normalizedHostSearchQuery) return groupFilteredDisplayHosts;
     return groupFilteredDisplayHosts.filter((host: any) => hostMatchesTextFilter(host, normalizedHostSearchQuery));
-  }, [groupFilteredDisplayHosts, normalizedHostSearchQuery, usesFullHostDisplay]);
+  }, [groupFilteredDisplayHosts, hostCategory, normalizedHostSearchQuery, usesFullHostDisplay]);
   const activeManageSearchQuery = manageSearchQueries[activeManageTab];
   const activeManageFilterConfig = HOST_MANAGE_FILTER_CONFIG[activeManageTab];
   const activeManageFilterStats = activeManageTab === "hosts"
@@ -1528,14 +1532,10 @@ function HostsContent() {
       }
     : manageFilterStats[activeManageTab];
   const hasFilteredDisplayHosts = filteredDisplayHosts.length > 0;
-  const isHostGroupFiltered = selectedHostGroupId !== "all";
-  const { data: hostSummary, isLoading: isHostSummaryLoading } = trpc.hosts.summary.useQuery({
-    search: hostSearchQuery,
-    groupId: selectedHostGroupId === "all" ? null : Number(selectedHostGroupId),
-  }, {
+  const { data: hostSummary, isLoading: isHostSummaryLoading } = trpc.hosts.summary.useQuery(hostFilter, {
     enabled: activeManageTab === "hosts",
     refetchInterval: adaptivePollingInterval(hostLiveRefreshInterval || pollingInterval("slow")),
-    placeholderData: (previousData) => previousData,
+    placeholderData: (previousData) => hostCategory ? undefined : previousData,
   });
   const effectiveHostSummary = hostSummary;
   const isEffectiveHostSummaryLoading = isHostSummaryLoading;
@@ -1588,10 +1588,10 @@ function HostsContent() {
   }, [activeManageTab, setActiveManageTab, user?.role]);
 
   useEffect(() => {
-    if (selectedHostGroupId === "all" || isHostGroupsLoading) return;
-    const stillVisible = enabledHostGroups.some((group) => Number(group.id) === Number(selectedHostGroupId));
+    if (hostGroupId === null || isHostGroupsLoading) return;
+    const stillVisible = enabledHostGroups.some((group) => Number(group.id) === hostGroupId);
     if (!stillVisible) setSelectedHostGroupId("all");
-  }, [enabledHostGroups, isHostGroupsLoading, selectedHostGroupId]);
+  }, [enabledHostGroups, hostGroupId, isHostGroupsLoading]);
 
   const createMutation = trpc.hosts.create.useMutation({
     onSuccess: () => {
@@ -1614,6 +1614,7 @@ function HostsContent() {
       utils.hosts.options.invalidate();
       utils.hosts.listPage.invalidate();
       utils.hosts.mapPoints.invalidate();
+      utils.hosts.getById.invalidate();
       utils.hosts.summary.invalidate();
       setShowDialog(false);
       resetForm();
@@ -1737,6 +1738,8 @@ function HostsContent() {
       agentPanelUrl: host.agentPanelUrl || "",
       name: host.name,
       ip: host.ip,
+      countryOverrideEnabled: !!host.geoCountryCodeOverride,
+      countryOverrideCode: host.geoCountryCodeOverride || "",
       hostType: host.hostType,
       networkInterface: host.networkInterface || "",
       entryIp: host.entryIp || "",
@@ -1810,6 +1813,12 @@ function HostsContent() {
     const entry = (form.entryIp || "").trim();
     const tunnelEntry = (form.tunnelEntryIp || "").trim();
     if (!name) { toast.error(translateText("请输入主机名称")); return; }
+    const countryOverride = form.countryOverrideEnabled ? normalizeHostCountryOverride(form.countryOverrideCode) : null;
+    if (user?.role === "admin" && form.countryOverrideEnabled && !countryOverride) {
+      setHostDialogTab("basic");
+      toast.error(translateText("请输入有效的两位国家或地区代码"));
+      return;
+    }
     if (name.length > 128) { toast.error(translateText("主机名称不能超过 128 个字符")); return; }
     if (entry.length > 253) { toast.error(translateText("入口 IP / 域名不能超过 253 个字符")); return; }
     if (tunnelEntry.length > 128) { toast.error(translateText("内网地址不能超过 128 个字符")); return; }
@@ -1919,6 +1928,7 @@ function HostsContent() {
         id: editingId,
         preferredIpv4: form.preferredIpv4 || null,
         preferredIpv6: form.preferredIpv6 || null,
+        geoCountryCodeOverride: user?.role === "admin" ? countryOverride : undefined,
         name,
         hostType: form.hostType,
         networkInterface: ni || null,
@@ -1935,6 +1945,7 @@ function HostsContent() {
       createMutation.mutate({
         name,
         ip,
+        geoCountryCodeOverride: countryOverride,
         hostType: form.hostType,
         networkInterface: ni || undefined,
         entryIp: entry || undefined,
@@ -1953,10 +1964,7 @@ function HostsContent() {
   const displayedHostTotal = Number(hostPageQuery.data?.totalItems ?? (isHostMapView ? mapHostTotal : filteredDisplayHosts.length));
   const updateCount = Number(hostPageQuery.data?.outdatedItems || 0);
   const onlineOutdatedCount = Number(hostPageQuery.data?.onlineOutdatedItems || 0);
-  const bulkUpgradeCandidateQuery = trpc.hosts.upgradeCandidates.useQuery({
-    search: hostSearchQuery,
-    groupId: selectedHostGroupId === "all" ? null : Number(selectedHostGroupId),
-  }, {
+  const bulkUpgradeCandidateQuery = trpc.hosts.upgradeCandidates.useQuery(hostFilter, {
     enabled: bulkUpgradeDialogOpen,
     staleTime: 5_000,
     refetchOnWindowFocus: false,
@@ -1968,9 +1976,10 @@ function HostsContent() {
   const offlineUpgradeableHostCount = Number(
     bulkUpgradeCandidateQuery.data?.offlineItems ?? hostPageQuery.data?.offlineUpgradeableItems ?? 0,
   );
-  const hostPagination = useServerPagination<any>(usesFullHostDisplay ? [] : filteredDisplayHosts, Number(hostPageQuery.data?.totalItems || 0), hostPageRequest, {
+  const hostPageItems = isHostMapView ? hostPageQuery.data?.items ?? [] : filteredDisplayHosts;
+  const hostPagination = useServerPagination<any>(hostPageItems, Number(hostPageQuery.data?.totalItems || 0), hostPageRequest, {
     pageSize: hostPageSize,
-    isReady: !hostPageQuery.isLoading && !!hostPageQuery.data,
+    isReady: !hostPageQuery.isLoading && !isHostCategoryLoading && !!hostPageQuery.data,
   });
   const pagedHosts = hostPagination.items;
   const pagedHostIds = useMemo(
@@ -2018,7 +2027,6 @@ function HostsContent() {
     onError: (err) => toast.error(err.message || translateText("更新分组主机顺序失败")),
   });
   const hostReorderPending = reorderHostsMutation.isPending || reorderHostGroupMembersMutation.isPending;
-  const hostSortGroupId = selectedHostGroupId === "all" ? null : Number(selectedHostGroupId);
   const hostSortMode: "hosts" | "group" | null = selectedHostGroupId !== "all" && selectedHostGroup
     ? "group"
     : selectedHostGroupId === "all" && enabledHostGroups.length === 0 && !(user?.role === "admin" && isHostGroupsLoading)
@@ -2038,7 +2046,7 @@ function HostsContent() {
     // One reorder at a time, otherwise two overlapping writes can land out of order.
     disabled: !hostSortingEnabled || hostPageQuery.isPlaceholderData || hostReorderPending,
     onReorder: (nextHosts) => {
-      const groupSortId = hostSortMode === "group" ? hostSortGroupId : null;
+      const groupSortId = hostSortMode === "group" ? hostGroupId : null;
       if (!groupSortId && hostSortMode !== "hosts") return;
       const hostIds = nextHosts.map((host: any) => Number(host.id)).filter((id) => Number.isInteger(id) && id > 0);
       const startIndex = (hostPagination.currentPage - 1) * hostPagination.pageSize;
@@ -2559,9 +2567,10 @@ function HostsContent() {
         {user?.role === "admin" && (
           <div data-theme-part="hosts-groups" style={themeSectionStyle("groups")}>
           <HostGroupFilterBar
-            groups={hostGroups as HostGroupView[]}
+            groups={enabledHostGroups}
             totalHosts={Number(hostPageQuery.data?.scopeTotalItems || 0)}
             groupCounts={(hostPageQuery.data?.groupCounts || {}) as Record<number, number>}
+            categoryCounts={hostPageQuery.data?.categoryCounts}
             selectedGroupId={selectedHostGroupId}
             onSelectGroup={setSelectedHostGroupId}
           />
@@ -2752,10 +2761,15 @@ function HostsContent() {
               <div className="h-16 w-16 rounded-2xl bg-muted/30 flex items-center justify-center mb-4">
                 <Server className="h-8 w-8 opacity-40" />
               </div>
-              <p className="text-lg font-medium">{isHostTextFiltered ? translateText("未找到匹配主机") : isHostGroupFiltered ? translateText("当前分组暂无主机") : translateText("暂无主机")}</p>
-              <p className="text-sm mt-1 text-muted-foreground/80">
-                {isHostTextFiltered ? translateText("调整筛选内容或清空搜索") : isHostGroupFiltered ? translateText("可以在分组管理中为该分组添加主机") : user?.role === "admin" ? translateText("点击添加主机，复制统一安装指令") : translateText("请联系管理员添加主机")}
+              <p className="text-lg font-medium">
+                {isHostTextFiltered ? translateText("未找到匹配主机")
+                  : hostCategory === "offline" ? translateText("暂无离线主机")
+                  : hostCategory === "ungrouped" ? translateText("暂无未分组主机")
+                  : hostGroupId !== null ? translateText("当前分组暂无主机") : translateText("暂无主机")}
               </p>
+              {(isHostTextFiltered || !hostCategory) && <p className="text-sm mt-1 text-muted-foreground/80">
+                {isHostTextFiltered ? translateText("调整筛选内容或清空搜索") : hostGroupId !== null ? translateText("可以在分组管理中为该分组添加主机") : user?.role === "admin" ? translateText("点击添加主机，复制统一安装指令") : translateText("请联系管理员添加主机")}
+              </p>}
             </div>
           </CardContent>
         </Card>
@@ -3065,6 +3079,21 @@ function HostsContent() {
                     </div>
                   </div>
                   <HostAddressSelectors host={displayHosts.find((host: any) => host.id === editingId)} preferredIpv4={form.preferredIpv4} preferredIpv6={form.preferredIpv6} onChange={(field, value) => setForm(previous => ({ ...previous, [field]: value }))} />
+                  {user?.role === "admin" && <div className="space-y-2 rounded-md bg-muted/35 px-3 py-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <Label htmlFor="host-country-override" className="text-sm font-medium">{translateText("手动修正国家或地区")}</Label>
+                      <Switch id="host-country-override" checked={form.countryOverrideEnabled} onCheckedChange={countryOverrideEnabled => setForm(previous => ({ ...previous, countryOverrideEnabled }))} />
+                    </div>
+                    {form.countryOverrideEnabled && <div className="flex flex-wrap items-center gap-2">
+                      <Label htmlFor="host-country-code" className="text-xs">{translateText("国家或地区代码")}</Label>
+                      <Input id="host-country-code" className="h-8 w-24 font-mono uppercase" placeholder="CN" autoCapitalize="characters"
+                        autoComplete="off" spellCheck={false} maxLength={8} aria-describedby="host-country-override-hint"
+                        value={form.countryOverrideCode} onChange={event => setForm(previous => ({ ...previous, countryOverrideCode: event.target.value }))} />
+                    </div>}
+                    <p id="host-country-override-hint" className="text-xs text-muted-foreground">{translateText(form.countryOverrideEnabled
+                      ? "输入 ISO 两位代码，如 CN、HK、JP。大小写均可。"
+                      : "关闭时按主机 IP 自动识别国家或地区。")}</p>
+                  </div>}
                   <div className="mt-2.5 grid min-w-0 gap-2.5 sm:grid-cols-2">
                     <div className="min-w-0 space-y-1">
                       <Label className="text-sm">{translateText("内网地址 ")}<span className="text-xs text-muted-foreground">{translateText("可选")}</span></Label>

@@ -229,7 +229,7 @@ function buildHostMapPoints(hosts: any[]) {
       color: isOnline ? [74, 222, 128, 245] : [251, 191, 36, 235],
       haloColor: isOnline ? [74, 222, 128, 125] : [251, 191, 36, 110],
       statusText: isOnline ? translateText("在线") : translateText("离线"),
-      regionText: hostRegionText(host),
+      regionText: host.geoLocationApproximate ? `${hostRegionText(host)} · ${translateText("国家或地区级近似位置")}` : hostRegionText(host),
       addressText: hostAddressText(host),
       countryCode: hostCountryCode(host),
       flagUrl: hostFlagUrl(host),

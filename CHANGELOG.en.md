@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+## [2.3.306] - 2026-11-30
+
+- Added daily traffic rewards, disabled by default. Administrators can reward a specific plan, all selected plans, or one randomly selected plan. They can set the reward ranges in MB, tier probabilities, and expiry based on the plan's traffic cycle or a fixed number of months. Once enabled, users with eligible active subscriptions that have a traffic quota can check in from the dashboard and see rewards on subscription cards.
+- Administrators can edit traffic quotas, port counts, and per-cycle renewal prices for individual subscriptions. Port changes are checked against existing rules. Existing payment orders keep their original amounts.
+- Added Offline and Ungrouped host filters with counts. Offline hosts still appear in their assigned groups. Administrators can correct an IP location using a two-letter country or region code. Cards, lists, and maps use the correction until automatic detection is restored.
+- Added PayPal Checkout with live payments, administrator sandbox testing, and configurable settlement currency. Checkout shows plan benefits, purchase duration, and a fee breakdown.
+- Announcements can be scheduled with notifications sent at publication time. Fixed Telegram Web App launch data being lost when the panel home page redirects to sign-in.
+- `fwxm` supports interactive installation, Agent panel URL and token changes, and standalone Mimic setup. Agent installation can make Nginx optional, and install and upgrade scripts check connection-tracking accounting.
+- Versions are panel `2.3.306`, Android / iOS `2.4.23`, Agent `2.2.216`, and ForwardX FXP runtime `2.2.123`.
+
 ## [2.3.305] - 2026-11-24
 
 - Administrators can enable reverse connections for single-entry, single-exit GOST TLS and ForwardX V2 tunnels. The exit connects to the entry, and forwarding rules keep using entry ports. The tunnel list shows connectivity and reconnection status. Related [#26](https://github.com/poouo/Forwardx/issues/26).

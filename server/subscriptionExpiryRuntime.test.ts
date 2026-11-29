@@ -60,9 +60,12 @@ test("expiring one of several subscriptions refreshes runtime without stopping t
 
       const writes = [];
       const eventResponse = { write: (value) => writes.push(value), end() {} };
-      events.registerAgentEventClient(1, "expiry-test-token", eventResponse);
-      await billing.expireUserSubscriptions();
-      events.unregisterAgentEventClient(1, eventResponse);
+      const eventStream = events.registerAgentEventClient(1, "expiry-test-token", eventResponse);
+      try {
+        await billing.expireUserSubscriptions();
+      } finally {
+        eventStream.close();
+      }
 
       const [expired] = await runtime.queryRaw('SELECT "status" FROM "user_subscriptions" WHERE "id" = ?', [11]);
       const [active] = await runtime.queryRaw('SELECT "status" FROM "user_subscriptions" WHERE "id" = ?', [12]);

@@ -41,6 +41,16 @@ test("omits quota sources that do not exist", () => {
   ]);
 });
 
+test("check-in rewards contribute to quota and can be hidden without being shown as purchases", () => {
+  const subscription = { ...activePlan(100, 25), activeTrafficAddonBytes: 35, checkInTrafficAddonBytes: 10 };
+  const visible = trafficQuotaBreakdown({}, [subscription], now);
+  const hidden = trafficQuotaBreakdown({}, [subscription], now, false);
+  assert.deepEqual(visible.sources, [...hidden.sources, { kind: "check-in", bytes: 10, unlimited: false }]);
+  assert.deepEqual(hidden.sources, [{ kind: "plan", bytes: 100, unlimited: false }, { kind: "addon", bytes: 25, unlimited: false }]);
+  assert.equal(visible.totalBytes, 135);
+  assert.equal(hidden.totalBytes, 135);
+});
+
 test("keeps compatibility with an unsplit active add-on total", () => {
   const result = trafficQuotaBreakdown(
     { manualCanAddRules: false, manualTrafficLimit: 0 },

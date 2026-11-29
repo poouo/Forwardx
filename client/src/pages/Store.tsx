@@ -271,7 +271,7 @@ export default function Store() {
     const current = plans.find((plan) => plan.id === selectedPlan.id);
     if (!current || (productStock(current).soldOut && !current.renewalSubscriptionId)) return toast.error(translateText("套餐库存不足或已售罄"));
     if (payMode === "balance" || freePurchase) {
-      buyWithBalance.mutate({ planId: selectedPlan.id, quantity: purchaseTotals.quantity, billingCycleDays: selectedCycleDays, discountCode: billingFeatures?.discountEnabled ? discountCode.trim() || undefined : undefined });
+      buyWithBalance.mutate({ planId: selectedPlan.id, subscriptionId: selectedPlan.renewalSubscriptionId ?? undefined, quantity: purchaseTotals.quantity, billingCycleDays: selectedCycleDays, discountCode: billingFeatures?.discountEnabled ? discountCode.trim() || undefined : undefined });
       return;
     }
     createOrder.mutate({
@@ -280,6 +280,7 @@ export default function Store() {
       billingCycleDays: selectedCycleDays,
       paymentType,
       planId: selectedPlan.id,
+      subscriptionId: selectedPlan.renewalSubscriptionId ?? undefined,
       discountCode: billingFeatures?.discountEnabled ? discountCode.trim() || undefined : undefined,
       returnPath: "/store",
     });

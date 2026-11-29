@@ -1371,34 +1371,16 @@ export const paymentRouter = router({
       let discountCodeId: number | null = null;
       let discountAmountCents = 0;
       let planDurationDays: number | null = null;
+      let renewalSubscriptionId: number | null = null;
       if (!input.planId && (input.quantity !== 1 || input.billingCycleDays !== undefined)) throw new Error("购买期数仅适用于套餐订单");
       if (input.subscriptionId && !input.planId) {
         throw new Error("renewal order requires a plan");
       }
       if (input.planId) {
-        let adminSelfRenewal = false;
-        if (input.subscriptionId) {
-          const target = await db.getUserSubscriptionById(input.subscriptionId);
-          if (!target || Number(target.userId) !== Number(ctx.user.id)) {
-            throw new Error("subscription does not exist or is not owned by this user");
-          }
-          if (Number(target.planId) !== Number(input.planId)) {
-            throw new Error("renewal plan does not match the target subscription");
-          }
-          if (target.status === "cancelled") {
-            throw new Error("cancelled subscriptions cannot be renewed");
-          }
-          if (target.adminDismissedAt) throw new Error("该订阅已删除");
-          adminSelfRenewal = target.source === "admin"
-            && (target.allowSelfRenew === true || target.allowSelfRenew === 1);
-          if (!db.isUserRenewableSubscriptionSource(target.source, adminSelfRenewal)) {
-            throw new Error("administrator-assigned subscriptions must be renewed by an administrator");
-          }
-        }
+        const { plan, adminSelfRenewal, subscriptionId } = await db.getSubscriptionCheckoutPlan(ctx.user.id, input.planId, input.subscriptionId);
+        renewalSubscriptionId = subscriptionId;
         const shopEnabled = (await db.getSetting("storeEnabled")) === "true";
         if (!shopEnabled && !adminSelfRenewal) throw new Error("商店功能未开启");
-        const plan = await db.getSubscriptionPlanById(input.planId);
-        if (!plan || !plan.isActive || (!adminSelfRenewal && !plan.isStoreVisible)) throw new Error("套餐不可购买");
         sourceCurrency = plan.currency || "CNY";
         const totals = planCyclePurchaseTotals(plan, input.quantity, input.billingCycleDays);
         planDurationDays = totals.durationDays;
@@ -1477,7 +1459,7 @@ export const paymentRouter = router({
           planId: input.planId ?? null,
           planQuantity: input.quantity,
           planDurationDays,
-          subscriptionId: input.subscriptionId ?? null,
+          subscriptionId: renewalSubscriptionId,
           discountCodeId,
           discountConsumed: !!discountCodeId,
           discountAmountCents,

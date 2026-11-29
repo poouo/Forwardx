@@ -159,11 +159,13 @@ test("new activity clears confirmed offline and invalidates async offline work",
   clock.timers[0].callback();
   const offlineEvent = transitions[0];
   assert.equal(tracker.isConfirmedOffline(9), true);
+  assert.deepEqual(tracker.confirmedOfflineHostIds(), [9]);
   assert.equal(offlineEvent.isCurrent(), true);
 
   clock.moveTo(11_100);
   tracker.observeActivity(9, 11_100);
   assert.equal(tracker.isConfirmedOffline(9), false);
+  assert.deepEqual(tracker.confirmedOfflineHostIds(), []);
   assert.equal(tracker.state(9)?.offlineAt, null);
   assert.equal(tracker.state(9)?.lastOfflineAt, 11_000);
   assert.equal(offlineEvent.isCurrent(), false);

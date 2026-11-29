@@ -57,6 +57,54 @@ const order = (outTradeNo: string, userId = 2, subscriptionId?: number) => billi
 const rule = (overrides: Record<string, unknown> = {}) => rules.createForwardRule({ name: "stock", hostId: 1, userId: 2, forwardType: "realm", protocol: "both", sourcePort: 22000, targetIp: "127.0.0.1", targetPort: 80, ...overrides } as any);
 const config = (resourceType = "host", resourceId = 1, stockLimit = 1, maxRulesPerUser = 0) => runtime.insertAndGetId("traffic_billing_configs", { resourceType, resourceId, stockLimit, maxRulesPerUser, enabled: true });
 
+test("administrators edit an individual subscription and both balance renewal entry points honor its terms", async () => {
+  await runtime.executeRaw("UPDATE subscription_plans SET cyclePrices = ? WHERE id = 1", [JSON.stringify([{ durationDays: 90, kind: "fixed", priceCents: 250 }])]);
+  const first = await billing.purchasePlanWithBalance(2, 1);
+  const original = (await billing.getUserSubscriptionById(first.subscriptionId))!;
+  const { plansRouter } = await import("./routers/plans");
+  const { billingRouter } = await import("./routers/billing");
+  const context = (id: number, role: "admin" | "user") => ({ user: { id, role, username: `stock-${id}` }, req: { headers: {}, socket: {} }, res: {} } as any);
+  const admin = plansRouter.createCaller(context(1, "admin"));
+  const owner = plansRouter.createCaller(context(2, "user"));
+  const outsider = plansRouter.createCaller(context(3, "user"));
+  const wallet = billingRouter.createCaller(context(2, "user"));
+  const renewalPrices = [{ durationDays: 30, priceCents: 0 }, { durationDays: 90, priceCents: 175 }];
+  await assert.rejects(() => owner.updateSubscriptionTerms({ id: first.subscriptionId, portCount: 4 }), { code: "FORBIDDEN" });
+  await admin.updateSubscriptionTerms({ id: first.subscriptionId, portCount: 4, trafficLimit: 12345, renewalPrices });
+  const edited = (await billing.getUserSubscriptionById(first.subscriptionId))!;
+  assert.equal(edited.portRangeStart, first.portRangeStart);
+  assert.equal(edited.portRangeEnd, first.portRangeStart! + 3);
+  assert.equal(edited.trafficLimit, 12345);
+  assert.ok(edited.nextTrafficResetAt);
+  assert.equal(edited.expiresAt?.getTime(), original.expiresAt?.getTime());
+  assert.deepEqual(edited.renewalPrices, renewalPrices);
+  assert.equal((await billing.getSubscriptionPlanById(1))?.portCount, 2);
+  assert.equal((await outsider.storeList()).find(plan => plan.id === 1)?.renewalPrices, undefined);
+  assert.equal(await outsider.renewalPlan({ subscriptionId: first.subscriptionId }), null);
+  assert.deepEqual((await owner.renewalPlan({ subscriptionId: first.subscriptionId }))?.renewalPrices, renewalPrices);
+  assert.deepEqual((await owner.storeList()).find(plan => plan.id === 1)?.renewalPrices, renewalPrices);
+
+  await rule({ sourcePort: edited.portRangeStart, isEnabled: true });
+  await rule({ sourcePort: edited.portRangeEnd, isEnabled: true });
+  await assert.rejects(() => admin.updateSubscriptionTerms({ id: first.subscriptionId, portCount: 2, trafficLimit: 9000 }), /无法调整端口数/);
+  assert.equal((await billing.getUserSubscriptionById(first.subscriptionId))?.trafficLimit, 12345);
+  assert.equal((await billing.getUserSubscriptionById(first.subscriptionId))?.portCount, 4);
+
+  await billing.syncPlanSubscribers(1);
+  const automatic = await wallet.purchasePlanWithBalance({ planId: 1, billingCycleDays: 90 });
+  assert.equal(automatic.subscriptionId, first.subscriptionId);
+  assert.equal(await billing.getUserBalance(2), 725);
+  await wallet.purchasePlanWithBalance({ planId: 1, subscriptionId: first.subscriptionId, billingCycleDays: 30 });
+  assert.equal(await billing.getUserBalance(2), 725);
+  const renewed = (await billing.getUserSubscriptionById(first.subscriptionId))!;
+  assert.equal(renewed.portCount, 4);
+  assert.equal(renewed.trafficLimit, 12345);
+  assert.deepEqual(renewed.renewalPrices, renewalPrices);
+  await admin.updateSubscriptionTerms({ id: first.subscriptionId, renewalPrices: [] });
+  await wallet.purchasePlanWithBalance({ planId: 1, subscriptionId: first.subscriptionId, billingCycleDays: 30 });
+  assert.equal(await billing.getUserBalance(2), 625);
+});
+
 test("multi-period first balance purchase and renewal charge the total but allocate one entitlement", async () => {
   const cyclePrices = [{ durationDays: 90, kind: "fixed", priceCents: 160 }] as const;
   await runtime.executeRaw("UPDATE subscription_plans SET stockLimit = 1, cyclePrices = ?, trafficLimit = 1000000 WHERE id = 1", [JSON.stringify(cyclePrices)]);

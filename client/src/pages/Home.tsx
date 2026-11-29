@@ -9,6 +9,7 @@ import { MetricReadout } from "@/components/MetricReadout";
 import PanelStartView from "@/components/PanelStartView";
 import MobileAppSettings from "@/components/MobileAppSettings";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -24,6 +25,7 @@ import {
   ArrowUpFromLine,
   BarChart3,
   Coins,
+  Gift,
   Info,
   Package,
   Server,
@@ -73,6 +75,7 @@ function quotaSourceLabel(kind: TrafficQuotaSourceKind) {
   if (kind === "manual") return translateText("手工额度");
   if (kind === "addon") return translateText("已购附加流量");
   if (kind === "grant") return translateText("管理员加赠");
+  if (kind === "check-in") return translateText("签到赠送流量");
   return translateText("套餐额度");
 }
 
@@ -545,7 +548,26 @@ function DashboardContent() {
   });
   const { data: wallet, isLoading: walletLoading } = trpc.billing.me.useQuery(undefined, { enabled: !isAdmin, placeholderData: (previousData) => previousData });
   const { data: trafficBilling, isLoading: trafficBillingLoading } = trpc.trafficBilling.status.useQuery(undefined, { placeholderData: (previousData) => previousData });
-  const { data: subscriptions = [], isLoading: subscriptionsLoading } = trpc.plans.mySubscriptions.useQuery(undefined, { enabled: !isAdmin, placeholderData: (previousData) => previousData });
+  const utils = trpc.useUtils();
+  const { data: checkIn } = trpc.plans.trafficCheckInStatus.useQuery(undefined, {
+    refetchInterval: adaptivePollingInterval(pollingInterval("slow")),
+  });
+  const { data: subscriptions = [], isLoading: subscriptionsLoading } = trpc.plans.mySubscriptions.useQuery(undefined, {
+    enabled: !isAdmin,
+    refetchInterval: adaptivePollingInterval(pollingInterval("slow", !!checkIn?.enabled)),
+    placeholderData: (previousData) => previousData,
+  });
+  const claimCheckIn = trpc.plans.claimTrafficCheckIn.useMutation({
+    onSuccess: ({ rewards }) => {
+      utils.plans.trafficCheckInStatus.setData(undefined, { enabled: true, eligible: false, claimedToday: true });
+      void utils.plans.mySubscriptions.invalidate();
+      void utils.dashboard.userTraffic.invalidate();
+      const totalBytes = rewards.reduce((total, reward) => total + reward.trafficBytes, 0);
+      toast.success(translateText("签到成功，{0} 个套餐共获得 {1}", [rewards.length, formatBytes(totalBytes)]));
+    },
+    onSettled: () => { void utils.plans.trafficCheckInStatus.invalidate(); },
+    onError: error => toast.error(error.message || translateText("签到失败")),
+  });
   const { data: userTraffic = [], isLoading: userTrafficLoading } = trpc.dashboard.userTraffic.useQuery(undefined, { refetchInterval: adaptivePollingInterval(pollingInterval("slow")), placeholderData: (previousData) => previousData });
   const { data: trafficBreakdown, isLoading: breakdownLoading, isError: breakdownError, dataUpdatedAt: breakdownAt } = trpc.dashboard.trafficBreakdown.useQuery(
     { hours: 24, limit: 30 },
@@ -595,8 +617,8 @@ function DashboardContent() {
   }, [subscriptions]);
   const activeSubscription = activeSubscriptions[0];
   const quota = useMemo(
-    () => trafficQuotaBreakdown(currentUserTraffic || user, subscriptions),
-    [currentUserTraffic, subscriptions, user],
+    () => trafficQuotaBreakdown(currentUserTraffic || user, subscriptions, Date.now(), !!checkIn?.enabled),
+    [checkIn?.enabled, currentUserTraffic, subscriptions, user],
   );
   const trafficLimit = quota.unlimited
     ? 0
@@ -655,6 +677,11 @@ function DashboardContent() {
           <p className="mt-1 text-xs text-muted-foreground" title={stats?.summaryUpdatedAt ? translateText("上次更新：{0}", [new Date(stats.summaryUpdatedAt).toLocaleString(getFormatLocale())]) : undefined}>{translateText("统计约每分钟更新，余额与额度实时校验")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          {checkIn?.enabled && <Button size="sm" variant="outline" onClick={() => claimCheckIn.mutate()}
+            disabled={!checkIn.eligible || checkIn.claimedToday || claimCheckIn.isPending}>
+            <Gift className="mr-1.5 h-4 w-4" />
+            {translateText(checkIn.claimedToday ? "今天已签到" : !checkIn.eligible ? "暂无可签到套餐" : claimCheckIn.isPending ? "签到中..." : "签到领流量")}
+          </Button>}
           <div className="pearl-spec-plate">{new Date().toLocaleDateString(getFormatLocale(), { year: "numeric", month: "short", day: "numeric" })}</div>
           <Badge variant="outline" title={Number.isFinite(dashboardUpdatedAt) ? translateText("上次更新：{0}", [new Date(dashboardUpdatedAt).toLocaleString(getFormatLocale())]) : undefined} className={`max-w-full gap-1.5 whitespace-normal px-3 py-1.5 ${dashboardRefreshFailed ? "border-amber-500/30 text-amber-700 dark:text-amber-300" : "text-muted-foreground"}`}>
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dashboardRefreshFailed ? "bg-amber-500" : "bg-emerald-500"}`} />

@@ -322,6 +322,7 @@ const tables: TableDef[] = [
       c("ddnsRecordType", "varchar", { length: 8, notNull: true, default: "A" }), c("ddnsIpVersion", "varchar", { length: 8, notNull: true, default: "ipv4" }),
       c("ddnsAddressMode", "varchar", { length: 16, notNull: true, default: "primary" }),
       c("lastDdnsValue", "text"), c("lastDdnsAt", "epoch"), c("lastDdnsError", "text"), c("networkInterface", "text"), c("sortOrder", "int", { notNull: true, default: 0 }),
+      c("geoCountryCodeOverride", "varchar", { length: 2 }),
       c("geoCountryCode", "varchar", { length: 8 }), c("geoCountryName", "text"), c("geoRegion", "text"), c("geoEmoji", "varchar", { length: 16 }),
       c("geoLatitudeMicro", "int"), c("geoLongitudeMicro", "int"), c("geoUpdatedAt", "epoch"),
       c("portRangeStart", "int"), c("portRangeEnd", "int"), c("portAllowlist", "text"),

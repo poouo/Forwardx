@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, or, sql, type SQLWrapper } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, notInArray, or, sql, type SQLWrapper } from "drizzle-orm";
 import {
   agentTokens,
   forwardGroupMembers,
@@ -33,6 +33,7 @@ import { invalidateAgentAuthTokenCandidates } from "./tokenRepository";
 import { hostAvailabilityRecorder } from "./hostAvailabilityRepository";
 import { getSetting, setSetting } from "./settingsRepository";
 import {
+  getConfirmedOfflineHostIds,
   isPresenceCapableHostConfirmedOffline,
   removePresenceCapableHost,
 } from "../agentFastLiveness";
@@ -101,6 +102,7 @@ export type HostListQuery = PageRequest & {
   sortUserId?: number;
   search?: string;
   groupId?: number | null;
+  category?: "offline" | "ungrouped";
   orderByGroups?: boolean;
   preferredHostIds?: number[];
 };
@@ -180,7 +182,26 @@ function escapeLikeToken(value: string) {
   return value.replace(/!/g, "!!").replace(/%/g, "!%").replace(/_/g, "!_");
 }
 
-function hostListCondition(input: Omit<HostListQuery, keyof PageRequest>) {
+const ungroupedHostCondition = () => sql`NOT EXISTS (
+  SELECT 1
+  FROM ${hostGroupMembers}
+  INNER JOIN ${hostGroups} ON ${hostGroups.id} = ${hostGroupMembers.groupId}
+  WHERE ${hostGroupMembers.hostId} = ${hosts.id}
+    AND ${hostGroups.isEnabled} = ${sqlBool(true)}
+)`;
+
+function hostOnlineExpression() {
+  const cutoffSeconds = Math.ceil((Date.now() - HOST_ONLINE_TTL_MS) / 1000);
+  const offlineIds = getConfirmedOfflineHostIds();
+  const presenceCondition = offlineIds.length ? sql`AND ${notInArray(hosts.id, offlineIds)}` : sql.empty();
+  return sql<number>`CASE
+    WHEN ${hosts.isOnline} = ${sqlBool(true)}
+      AND ${hosts.lastHeartbeat} >= ${cutoffSeconds}
+      ${presenceCondition}
+    THEN 1 ELSE 0 END`;
+}
+
+function hostListCondition(input: Omit<HostListQuery, keyof PageRequest>, onlineExpression?: SQLWrapper) {
   const conditions: any[] = [];
   if (Number(input.ownerUserId || 0) > 0) {
     const allowedIds = normalizeIds(input.allowedHostIds);
@@ -198,6 +219,8 @@ function hostListCondition(input: Omit<HostListQuery, keyof PageRequest>) {
         AND ${hostGroups.isEnabled} = ${sqlBool(true)}
     )`);
   }
+  if (input.category === "offline") conditions.push(sql`${onlineExpression ?? hostOnlineExpression()} = 0`);
+  if (input.category === "ungrouped") conditions.push(ungroupedHostCondition());
   const tokens = String(input.search || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
   for (const token of tokens) {
     const pattern = `%${escapeLikeToken(token)}%`;
@@ -275,35 +298,30 @@ function hostListOrder(input: Omit<HostListQuery, keyof PageRequest>) {
 
 export async function getHostsPage(input: HostListQuery) {
   const db = await getDb();
-  if (!db) return { ...pageResult([], 0, input), scopeTotalItems: 0, onlineItems: 0, versionCounts: [] };
+  if (!db) return { ...pageResult([], 0, input), scopeTotalItems: 0, onlineItems: 0, versionCounts: [], categoryCounts: { offline: 0, ungrouped: 0 } };
   const preferredHostIds = await getUserHostDisplayOrder(input.sortUserId);
   const orderedInput = { ...input, preferredHostIds };
-  const condition = hostListCondition(input);
-  const cutoffSeconds = Math.floor((Date.now() - HOST_ONLINE_TTL_MS) / 1000);
-  const onlineExpression = sql<number>`CASE
-    WHEN ${hosts.isOnline} = ${sqlBool(true)}
-      AND ${hosts.lastHeartbeat} IS NOT NULL
-      AND ${hosts.lastHeartbeat} >= ${cutoffSeconds}
-    THEN 1 ELSE 0 END`;
-  const aggregateQuery = db
+  const onlineExpression = hostOnlineExpression();
+  const condition = hostListCondition(input, onlineExpression);
+  const scopeCondition = hostListCondition({ ownerUserId: input.ownerUserId, allowedHostIds: input.allowedHostIds });
+  const scopeQuery = db
     .select({
       totalItems: sql<number>`COUNT(*)`,
       onlineItems: sql<number>`COALESCE(SUM(${onlineExpression}), 0)`,
+      ungroupedItems: sql<number>`COALESCE(SUM(CASE WHEN ${ungroupedHostCondition()} THEN 1 ELSE 0 END), 0)`,
     })
     .from(hosts);
-  const [totals] = condition ? await aggregateQuery.where(condition) : await aggregateQuery;
+  const [scopeTotals] = scopeCondition ? await scopeQuery.where(scopeCondition) : await scopeQuery;
+  let totals = scopeTotals;
+  if (input.search?.trim() || input.groupId || input.category) {
+    [totals] = await db.select({
+      totalItems: sql<number>`COUNT(*)`,
+      onlineItems: sql<number>`COALESCE(SUM(${onlineExpression}), 0)`,
+    }).from(hosts).where(condition);
+  }
   const totalItems = Number(totals?.totalItems || 0);
   const onlineItems = Number(totals?.onlineItems || 0);
-  const scopeCondition = hostListCondition({
-    ownerUserId: input.ownerUserId,
-    allowedHostIds: input.allowedHostIds,
-  });
-  let scopeTotalItems = totalItems;
-  if (String(input.search || "").trim() || Number(input.groupId || 0) > 0) {
-    const scopeQuery = db.select({ count: sql<number>`COUNT(*)` }).from(hosts);
-    const [scopeTotals] = scopeCondition ? await scopeQuery.where(scopeCondition) : await scopeQuery;
-    scopeTotalItems = Number(scopeTotals?.count || 0);
-  }
+  const scopeTotalItems = Number(scopeTotals?.totalItems || 0);
   const window = pageWindowForTotal(input, totalItems);
   const listQuery = db.select().from(hosts);
   const pageRows = condition
@@ -331,6 +349,10 @@ export async function getHostsPage(input: HostListQuery) {
   return {
     ...pageResult(pageRows.map(withComputedOnline), totalItems, window),
     scopeTotalItems,
+    categoryCounts: {
+      offline: scopeTotalItems - Number(scopeTotals?.onlineItems || 0),
+      ungrouped: Number(scopeTotals?.ungroupedItems || 0),
+    },
     onlineItems,
     versionCounts,
   };
@@ -339,13 +361,8 @@ export async function getHostsPage(input: HostListQuery) {
 export async function getHostSummaryScope(input: Omit<HostListQuery, keyof PageRequest>) {
   const db = await getDb();
   if (!db) return { hostIds: [] as number[], onlineHostIds: [] as number[], totalHosts: 0, onlineHosts: 0 };
-  const condition = hostListCondition(input);
-  const cutoffSeconds = Math.floor((Date.now() - HOST_ONLINE_TTL_MS) / 1000);
-  const onlineExpression = sql<number>`CASE
-    WHEN ${hosts.isOnline} = ${sqlBool(true)}
-      AND ${hosts.lastHeartbeat} IS NOT NULL
-      AND ${hosts.lastHeartbeat} >= ${cutoffSeconds}
-    THEN 1 ELSE 0 END`;
+  const onlineExpression = hostOnlineExpression();
+  const condition = hostListCondition(input, onlineExpression);
   const aggregate = db
     .select({
       totalHosts: sql<number>`COUNT(*)`,
@@ -432,6 +449,7 @@ function compactHostOption(host: any) {
     blockHttp: host?.blockHttp,
     blockSocks: host?.blockSocks,
     blockTls: host?.blockTls,
+    geoCountryCodeOverride: host?.geoCountryCodeOverride,
     geoCountryCode: host?.geoCountryCode,
     geoCountryName: host?.geoCountryName,
     geoRegion: host?.geoRegion,
@@ -494,6 +512,7 @@ export async function getHostOptions(ownerUserId?: number, allowedHostIds?: numb
         blockHttp: hosts.blockHttp,
         blockSocks: hosts.blockSocks,
         blockTls: hosts.blockTls,
+        geoCountryCodeOverride: hosts.geoCountryCodeOverride,
         geoCountryCode: hosts.geoCountryCode,
         geoCountryName: hosts.geoCountryName,
         geoRegion: hosts.geoRegion,

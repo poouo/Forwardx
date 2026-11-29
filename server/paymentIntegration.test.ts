@@ -350,7 +350,7 @@ test("multi-period online purchases price the full order, snapshot validity and 
   globalThis.fetch = async (url, options) => {
     if (url === "https://easy.example.test/mapi.php") {
       const params = Object.fromEntries(options.body.entries());
-      assert.equal(params.money, checkoutCount++ === 0 ? "4.00" : "5.40", "server calculates total from the selected cycle, quantity and discount");
+      assert.equal(params.money, checkoutCount++ === 0 ? "4.00" : "4.50", "server calculates total from the selected cycle, quantity and discount");
       return new Response(JSON.stringify({code:1,payurl:"/pay/period"}));
     }
     return originalFetch(url, options);
@@ -381,14 +381,18 @@ test("multi-period online purchases price the full order, snapshot validity and 
   assert.equal((await postEasy(first)).status,200);
   const discounted = JSON.stringify([{durationDays:90,kind:"percent",pricePercent:90}]);
   await runtime.executeRaw("UPDATE subscription_plans SET durationDays = 30, cyclePrices = ? WHERE id = 1",[discounted]);
-  const renewal = await admin.createOrder({amount:999,paymentType:"alipay",planId:1,quantity:2,billingCycleDays:90,subscriptionId:initial.id});
-  assert.equal(renewal.amountCents,540);
+  await db.updateUserSubscriptionTerms(initial.id,{renewalPrices:[{durationDays:90,priceCents:225}]});
+  const renewal = await admin.createOrder({amount:999,paymentType:"alipay",planId:1,quantity:2,billingCycleDays:90});
+  assert.equal(renewal.amountCents,450);
+  assert.equal(renewal.subscriptionId,initial.id);
   assert.equal(renewal.planQuantity,2);
   assert.equal(renewal.stockReserved,false);
+  await db.updateUserSubscriptionTerms(initial.id,{renewalPrices:[{durationDays:90,priceCents:300}]});
   assert.equal((await postEasy(renewal)).status,200);
   const latest = await db.getUserSubscriptionById(initial.id);
   assert.equal(new Date(latest.expiresAt)-new Date(initial.expiresAt),180*86400000);
   assert.equal(latest.portRangeStart,initial.portRangeStart);
+  assert.deepEqual(latest.renewalPrices,[{durationDays:90,priceCents:300}]);
   assert.equal((await postEasy(renewal)).status,200);
   assert.equal(new Date((await db.getUserSubscriptionById(initial.id)).expiresAt).getTime(),new Date(latest.expiresAt).getTime());
   assert.equal((await db.getDiscountCodeById(discount.id)).usedCount,1);

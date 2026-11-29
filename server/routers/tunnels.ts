@@ -12,6 +12,7 @@ import { planManualTunnelProbes, queueManualTunnelProbeBatch } from "../tunnelMa
 import { clearTunnelRuntimeStatus } from "../tunnelRuntimeStatus";
 import { createQueryCache } from "../queryCache";
 import { displayQueries } from "../displayQueryCache";
+import { hostGeoForDisplay } from "../hostGeoDisplay";
 import { latencyHistoryQueryCache } from "../ruleLatencyQueryCache";
 import { latencyChartBucketSeconds } from "../../shared/latencyHistory";
 import { latencyHistoryWindowInput, resolveLatencyHistoryWindow } from "../latencyHistoryWindow";
@@ -682,7 +683,7 @@ async function attachTunnelEndpointHosts(tunnels: any[], options: { includeLaten
     : await db.getLatestTunnelLatencySeries(tunnels.map((tunnel) => Number(tunnel.id)));
   await Promise.all(Array.from(hostIds).map(async (hostId) => {
     const host = await db.getHostById(hostId);
-    if (host) hostMap.set(hostId, host);
+    if (host) hostMap.set(hostId, hostGeoForDisplay(host));
   }));
   const hostSummary = (host: any) => host ? {
     id: host.id,

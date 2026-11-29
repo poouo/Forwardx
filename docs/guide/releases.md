@@ -4,12 +4,12 @@
 
 | 组件 | 版本 |
 | --- | --- |
-| 面板 | 2.3.305 |
-| Android / iOS | 2.4.22 |
+| 面板 | 2.3.306 |
+| Android / iOS | 2.4.23 |
 | Agent | 2.2.216 |
 | FXP 运行时 | 2.2.123 |
 
-`2.3.305` 于 2026-11-24 发布，新增 GOST TLS 和 ForwardX V2 反向隧道、支付渠道手续费、用户搜索和套餐单向计量，并改进流媒体地区及开放状态判定。完整记录见 [中文 changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.md) / [English changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.en.md)。
+`2.3.306` 于 2026-11-30 发布，新增套餐签到送流量、单份订阅编辑、离线及未分组主机筛选、主机国家或地区修正、PayPal 收款和定时公告。完整记录见 [中文 changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.md) / [English changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.en.md)。
 
 表中是仓库源码里的版本号。各平台安装包由 GitHub Actions 分别构建，完成时间有先后，升级前请确认 [GitHub Releases](https://github.com/poouo/Forwardx/releases) 里已经有对应附件。Android 和 iOS 共用一个 App 版本号，与面板、Agent、FXP 的版本号各自独立；iOS 包需要 [自行签名](./mobile-app.md)。
 

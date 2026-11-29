@@ -72,6 +72,7 @@ function quotaSourceLabel(kind: TrafficQuotaSourceKind) {
   if (kind === "manual") return translateText("手工额度");
   if (kind === "addon") return translateText("已购附加流量");
   if (kind === "grant") return translateText("管理员加赠");
+  if (kind === "check-in") return translateText("签到赠送流量");
   return translateText("套餐额度");
 }
 
@@ -82,7 +83,10 @@ export default function Subscriptions() {
   const { data: storeStatus } = trpc.plans.storeStatus.useQuery();
   const { data: wallet, isLoading: walletLoading } = trpc.billing.me.useQuery();
   const { data: billingFeatures } = trpc.billing.featureStatus.useQuery();
-  const { data: subscriptions = [], isLoading } = trpc.plans.mySubscriptions.useQuery();
+  const { data: checkIn } = trpc.plans.trafficCheckInStatus.useQuery(undefined, { refetchInterval: pollingInterval("slow") });
+  const { data: subscriptions = [], isLoading } = trpc.plans.mySubscriptions.useQuery(undefined, {
+    refetchInterval: pollingInterval("slow", !!checkIn?.enabled),
+  });
   const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionListStatus>("active");
   const hasRenewableSubscription = subscriptions.some((sub: any) =>
     sub.status !== "cancelled"
@@ -125,8 +129,8 @@ export default function Subscriptions() {
     [user, userTraffic],
   );
   const quota = useMemo(
-    () => trafficQuotaBreakdown(currentUserTraffic, subscriptions),
-    [currentUserTraffic, subscriptions],
+    () => trafficQuotaBreakdown(currentUserTraffic, subscriptions, Date.now(), !!checkIn?.enabled),
+    [checkIn?.enabled, currentUserTraffic, subscriptions],
   );
   const effectiveTrafficLimit = quota.unlimited
     ? 0
@@ -309,6 +313,7 @@ export default function Subscriptions() {
             const currentAddonBytes = Number(sub.activeTrafficAddonBytes || 0);
             const purchasedAddonBytes = Number(sub.purchasedTrafficAddonBytes || 0);
             const grantedAddonBytes = Number(sub.grantedTrafficAddonBytes || 0);
+            const checkInAddonBytes = Number(sub.checkInTrafficAddonBytes || 0);
             const validUntil = cycleEnd(sub);
             const allowSelfRenew = sub.allowSelfRenew === true || Number(sub.allowSelfRenew) === 1;
             const canRenew = !!sub.planId && sub.status !== "cancelled"
@@ -366,10 +371,11 @@ export default function Subscriptions() {
                     </div>
                   </div>
 
-                  {(purchasedAddonBytes > 0 || grantedAddonBytes > 0) && (
+                  {(purchasedAddonBytes > 0 || grantedAddonBytes > 0 || (checkIn?.enabled && checkInAddonBytes > 0)) && (
                     <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
                       {purchasedAddonBytes > 0 && <span>{translateText("已购附加流量")} <span className="font-medium text-foreground">{bytes(purchasedAddonBytes)}</span></span>}
                       {grantedAddonBytes > 0 && <span>{translateText("管理员加赠")} <span className="font-medium text-foreground">{bytes(grantedAddonBytes)}</span></span>}
+                      {checkIn?.enabled && checkInAddonBytes > 0 && <span>{translateText("签到赠送流量")} <span className="font-medium text-foreground">{bytes(checkInAddonBytes)}</span></span>}
                     </div>
                   )}
 
@@ -397,7 +403,7 @@ export default function Subscriptions() {
                   {isActive && Number(sub.trafficLimit || 0) > 0 && addons.length === 0 && (
                     <div className="text-xs text-muted-foreground">{translateText("暂无可购买的附加流量包")}</div>
                   )}
-                  {isActive && currentAddonBytes > 0 && validUntil && (
+                  {isActive && currentAddonBytes > checkInAddonBytes && validUntil && (
                     <p className="text-xs text-muted-foreground">{translateText("本周期附加流量有效至 ")}{dateTime(validUntil)}</p>
                   )}
                   <div className="space-y-2 border-t border-border/50 pt-3 text-xs text-muted-foreground">

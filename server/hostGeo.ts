@@ -4,6 +4,7 @@ import * as db from "./db";
 import { executeRaw, queryRaw } from "./dbRuntime";
 import { quoteIdentifier } from "./dbCompat";
 import { deleteExpiredHistoryRows } from "./repositories/historyRetention";
+import { countryCodeToEmoji } from "./hostGeoDisplay";
 
 const GEO_REQUEST_TIMEOUT_MS = 8000;
 const ADDRESS_GEO_FRESH_MS = 7 * 24 * 60 * 60 * 1000;
@@ -54,14 +55,6 @@ export type AddressGeoLookupResult = {
   geoLongitudeMicro: number | null;
   geoUpdatedAt: Date;
 };
-
-function countryCodeToEmoji(countryCode: string | null | undefined) {
-  const code = String(countryCode || "").trim().toUpperCase();
-  if (!/^[A-Z]{2}$/.test(code)) return "";
-  return Array.from(code)
-    .map((char) => String.fromCodePoint(0x1f1e6 + char.charCodeAt(0) - 65))
-    .join("");
-}
 
 function toTime(value: unknown) {
   if (!value) return 0;

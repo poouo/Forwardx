@@ -1,4 +1,4 @@
-export type TrafficQuotaSourceKind = "manual" | "plan" | "addon" | "grant";
+export type TrafficQuotaSourceKind = "manual" | "plan" | "addon" | "grant" | "check-in";
 
 export type TrafficQuotaSource = {
   kind: TrafficQuotaSourceKind;
@@ -29,6 +29,7 @@ export function trafficQuotaBreakdown(
   user: any,
   subscriptions: any[] = [],
   now = Date.now(),
+  showCheckIn = true,
 ): TrafficQuotaBreakdown {
   const activeSubscriptions = subscriptions.filter((subscription) => isActiveSubscription(subscription, now));
   const hasPlan = activeSubscriptions.length > 0;
@@ -49,7 +50,11 @@ export function trafficQuotaBreakdown(
     (total, subscription) => total + positiveBytes(subscription?.grantedTrafficAddonBytes),
     0,
   );
-  const splitAddonBytes = purchasedAddonBytes + grantedAddonBytes;
+  const checkInAddonBytes = activeSubscriptions.reduce(
+    (total, subscription) => total + positiveBytes(subscription?.checkInTrafficAddonBytes),
+    0,
+  );
+  const splitAddonBytes = purchasedAddonBytes + grantedAddonBytes + checkInAddonBytes;
   const addonBytes = Math.max(reportedAddonBytes, splitAddonBytes);
   const unclassifiedAddonBytes = Math.max(0, addonBytes - splitAddonBytes);
 
@@ -64,6 +69,7 @@ export function trafficQuotaBreakdown(
     sources.push({ kind: "addon", bytes: purchasedAddonBytes + unclassifiedAddonBytes, unlimited: false });
   }
   if (grantedAddonBytes > 0) sources.push({ kind: "grant", bytes: grantedAddonBytes, unlimited: false });
+  if (showCheckIn && checkInAddonBytes > 0) sources.push({ kind: "check-in", bytes: checkInAddonBytes, unlimited: false });
 
   const unlimited = manualUnlimited || planUnlimited;
   const baseBytes = Math.max(manualBytes, planBytes);

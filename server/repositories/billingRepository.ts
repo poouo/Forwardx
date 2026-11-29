@@ -42,7 +42,9 @@ import { pageResult, pageWindowForTotal, type PageRequest } from "../../shared/p
 import { withKeyedTaskLock, withTrafficBillingUserLock } from "../keyedTaskLock";
 import { normalizePlanTrafficMode, rulePlanTrafficMode, type PlanTrafficMode, type PlanTrafficEntitlement } from "../../shared/planTraffic";
 import { trafficAddonPurchaseTotals, validateTrafficAddonQuantity } from "../../shared/trafficAddonPurchase";
-import { planCyclePurchaseTotals } from "../../shared/planPurchase";
+import { MAX_PLAN_PURCHASE_AMOUNT_CENTS, planBillingCycles, planCyclePurchaseTotals, type RenewalPrice } from "../../shared/planPurchase";
+import { CHECK_IN_MB_BYTES, CHECK_IN_WEIGHT_TOTAL, DEFAULT_TRAFFIC_CHECK_IN_SETTINGS, trafficCheckInSettingsSchema, type TrafficCheckInSettings } from "../../shared/trafficCheckIn";
+import { TRPCError } from "@trpc/server";
 import {
   getUserForwardRuleIdsDisabledByAccess,
   scheduleUserForwardRulesAfterAccessRecovery,
@@ -59,6 +61,10 @@ let lastActiveSubscriptionWarningAt = 0;
 const SUBSCRIPTION_PORT_ALLOCATION_LOCK_KEY = "subscription-port-allocation";
 const SUBSCRIPTION_PORT_ALLOCATION_MARKER = "subscription-port-allocation-lock";
 const SUBSCRIPTION_PLAN_PAYMENT_MARKER = "subscription-plan-payment-lock";
+const TRAFFIC_CHECK_IN_SETTING = "trafficCheckInSettings";
+const CHECK_IN_CYCLE_SOURCE = "check_in_cycle";
+const CHECK_IN_FIXED_SOURCE = "check_in_fixed";
+const CHECK_IN_SOURCES = [CHECK_IN_CYCLE_SOURCE, CHECK_IN_FIXED_SOURCE];
 
 function warnActiveSubscriptionLookupFailure(error: unknown) {
   const now = Date.now();
@@ -347,11 +353,13 @@ function normalizeNumericIds(values: any[] = []) {
   return Array.from(new Set(values.map(Number).filter((id) => Number.isFinite(id) && id > 0)));
 }
 
-function buildPlanSnapshot(plan: any) {
+type SubscriptionTerms = { portCount?: number; trafficLimit?: number; renewalPrices?: RenewalPrice[] };
+
+function buildPlanSnapshot(plan: any, customTerms?: SubscriptionTerms) {
   return {
     name: plan?.name || null,
-    portCount: Number(plan?.portCount ?? 20),
-    trafficLimit: Number(plan?.trafficLimit || 0),
+    portCount: customTerms?.portCount ?? Number(plan?.portCount ?? 20),
+    trafficLimit: customTerms?.trafficLimit ?? Number(plan?.trafficLimit || 0),
     trafficMode: normalizePlanTrafficMode(plan?.trafficMode),
     rateLimitMbps: Number(plan?.rateLimitMbps || 0),
     maxRules: Number(plan?.maxRules ?? 20),
@@ -360,6 +368,7 @@ function buildPlanSnapshot(plan: any) {
     hostIds: normalizeNumericIds(plan?.hostIds || []),
     tunnelIds: normalizeNumericIds(plan?.tunnelIds || []),
     forwardGroupIds: normalizeNumericIds(plan?.forwardGroupIds || []),
+    customTerms,
   };
 }
 
@@ -380,10 +389,16 @@ function parsePlanSnapshot(value: unknown) {
       hostIds: normalizeNumericIds(Array.isArray(parsed.hostIds) ? parsed.hostIds : []),
       tunnelIds: normalizeNumericIds(Array.isArray(parsed.tunnelIds) ? parsed.tunnelIds : []),
       forwardGroupIds: normalizeNumericIds(Array.isArray(parsed.forwardGroupIds) ? parsed.forwardGroupIds : []),
+      customTerms: parsed.customTerms as SubscriptionTerms | undefined,
     };
   } catch {
     return null;
   }
+}
+
+export function planWithSubscriptionTerms<T extends { portCount: number; trafficLimit: number }>(plan: T, subscription?: { planSnapshot?: string | null } | null) {
+  const terms = parsePlanSnapshot(subscription?.planSnapshot)?.customTerms;
+  return { ...plan, portCount: terms?.portCount ?? plan.portCount, trafficLimit: terms?.trafficLimit ?? plan.trafficLimit, renewalPrices: terms?.renewalPrices };
 }
 
 async function snapshotForPlanId(planId: number) {
@@ -432,6 +447,7 @@ async function attachSubscriptionSnapshots<T extends { planId: number; planSnaps
       planName: snapshot?.name || subscription.planName,
       portCount: snapshot?.portCount ?? subscription.portCount,
       trafficLimit: snapshot?.trafficLimit ?? subscription.trafficLimit,
+      renewalPrices: snapshot?.customTerms?.renewalPrices ?? [],
       trafficMode: snapshot?.trafficMode ?? normalizePlanTrafficMode(subscription.trafficMode),
       rateLimitMbps: snapshot?.rateLimitMbps ?? subscription.rateLimitMbps,
       maxRules: snapshot?.maxRules ?? subscription.maxRules,
@@ -444,6 +460,7 @@ async function attachSubscriptionSnapshots<T extends { planId: number; planSnaps
       activeTrafficAddonBytes: traffic?.totalBytes ?? 0,
       purchasedTrafficAddonBytes: traffic?.purchasedBytes ?? 0,
       grantedTrafficAddonBytes: traffic?.grantedBytes ?? 0,
+      checkInTrafficAddonBytes: traffic?.checkInBytes ?? 0,
     };
   });
 }
@@ -737,16 +754,17 @@ export async function syncPlanSubscribers(planId: number) {
       for (const subscriptionId of subscriptionIds) {
         const current = await getUserSubscriptionById(subscriptionId);
         if (!current || current.status !== "active") continue;
+        const effectiveSnapshot = buildPlanSnapshot(snapshot, parsePlanSnapshot(current.planSnapshot)?.customTerms);
         let block = { start: current.portRangeStart, end: current.portRangeEnd };
-        if (snapshot.portCount === 0) {
+        if (effectiveSnapshot.portCount === 0) {
           block = { start: null, end: null };
         } else if (!block.start || !block.end) {
-          const allocated = await findAvailableSubscriptionPortBlock(snapshot.portCount, snapshot.hostIds, snapshot.tunnelIds, snapshot.forwardGroupIds);
+          const allocated = await findAvailableSubscriptionPortBlock(effectiveSnapshot.portCount, effectiveSnapshot.hostIds, effectiveSnapshot.tunnelIds, effectiveSnapshot.forwardGroupIds);
           if (!allocated) throw new Error("套餐可用端口不足，无法分配连续端口段");
           block = allocated;
         }
         await updateUserSubscription(subscriptionId, {
-          planSnapshot: JSON.stringify(snapshot), portRangeStart: block.start, portRangeEnd: block.end,
+          planSnapshot: JSON.stringify(effectiveSnapshot), portRangeStart: block.start, portRangeEnd: block.end,
         } as any);
       }
       await syncUserSubscriptionEntitlementsUnlocked(userId);
@@ -942,7 +960,7 @@ async function attachUserSubscriptionDetails<T extends { id: number; planId: num
 
 async function getActiveTrafficAddonBreakdowns(subscriptionIds: number[]) {
   const db = await getDb();
-  const result = new Map<number, { totalBytes: number; purchasedBytes: number; grantedBytes: number }>();
+  const result = new Map<number, { totalBytes: number; purchasedBytes: number; grantedBytes: number; checkInBytes: number }>();
   const ids = [...new Set(subscriptionIds.filter(id => Number.isInteger(id) && id > 0))];
   if (!db || !ids.length) return result;
   const nowSec = Math.floor(Date.now() / 1000);
@@ -953,6 +971,7 @@ async function getActiveTrafficAddonBreakdowns(subscriptionIds: number[]) {
         total: sql<number>`COALESCE(SUM(${userTrafficAddons.trafficBytes}), 0)`,
         purchased: sql<number>`COALESCE(SUM(CASE WHEN ${userTrafficAddons.source} = 'user' THEN ${userTrafficAddons.trafficBytes} ELSE 0 END), 0)`,
         granted: sql<number>`COALESCE(SUM(CASE WHEN ${userTrafficAddons.source} = 'admin' THEN ${userTrafficAddons.trafficBytes} ELSE 0 END), 0)`,
+        checkIn: sql<number>`COALESCE(SUM(CASE WHEN ${inArray(userTrafficAddons.source, CHECK_IN_SOURCES)} THEN ${userTrafficAddons.trafficBytes} ELSE 0 END), 0)`,
       })
       .from(userTrafficAddons)
       .innerJoin(userSubscriptions, eq(userTrafficAddons.subscriptionId, userSubscriptions.id))
@@ -964,7 +983,7 @@ async function getActiveTrafficAddonBreakdowns(subscriptionIds: number[]) {
         sql`(${userSubscriptions.expiresAt} IS NULL OR ${userSubscriptions.expiresAt} > ${nowSec})`,
       )).groupBy(userTrafficAddons.subscriptionId);
     for (const row of rows) result.set(Number(row.subscriptionId), {
-      totalBytes: Number(row.total || 0), purchasedBytes: Number(row.purchased || 0), grantedBytes: Number(row.granted || 0),
+      totalBytes: Number(row.total || 0), purchasedBytes: Number(row.purchased || 0), grantedBytes: Number(row.granted || 0), checkInBytes: Number(row.checkIn || 0),
     });
   }
   return result;
@@ -1228,6 +1247,12 @@ async function updateActiveTrafficAddonCycleEnd(
   } as any).where(and(
     eq(userTrafficAddons.subscriptionId, subscriptionId),
     eq(userTrafficAddons.status, "active"),
+    ne(userTrafficAddons.source, CHECK_IN_FIXED_SOURCE),
+    or(
+      ne(userTrafficAddons.source, CHECK_IN_CYCLE_SOURCE),
+      isNull(userTrafficAddons.expiresAt),
+      sql`${userTrafficAddons.expiresAt} > ${Math.floor(Date.now() / 1000)}`,
+    ),
     cycleEnd
       ? or(
         isNull(userTrafficAddons.expiresAt),
@@ -1336,6 +1361,7 @@ async function expireTrafficAddonsForSubscriptionCycles(
     const conditions = and(
       eq(userTrafficAddons.subscriptionId, subscriptionId),
       eq(userTrafficAddons.status, "active"),
+      ne(userTrafficAddons.source, CHECK_IN_FIXED_SOURCE),
       sql`${userTrafficAddons.createdAt} < ${boundarySec}`,
     );
     const rows = await db.select({ userId: userTrafficAddons.userId })
@@ -1494,9 +1520,59 @@ async function reserveAdminRenewalPorts(subscription: typeof userSubscriptions.$
   if (subscription.status === "active" && (!subscription.expiresAt || new Date(subscription.expiresAt) > now)) return {};
   const snapshot = parsePlanSnapshot(subscription.planSnapshot) ?? (plan ? buildPlanSnapshot(plan) : null);
   if (!snapshot) throw new Error("套餐不存在");
-  const block = await findAvailableSubscriptionPortBlock(snapshot.portCount, snapshot.hostIds, snapshot.tunnelIds, snapshot.forwardGroupIds);
+  const block = snapshot.customTerms?.portCount !== undefined && snapshot.portCount > 0
+    ? await resizeSubscriptionPortBlock(subscription, snapshot)
+    : await findAvailableSubscriptionPortBlock(snapshot.portCount, snapshot.hostIds, snapshot.tunnelIds, snapshot.forwardGroupIds);
   if (!block) throw new Error("套餐可用端口不足，无法分配连续端口段");
   return { portRangeStart: block.start, portRangeEnd: block.end };
+}
+
+export async function updateUserSubscriptionTerms(id: number, changes: SubscriptionTerms) {
+  return withUserSubscriptionLock(id, () => withSubscriptionPortAllocationLock(async () => {
+    const subscription = await getUserSubscriptionById(id);
+    if (!subscription || subscription.adminDismissedAt || subscription.status === "cancelled") {
+      throw new Error("订阅不存在或已取消");
+    }
+    const plan = await getSubscriptionPlanById(Number(subscription.planId));
+    if (!plan) throw new Error("套餐不存在");
+    const current = parsePlanSnapshot(subscription.planSnapshot) ?? buildPlanSnapshot(plan);
+    if (changes.renewalPrices) {
+      const cycles = new Set(planBillingCycles(plan).map(cycle => cycle.durationDays));
+      const priceDays = changes.renewalPrices.map(price => price.durationDays);
+      if (priceDays.some(days => !cycles.has(days)) || new Set(priceDays).size !== priceDays.length) {
+        throw new Error("所选付款周期不可购买");
+      }
+      if (changes.renewalPrices.some(({ priceCents }) => !Number.isSafeInteger(priceCents) || priceCents < 0 || priceCents > MAX_PLAN_PURCHASE_AMOUNT_CENTS)) {
+        throw new Error("套餐金额或有效期超出有效范围");
+      }
+    }
+    const customTerms = { ...current.customTerms, ...changes };
+    const snapshot = buildPlanSnapshot(current, customTerms);
+    const userId = Number(subscription.userId);
+    const now = nowDate();
+    const expiresAt = validDate(subscription.expiresAt);
+    const active = subscription.status === "active" && (!expiresAt || expiresAt > now);
+    const patch: Partial<InsertUserSubscription> = { planSnapshot: JSON.stringify(snapshot) };
+    if (snapshot.portCount !== current.portCount && (active || snapshot.portCount === 0)) {
+      const block = snapshot.portCount > 0
+        ? await resizeSubscriptionPortBlock(subscription, snapshot)
+        : { start: null, end: null };
+      if (!block) throw new Error("无法调整端口数，当前可分配端口不足或新端口段无法保留现有规则");
+      patch.portRangeStart = block.start;
+      patch.portRangeEnd = block.end;
+    }
+    if (active && (snapshot.trafficLimit > 0) !== (current.trafficLimit > 0)) {
+      const user = await getUserById(userId);
+      patch.nextTrafficResetAt = snapshot.trafficLimit === 0 ? null
+        : user?.trafficAutoReset ? nextConfiguredSubscriptionTrafficReset(user, subscription, now, expiresAt)
+        : nextBillingMonthlyTrafficReset(now, expiresAt);
+    }
+    await updateUserSubscription(id, patch);
+    if (active && (snapshot.portCount !== current.portCount || snapshot.trafficLimit !== current.trafficLimit)) {
+      await syncUserSubscriptionEntitlementsUnlocked(userId);
+    }
+    return { id, userId };
+  }));
 }
 
 async function setUserSubscriptionExpiresAtUnlocked(id: number, expiresAt: Date | null) {
@@ -2411,7 +2487,33 @@ export function isPortAllowedByUserPlanRange(port: number, range: UserPlanPortRa
   return range.ranges.some((item) => candidate >= item.start && candidate <= item.end);
 }
 
-export async function findAvailableSubscriptionPortBlock(portCount: number, hostIds: number[], tunnelIds: number[], forwardGroupIds: number[] = []) {
+type SubscriptionPortResize = { id: number; userId: number; preferredStart: number; requiredPorts: Set<number> };
+
+async function resizeSubscriptionPortBlock(subscription: {
+  id: number; userId: number; portRangeStart: number | null; portRangeEnd: number | null;
+}, snapshot: ReturnType<typeof buildPlanSnapshot>) {
+  const db = await getDb();
+  if (!db) return null;
+  const { hostIds, tunnelIds, forwardGroupIds } = snapshot;
+  const rules = await db.select({
+    port: forwardRules.sourcePort, hostId: forwardRules.hostId, tunnelId: forwardRules.tunnelId, groupId: forwardRules.forwardGroupId,
+  }).from(forwardRules).where(and(eq(forwardRules.userId, subscription.userId), eq(forwardRules.pendingDelete, false)));
+  const currentStart = Number(subscription.portRangeStart);
+  const currentEnd = Number(subscription.portRangeEnd);
+  const requiredPorts = new Set<number>();
+  for (const rule of rules) {
+    const port = Number(rule.port);
+    if (port <= 0 || (currentStart && currentEnd && (port < currentStart || port > currentEnd))) continue;
+    const usesPlanResource = rule.groupId ? forwardGroupIds.includes(Number(rule.groupId))
+      : tunnelIds.includes(Number(rule.tunnelId)) || hostIds.includes(Number(rule.hostId));
+    if (usesPlanResource) requiredPorts.add(port);
+  }
+  return findAvailableSubscriptionPortBlock(snapshot.portCount, hostIds, tunnelIds, forwardGroupIds, {
+    id: Number(subscription.id), userId: Number(subscription.userId), preferredStart: currentStart, requiredPorts,
+  });
+}
+
+export async function findAvailableSubscriptionPortBlock(portCount: number, hostIds: number[], tunnelIds: number[], forwardGroupIds: number[] = [], resize?: SubscriptionPortResize) {
   const db = await getDb();
   if (!db) return null;
   // Unlimited subscriptions do not reserve the entire port space (or one
@@ -2444,15 +2546,20 @@ export async function findAvailableSubscriptionPortBlock(portCount: number, host
   if (start <= 0 || end < start || end - start + 1 < count) return null;
 
   const used = new Set<number>();
-  const ruleRows = await db.select({ port: forwardRules.sourcePort }).from(forwardRules).where(and(
+  const ruleRows = await db.select({ port: forwardRules.sourcePort, userId: forwardRules.userId }).from(forwardRules).where(and(
     eq(forwardRules.isEnabled, true),
     eq(forwardRules.pendingDelete, false),
   ));
-  (ruleRows as any[]).forEach((row: any) => used.add(Number(row.port)));
+  for (const row of ruleRows) {
+    const port = Number(row.port);
+    if (resize?.userId === Number(row.userId) && resize?.requiredPorts.has(port)) continue;
+    used.add(port);
+  }
   const subRows = await db.select({
     portRangeStart: userSubscriptions.portRangeStart,
     portRangeEnd: userSubscriptions.portRangeEnd,
   }).from(userSubscriptions).where(and(
+    resize ? ne(userSubscriptions.id, resize.id) : undefined,
     eq(userSubscriptions.status, "active"),
     sql`(${userSubscriptions.expiresAt} IS NULL OR ${userSubscriptions.expiresAt} > ${Math.floor(Date.now() / 1000)})`,
   ));
@@ -2462,7 +2569,21 @@ export async function findAvailableSubscriptionPortBlock(portCount: number, host
     for (let p = s; p > 0 && p <= e; p++) used.add(p);
   });
 
-  for (let port = start; port <= end - count + 1; port++) {
+  let first = start;
+  let last = end - count + 1;
+  for (const port of resize?.requiredPorts ?? []) {
+    first = Math.max(first, port - count + 1);
+    last = Math.min(last, port);
+  }
+  const preferred = resize?.preferredStart;
+  if (preferred && preferred >= first && preferred <= last) {
+    let available = true;
+    for (let port = preferred; port < preferred + count; port++) {
+      if (used.has(port)) { available = false; break; }
+    }
+    if (available) return { start: preferred, end: preferred + count - 1 };
+  }
+  for (let port = first; port <= last; port++) {
     let ok = true;
     for (let p = port; p < port + count; p++) {
       if (used.has(p)) {
@@ -2488,7 +2609,7 @@ export function isUserRenewableSubscriptionSource(source: unknown, allowSelfRene
  * Cancelled and dismissed records are never selected by a store purchase. */
 type StoreRenewalSubscription = {
   id: number; planId: number | null; source: string; allowSelfRenew: boolean | number;
-  status: string; expiresAt: Date | null;
+  status: string; expiresAt: Date | null; planSnapshot: string | null;
 };
 
 export async function listStoreRenewalSubscriptions(userId: number): Promise<StoreRenewalSubscription[]> {
@@ -2497,7 +2618,7 @@ export async function listStoreRenewalSubscriptions(userId: number): Promise<Sto
   const rows: StoreRenewalSubscription[] = await db.select({
     id: userSubscriptions.id, planId: userSubscriptions.planId,
     source: userSubscriptions.source, allowSelfRenew: userSubscriptions.allowSelfRenew,
-    status: userSubscriptions.status, expiresAt: userSubscriptions.expiresAt,
+    status: userSubscriptions.status, expiresAt: userSubscriptions.expiresAt, planSnapshot: userSubscriptions.planSnapshot,
   }).from(userSubscriptions).where(and(
     eq(userSubscriptions.userId, userId),
     inArray(userSubscriptions.status, ["active", "expired"]),
@@ -2512,6 +2633,24 @@ export async function listStoreRenewalSubscriptions(userId: number): Promise<Sto
 
 async function getStoreRenewalSubscription(userId: number, planId: number) {
   return (await listStoreRenewalSubscriptions(userId)).find(row => Number(row.planId) === planId);
+}
+
+export async function getSubscriptionCheckoutPlan(userId: number, planId: number, subscriptionId?: number | null) {
+  const target = subscriptionId ? await getUserSubscriptionById(subscriptionId)
+    : await getStoreRenewalSubscription(userId, planId);
+  if (subscriptionId) {
+    if (!target || !("userId" in target) || Number(target.userId) !== userId) throw new Error("订阅不存在或无权操作");
+    if (Number(target.planId) !== planId) throw new Error("续费套餐与目标订阅不一致");
+    if (target.status === "cancelled") throw new Error("已取消的订阅不能续费");
+    if (target.adminDismissedAt) throw new Error("该订阅已删除");
+    if (!isUserRenewableSubscriptionSource(target.source, Boolean(target.allowSelfRenew))) {
+      throw new Error("管理员分配的套餐不能自行续费，请联系管理员处理");
+    }
+  }
+  const adminSelfRenewal = !!subscriptionId && target?.source === "admin";
+  const plan = await getSubscriptionPlanById(planId);
+  if (!plan?.isActive || (!adminSelfRenewal && !plan.isStoreVisible)) throw new Error("套餐不可购买");
+  return { plan: planWithSubscriptionTerms(plan, target), subscriptionId: target?.id ?? null, adminSelfRenewal };
 }
 
 function addSubscriptionDays(base: Date, days: number) {
@@ -2583,6 +2722,7 @@ async function applySubscriptionToUserUnlocked(
     }
   }
   if (sameActiveSubscription) {
+    const snapshot = buildPlanSnapshot(plan, parsePlanSnapshot(sameActiveSubscription.planSnapshot)?.customTerms);
     // An order placed before another purchase completed may still hold a new
     // subscription's stock reservation. It now renews, so release that slot.
     if (paymentOrder?.stockReserved) {
@@ -2602,7 +2742,7 @@ async function applySubscriptionToUserUnlocked(
     let nextTrafficResetAt = existingNextTrafficResetAt && Number.isFinite(existingNextTrafficResetAt.getTime())
       ? existingNextTrafficResetAt
       : null;
-    if (Number(plan.trafficLimit || 0) > 0) {
+    if (snapshot.trafficLimit > 0) {
       if ((user as any)?.trafficAutoReset) {
         nextTrafficResetAt = nextConfiguredSubscriptionTrafficReset(user as any, sameActiveSubscription, now, expiresAt);
       } else if (!nextTrafficResetAt || !Number.isFinite(nextTrafficResetAt.getTime()) || nextTrafficResetAt.getTime() <= now.getTime()) {
@@ -2623,14 +2763,16 @@ async function applySubscriptionToUserUnlocked(
       status: "active",
       expiresAt,
       nextTrafficResetAt,
-      planSnapshot: JSON.stringify(buildPlanSnapshot(plan)),
+      planSnapshot: JSON.stringify(snapshot),
     } as any;
     if (paymentOrderNo) {
       (updateData as any).paymentOrderNo = paymentOrderNo;
     }
-    if (Number(plan.portCount) === 0 || !portRangeStart || !portRangeEnd
+    if (snapshot.portCount === 0 || !portRangeStart || !portRangeEnd
       || sameActiveSubscription.status === "expired" || (currentExpiresAt && currentExpiresAt.getTime() <= now.getTime())) {
-      const block = await findAvailableSubscriptionPortBlock(Number(plan.portCount), hostIds, tunnelIds, forwardGroupIds);
+      const block = snapshot.customTerms?.portCount !== undefined && snapshot.portCount > 0
+        ? await resizeSubscriptionPortBlock(sameActiveSubscription, snapshot)
+        : await findAvailableSubscriptionPortBlock(snapshot.portCount, hostIds, tunnelIds, forwardGroupIds);
       if (!block) throw new Error("套餐可用端口不足，无法分配连续端口段");
       portRangeStart = block.start;
       portRangeEnd = block.end;
@@ -2713,13 +2855,129 @@ export async function applySubscriptionToUser(
   );
 }
 
-function getTrafficAddonCycleEnd(subscription: any) {
-  const now = new Date();
-  const nextTrafficResetAt = subscription?.nextTrafficResetAt ? new Date(subscription.nextTrafficResetAt) : null;
+function getTrafficAddonCycleEnd(subscription: { nextTrafficResetAt?: unknown; expiresAt?: unknown }, now = nowDate()) {
+  const nextTrafficResetAt = validDate(subscription?.nextTrafficResetAt);
   if (nextTrafficResetAt && nextTrafficResetAt.getTime() > now.getTime()) return nextTrafficResetAt;
-  const expiresAt = subscription?.expiresAt ? new Date(subscription.expiresAt) : null;
+  const expiresAt = validDate(subscription?.expiresAt);
   if (expiresAt && expiresAt.getTime() > now.getTime()) return expiresAt;
   return billingStartOfCalendarDay(billingAddMonthsClamped(now, 1));
+}
+
+export async function getTrafficCheckInSettings(): Promise<TrafficCheckInSettings> {
+  const stored = await getSetting(TRAFFIC_CHECK_IN_SETTING);
+  if (stored) {
+    try {
+      const parsed = trafficCheckInSettingsSchema.safeParse(JSON.parse(stored));
+      if (parsed.success) return parsed.data;
+    } catch { /* Invalid stored settings fall back to the disabled default. */ }
+  }
+  return DEFAULT_TRAFFIC_CHECK_IN_SETTINGS;
+}
+
+export async function setTrafficCheckInSettings(input: TrafficCheckInSettings) {
+  const settings = trafficCheckInSettingsSchema.parse(input);
+  if (settings.enabled) {
+    const db = await getDb();
+    if (!db) throw new Error("Database not available");
+    const rows = await db.select({ id: subscriptionPlans.id }).from(subscriptionPlans)
+      .where(inArray(subscriptionPlans.id, settings.planIds));
+    if (rows.length !== settings.planIds.length) throw new TRPCError({ code: "BAD_REQUEST", message: "请选择仍存在的套餐" });
+  }
+  await setSetting(TRAFFIC_CHECK_IN_SETTING, JSON.stringify(settings));
+  return settings;
+}
+
+async function hasTrafficCheckInToday(userId: number, now: Date) {
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+  const dayStart = Math.floor(billingStartOfCalendarDay(now).getTime() / 1000);
+  const [claimed] = await db.select({ id: userTrafficAddons.id }).from(userTrafficAddons).where(and(
+    eq(userTrafficAddons.userId, userId),
+    inArray(userTrafficAddons.source, CHECK_IN_SOURCES),
+    sql`${userTrafficAddons.createdAt} >= ${dayStart}`,
+    sql`${userTrafficAddons.createdAt} < ${dayStart + 86400}`,
+  )).limit(1);
+  return !!claimed;
+}
+
+async function eligibleTrafficCheckInSubscriptions(userId: number, planIds: number[], now: Date) {
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const rows = await db.select({
+    id: userSubscriptions.id,
+    planId: userSubscriptions.planId,
+    planName: subscriptionPlans.name,
+    planTrafficLimit: subscriptionPlans.trafficLimit,
+    planSnapshot: userSubscriptions.planSnapshot,
+    nextTrafficResetAt: userSubscriptions.nextTrafficResetAt,
+    expiresAt: userSubscriptions.expiresAt,
+  }).from(userSubscriptions).innerJoin(subscriptionPlans, eq(subscriptionPlans.id, userSubscriptions.planId)).where(and(
+    eq(userSubscriptions.userId, userId),
+    inArray(userSubscriptions.planId, planIds),
+    eq(userSubscriptions.status, "active"),
+    isNull(userSubscriptions.adminDismissedAt),
+    sql`(${userSubscriptions.expiresAt} IS NULL OR ${userSubscriptions.expiresAt} > ${nowSec})`,
+  )).orderBy(desc(userSubscriptions.createdAt), desc(userSubscriptions.id));
+  const latestByPlan = new Map<number, typeof rows[number]>();
+  for (const row of rows) {
+    const planId = Number(row.planId);
+    if (!latestByPlan.has(planId) && subscriptionTrafficLimit(row) > 0) latestByPlan.set(planId, row);
+  }
+  return [...latestByPlan.values()];
+}
+
+export async function getTrafficCheckInStatus(userId: number) {
+  const settings = await getTrafficCheckInSettings();
+  if (!settings.enabled) return { enabled: false, eligible: false, claimedToday: false };
+  const now = nowDate();
+  const claimedToday = await hasTrafficCheckInToday(userId, now);
+  const eligible = !claimedToday && (await eligibleTrafficCheckInSubscriptions(userId, settings.planIds, now)).length > 0;
+  return { enabled: true, eligible, claimedToday };
+}
+
+export async function claimTrafficCheckIn(userId: number) {
+  const rewards = await withTrafficBillingUserTransaction(userId, async () => {
+    const settings = await getTrafficCheckInSettings();
+    if (!settings.enabled) throw new TRPCError({ code: "FORBIDDEN", message: "签到送流量未开启" });
+    const now = nowDate();
+    if (await hasTrafficCheckInToday(userId, now)) throw new TRPCError({ code: "CONFLICT", message: "今天已签到" });
+    await rechargeSubscriptionTrafficCyclesForUserUnlocked(userId, now);
+    const eligible = await eligibleTrafficCheckInSubscriptions(userId, settings.planIds, now);
+    if (!eligible.length) throw new TRPCError({ code: "FORBIDDEN", message: "没有符合签到条件的有效流量套餐" });
+    const targets = settings.scope === "random" ? [eligible[crypto.randomInt(eligible.length)]] : eligible;
+    let roll = crypto.randomInt(CHECK_IN_WEIGHT_TOTAL);
+    const tier = settings.tiers.find(tier => (roll -= tier.weight) < 0)!;
+    const trafficBytes = crypto.randomInt(tier.minMb, tier.maxMb + 1) * CHECK_IN_MB_BYTES;
+    const fixedExpiry = settings.validity.kind === "months" ? billingAddMonthsClamped(now, settings.validity.months) : null;
+    const rewards = [];
+    for (const target of targets) {
+      const subscriptionEnd = validDate(target.expiresAt);
+      const expiresAt = fixedExpiry ?? getTrafficAddonCycleEnd(target, now);
+      await insertAndGetId("user_traffic_addons", {
+        userId,
+        subscriptionId: target.id,
+        planId: target.planId,
+        trafficBytes,
+        priceCents: 0,
+        source: fixedExpiry ? CHECK_IN_FIXED_SOURCE : CHECK_IN_CYCLE_SOURCE,
+        status: "active",
+        cycleResetAt: fixedExpiry ? null : expiresAt,
+        expiresAt,
+        createdAt: now,
+        updatedAt: now,
+      });
+      rewards.push({ subscriptionId: target.id, planName: target.planName, trafficBytes, expiresAt: subscriptionEnd && subscriptionEnd < expiresAt ? subscriptionEnd : expiresAt });
+    }
+    await syncUserSubscriptionEntitlementsUnlocked(userId, { deferRuleRecovery: true });
+    return rewards;
+  });
+  try {
+    await recoverUserForwardAccessIfEligible(userId);
+  } catch (error) {
+    console.warn(`[Billing] check-in access recovery failed user=${userId}:`, error instanceof Error ? error.message : String(error));
+  }
+  return { rewards };
 }
 
 function formatAddonTraffic(bytes: number) {
@@ -3303,15 +3561,9 @@ export async function purchasePlanWithBalance(
   billingCycleDays?: number,
 ) {
   return withTrafficBillingUserLock(userId, () => withDatabaseTransaction(async () => {
-  const plan = await getSubscriptionPlanById(planId);
-  const target = subscriptionId ? await getUserSubscriptionById(subscriptionId) : null;
-  const adminSelfRenewal = !!target
-    && Number(target.userId) === Number(userId)
-    && Number(target.planId) === Number(planId)
-    && target.status !== "cancelled"
-    && target.source === "admin"
-    && (target.allowSelfRenew === true || target.allowSelfRenew === 1);
-  if (!plan || !plan.isActive || (!adminSelfRenewal && !plan.isStoreVisible)) throw new Error("套餐不可购买");
+  await lockTrafficBillingUserRow(userId);
+  const checkout = await getSubscriptionCheckoutPlan(userId, planId, subscriptionId);
+  const { plan } = checkout;
   const discount = discountCodeId ? await getDiscountCodeById(discountCodeId) : null;
   if (discount) {
     const allowedPlanIds = Array.isArray((discount as any).planIds) ? (discount as any).planIds.map(Number) : [];
@@ -3335,7 +3587,7 @@ export async function purchasePlanWithBalance(
     null,
     undefined,
     totals.durationDays,
-    subscriptionId || null,
+    checkout.subscriptionId,
   );
   return result;
   }));

@@ -53,6 +53,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SlidingTabsList, type SlidingTabItem } from "@/components/ui/sliding-tabs";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SubscriptionStatusTabs, type SubscriptionListStatus } from "@/components/SubscriptionStatusTabs";
+import SubscriptionTermsDialog, { type EditableSubscription } from "@/components/SubscriptionTermsDialog";
 import DataSectionLoading from "@/components/DataSectionLoading";
 import { pollingInterval } from "@/lib/polling";
 import { getTunnelRouteText } from "@/lib/tunnelDisplay";
@@ -290,6 +291,7 @@ function UsersContent() {
   const [addonSubscriptionId, setAddonSubscriptionId] = useState("");
   const [addonSubscriptionLabel, setAddonSubscriptionLabel] = useState("");
   const [addonTrafficGB, setAddonTrafficGB] = useState("");
+  const [editingSubscription, setEditingSubscription] = useState<EditableSubscription | null>(null);
   const [showExtendDialog, setShowExtendDialog] = useState(false);
   const [extendSubscriptionId, setExtendSubscriptionId] = useState<number | null>(null);
   const [extendSubscriptionLabel, setExtendSubscriptionLabel] = useState("");
@@ -669,6 +671,22 @@ function UsersContent() {
       setAddonTrafficGB("");
     },
     onError: (err) => toast.error(err.message || translateText("附加流量失败")),
+  });
+
+  const updateSubscriptionTerms = trpc.plans.updateSubscriptionTerms.useMutation({
+    onSuccess: () => {
+      utils.users.list.invalidate();
+      utils.users.listPage.invalidate();
+      utils.users.summary.invalidate();
+      utils.plans.subscriptions.invalidate();
+      utils.plans.subscriptionsPage.invalidate();
+      utils.plans.mySubscriptions.invalidate();
+      utils.plans.renewalPlan.invalidate();
+      utils.plans.storeList.invalidate();
+      setEditingSubscription(null);
+      toast.success(translateText("订阅设置已更新"));
+    },
+    onError: (error) => toast.error(error.message || translateText("更新订阅设置失败")),
   });
 
   const extendSubscriptionMutation = trpc.plans.extendSubscription.useMutation({
@@ -1786,7 +1804,7 @@ function UsersContent() {
                           <div className="flex items-center justify-between gap-3 rounded-md border border-border/50 px-3 py-2">
                             <div className="min-w-0">
                               <p className="text-xs font-medium">{translateText("允许用户自行续费")}</p>
-                              <p className="mt-0.5 text-[11px] text-muted-foreground">{translateText("续费按当前套餐价格支付")}</p>
+                              <p className="mt-0.5 text-[11px] text-muted-foreground">{translateText("续费按订阅设置或当前套餐价格支付")}</p>
                             </div>
                             <Switch
                               className="shrink-0"
@@ -1798,6 +1816,8 @@ function UsersContent() {
                         )}
 
                         <div className="flex flex-wrap gap-2 pt-1">
+                          {canChangeExpiry && <Button type="button" variant="outline" size="sm" className="h-8 flex-1 px-2 text-xs sm:flex-none"
+                            onClick={() => setEditingSubscription(sub)}>{translateText("编辑订阅")}</Button>}
                           {active && <Button
                             type="button"
                             variant="outline"
@@ -2129,6 +2149,9 @@ function UsersContent() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {editingSubscription && <SubscriptionTermsDialog key={editingSubscription.id} subscription={editingSubscription}
+        pending={updateSubscriptionTerms.isPending} onClose={() => setEditingSubscription(null)} onSave={changes => updateSubscriptionTerms.mutate(changes)} />}
 
       <Dialog open={showExtendDialog} onOpenChange={setShowExtendDialog}>
         <DialogContent className="sm:max-w-md">

@@ -321,6 +321,7 @@ export const hosts = table("hosts", {
   lastDdnsError: text("lastDdnsError"),
   networkInterface: text("networkInterface"),
   sortOrder: int("sortOrder").notNull().default(0),
+  geoCountryCodeOverride: varchar("geoCountryCodeOverride", { length: 2 }),
   geoCountryCode: varchar("geoCountryCode", { length: 8 }),
   geoCountryName: text("geoCountryName"),
   geoRegion: text("geoRegion"),

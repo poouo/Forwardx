@@ -11,7 +11,8 @@ export type PlanCyclePrice = {
   discountPercent?: number;
 };
 
-type PlanPricing = PlanCyclePrice & { cyclePrices?: string | null };
+export type RenewalPrice = Pick<PlanCyclePrice, "durationDays" | "priceCents">;
+type PlanPricing = PlanCyclePrice & { cyclePrices?: string | null; renewalPrices?: RenewalPrice[] };
 
 const monthsByDays = new Map<number, number>([[30, 1], [90, 3], [180, 6], [365, 12], [730, 24]]);
 
@@ -31,9 +32,8 @@ export function readPlanCyclePrices(stored: string | null | undefined): PlanCycl
 
 export function planBillingCycles(plan: PlanPricing): PlanCyclePrice[] {
   const base = { durationDays: Number(plan.durationDays), priceCents: Number(plan.priceCents) };
-  if (base.durationDays !== 30) return [base];
   const options = new Map<number, PlanCyclePrice>([[base.durationDays, base]]);
-  for (const cycle of readPlanCyclePrices(plan.cyclePrices)) {
+  for (const cycle of base.durationDays === 30 ? readPlanCyclePrices(plan.cyclePrices) : []) {
     if (cycle.kind === "fixed") {
       options.set(cycle.durationDays, { durationDays: cycle.durationDays, priceCents: cycle.priceCents });
     } else {
@@ -48,6 +48,9 @@ export function planBillingCycles(plan: PlanPricing): PlanCyclePrice[] {
         }),
       });
     }
+  }
+  for (const cycle of plan.renewalPrices ?? []) {
+    if (options.has(cycle.durationDays)) options.set(cycle.durationDays, cycle);
   }
   return [...options.values()].sort((a, b) => a.durationDays - b.durationDays);
 }

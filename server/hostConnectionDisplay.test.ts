@@ -4,6 +4,7 @@ import { runInNewContext } from "node:vm";
 import test from "node:test";
 import ts from "typescript";
 import { getAgentConnectionStats, recordAgentConnectionStats } from "./agentConnectionStats";
+import { hostGeoForDisplay } from "./hostGeoDisplay";
 
 test("host list and live status project the latest connection snapshot without database writes", () => {
   const text = fs.readFileSync("server/routers/hosts.ts", "utf8");
@@ -19,7 +20,7 @@ test("host list and live status project the latest connection snapshot without d
     const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
     assert.ok(declaration);
     const code = ts.transpileModule(`(${declaration.getText(source)})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    const project = runInNewContext(code, { getAgentConnectionStats });
+    const project = runInNewContext(code, { getAgentConnectionStats, hostGeoForDisplay });
     const host = project({ id: 1001, name: "host", isOnline: true, agentToken: "secret" });
     assert.equal(host.connectionStats.stats.tcp.total, 14);
     assert.equal(host.connectionStats.stats.udp.total, 0);

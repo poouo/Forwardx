@@ -13,6 +13,8 @@ import { pushTunnelEndpointRefresh, requireHostAccess, requireHostsAccess } from
 import { AGENT_VERSION, APP_VERSION, REPO_URL } from "../_core/systemRouter";
 import { isAgentUpgradeTargetSatisfied, isAgentVersionAtLeast } from "../agentRouteUtils";
 import { scheduleHostGeoRefresh } from "../hostGeo";
+import { hostGeoForDisplay } from "../hostGeoDisplay";
+import { normalizeHostCountryOverride } from "../../shared/hostCountry";
 import { refreshHostAddressRuntime } from "../hostAddressRuntime";
 import { scheduleHostDdnsUpdate } from "../hostDdns";
 import { clearTunnelRuntimeStatusForHost } from "../tunnelRuntimeStatus";
@@ -95,6 +97,8 @@ const networkInterfaceSchema = z.string().trim().max(32).nullable().optional().r
   "Invalid network interface",
 );
 const hostSortOrderSchema = z.number().int().min(0).max(200).optional();
+const hostCountryOverrideSchema = z.string().max(32).transform(normalizeHostCountryOverride)
+  .refine((value): value is string => value !== null, "请输入有效的两位国家或地区代码").nullable().optional();
 
 const optionalDateInputSchema = z.string().trim().max(64).nullable().optional();
 const hostTrafficMeasureModeSchema = z.enum(["outbound", "both", "max"]).default("both");
@@ -108,6 +112,11 @@ const hostDdnsDomainSchema = z.string().trim().max(253).nullable().optional();
 const pageRequestSchema = z.object({
   page: z.number().int().positive().default(1),
   pageSize: z.number().int().min(1).max(100).default(12),
+});
+const hostFilterSchema = z.object({
+  search: z.string().trim().max(200).optional().default(""),
+  groupId: z.number().int().positive().nullable().optional(),
+  category: z.enum(["offline", "ungrouped"]).optional(),
 });
 const hostProbeTargetSchema = z.string().trim().min(1).max(253).refine(isValidHostOrIp, "Invalid target IP or host");
 const hostProbeIdsSchema = z.array(z.number().int().positive()).max(500).optional();
@@ -445,11 +454,11 @@ async function getVisibleHostsForUser(user: { id: number; role: string }, option
   return db.orderVisibleHostsForUser(visibleHosts, user.id);
 }
 
-function compactHostForList(host: any, includeRenewalCost = false) {
-  const { agentToken, renewalCostCents, renewalCurrency, ...rest } = host || {};
+function compactHostForList(host: any, isAdmin = false) {
+  const { agentToken, renewalCostCents, renewalCurrency, geoCountryCodeOverride, ...rest } = hostGeoForDisplay(host || {});
   return {
     ...rest,
-    ...(includeRenewalCost ? { renewalCostCents, renewalCurrency } : {}),
+    ...(isAdmin ? { renewalCostCents, renewalCurrency, geoCountryCodeOverride } : {}),
     connectionStats: getAgentConnectionStats(Number(host?.id)),
   };
 }
@@ -515,7 +524,8 @@ function normalizePublicHostMonitorPath(value: unknown) {
   return text || "dev";
 }
 
-function compactPublicMonitorHost(host: any) {
+function compactPublicMonitorHost(rawHost: any) {
+  const host = hostGeoForDisplay(rawHost || {});
   return {
     id: Number(host?.id || 0),
     name: host?.name || "",
@@ -778,16 +788,17 @@ export const hostsRouter = router({
           error instanceof Error ? error.message : String(error),
         );
         const visible = await getVisibleHostsForUser(ctx.user, { scheduleGeoRefresh: false });
-        hosts = visible.map(host => compactHostForList(host));
+        scheduleHostGeoRefresh(visible);
+        return visible.map(host => compactHostForList(host));
       }
       scheduleHostGeoRefresh(hosts);
-      return hosts;
+      return hosts.map(host => {
+        const { geoCountryCodeOverride, ...display } = hostGeoForDisplay(host);
+        return display;
+      });
     }),
     listPage: protectedProcedure
-      .input(pageRequestSchema.extend({
-        search: z.string().trim().max(200).optional().default(""),
-        groupId: z.number().int().positive().nullable().optional(),
-      }))
+      .input(pageRequestSchema.merge(hostFilterSchema))
       .query(async ({ input, ctx }) => {
         if (ctx.user.role === "admin") {
           scheduleStaleHostUpgradeCleanup();
@@ -823,10 +834,7 @@ export const hostsRouter = router({
         };
       }),
     upgradeCandidates: adminProcedure
-      .input(z.object({
-        search: z.string().trim().max(200).optional().default(""),
-        groupId: z.number().int().positive().nullable().optional(),
-      }))
+      .input(hostFilterSchema)
       .query(async ({ input }) => {
         scheduleStaleHostUpgradeCleanup();
         const hosts = await db.getHostUpgradeCandidates(input) as any[];
@@ -846,11 +854,9 @@ export const hostsRouter = router({
         };
       }),
     mapPoints: protectedProcedure
-      .input(z.object({
+      .input(hostFilterSchema.extend({
         cursor: z.number().int().min(0).optional(),
         limit: z.number().int().min(20).max(250).default(100),
-        search: z.string().trim().max(200).optional().default(""),
-        groupId: z.number().int().positive().nullable().optional(),
       }))
       .query(async ({ input, ctx }) => {
         const cursor = Math.max(0, Number(input.cursor || 0));
@@ -859,13 +865,14 @@ export const hostsRouter = router({
           ...scope,
           search: input.search,
           groupId: input.groupId,
+          category: input.category,
           orderByGroups: ctx.user.role === "admin",
           page: Math.floor(cursor / input.limit) + 1,
           pageSize: input.limit,
         });
         const rows = cursor < pageData.totalItems ? pageData.items as any[] : [];
         scheduleHostGeoRefresh(rows);
-        const items = rows.map((host: any) => ({
+        const items = rows.map(hostGeoForDisplay).map((host: any) => ({
           id: Number(host.id),
           name: String(host.name || ""),
           ip: host.ip || null,
@@ -879,6 +886,7 @@ export const hostsRouter = router({
           geoRegion: host.geoRegion || null,
           geoLatitudeMicro: host.geoLatitudeMicro ?? null,
           geoLongitudeMicro: host.geoLongitudeMicro ?? null,
+          geoLocationApproximate: host.geoLocationApproximate,
         }));
         const nextCursor = cursor + rows.length < pageData.totalItems ? cursor + rows.length : undefined;
         return { items, nextCursor, totalItems: pageData.totalItems };
@@ -897,19 +905,12 @@ export const hostsRouter = router({
         .filter((host: ReturnType<typeof compactHostStatus>) => host.id > 0);
     }),
     summary: protectedProcedure
-      .input(z.object({
-        search: z.string().trim().max(200).optional().default(""),
-        groupId: z.number().int().positive().nullable().optional(),
-      }).optional())
+      .input(hostFilterSchema.optional())
       .query(async ({ input, ctx }) => displayQueries.get(
       ctx.user, "hosts.summary", input,
       async () => {
         const scope = await visibleHostQueryScope(ctx.user);
-        const summaryScope = await db.getHostSummaryScope({
-          ...scope,
-          search: input?.search || "",
-          groupId: input?.groupId,
-        });
+        const summaryScope = await db.getHostSummaryScope({ ...scope, ...input });
         const hostIds = summaryScope.hostIds;
         const [metricSnapshots, trafficRows] = await Promise.all([
           db.getLatestHostMetricSnapshots(summaryScope.onlineHostIds),
@@ -1098,13 +1099,14 @@ export const hostsRouter = router({
             if (!hasPermission) return null;
           }
         }
-        return ctx.user.role === "admin" ? host : compactHostForList(host);
+        return ctx.user.role === "admin" ? hostGeoForDisplay(host) : compactHostForList(host);
       }),
     create: adminProcedure
       .input(z.object({
         ...agentPanelUrlFields,
         name: z.string().min(1).max(128),
         ip: hostAddressSchema,
+        geoCountryCodeOverride: hostCountryOverrideSchema,
         hostType: z.enum(["master", "slave"]).default("slave"),
         networkInterface: networkInterfaceSchema,
         sortOrder: hostSortOrderSchema,
@@ -1208,6 +1210,7 @@ export const hostsRouter = router({
         id: z.number(),
         name: z.string().min(1).max(128).optional(),
         ip: hostAddressSchema.optional(),
+        geoCountryCodeOverride: hostCountryOverrideSchema,
         preferredIpv4: z.string().trim().max(45).nullable().optional(),
         preferredIpv6: z.string().trim().max(45).nullable().optional(),
         hostType: z.enum(["master", "slave"]).optional(),
@@ -1387,6 +1390,9 @@ export const hostsRouter = router({
           });
         }
         await db.updateHost(id, { ...data, ...(renewalCost !== undefined && hostRenewalCostColumns(renewalCost)) } as any);
+        if (data.geoCountryCodeOverride !== undefined && data.geoCountryCodeOverride !== host.geoCountryCodeOverride) {
+          displayQueries.invalidate(ctx.user);
+        }
         if (agentPanelUrlChanged) {
           appendPanelLog("info", `[AgentConnection] host=${id} customPanelUrl=${(data as any).agentPanelUrlEnabled ? "enabled" : "disabled"}; refresh requested`);
           pushAgentRefresh(id, "host-agent-panel-url-updated", { urgent: true });

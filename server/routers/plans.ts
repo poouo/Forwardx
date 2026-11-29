@@ -8,6 +8,7 @@ import { reorderProducts } from "../repositories/productOrder";
 import { PLAN_DESCRIPTION_MAX_LENGTH } from "../../shared/planDescription";
 import { MAX_PRODUCT_STOCK } from "../../shared/productStock";
 import { PLAN_TRAFFIC_MODES } from "../../shared/planTraffic";
+import { trafficCheckInSettingsSchema } from "../../shared/trafficCheckIn";
 import { MAX_PLAN_PURCHASE_AMOUNT_CENTS, PLAN_BILLING_CYCLE_DAYS, planBillingCycles, readPlanCyclePrices, type PlanCyclePriceRule } from "../../shared/planPurchase";
 
 const cycleDays = z.number().refine(days => PLAN_BILLING_CYCLE_DAYS.some(cycle => cycle === days));
@@ -80,6 +81,18 @@ async function updatePlan(input: z.infer<typeof planInput> & { id: number; syncE
 }
 
 export const plansRouter = router({
+  trafficCheckInSettings: adminProcedure.query(() => db.getTrafficCheckInSettings()),
+  setTrafficCheckInSettings: adminProcedure.input(trafficCheckInSettingsSchema).mutation(async ({ input, ctx }) => {
+    const settings = await db.setTrafficCheckInSettings(input);
+    appendPanelLog("info", `[Plan] updated traffic check-in enabled=${settings.enabled} scope=${settings.scope} operator=${ctx.user.id}`);
+    return settings;
+  }),
+  trafficCheckInStatus: protectedProcedure.query(({ ctx }) => db.getTrafficCheckInStatus(ctx.user.id)),
+  claimTrafficCheckIn: protectedProcedure.mutation(async ({ ctx }) => {
+    const result = await db.claimTrafficCheckIn(ctx.user.id);
+    await refreshUserForwardEndpoints(ctx.user.id, "traffic-check-in");
+    return result;
+  }),
   storeStatus: protectedProcedure.query(async () => {
     return { enabled: (await db.getSetting("storeEnabled")) === "true" };
   }),
@@ -115,10 +128,10 @@ export const plansRouter = router({
     const [plans, subscriptions] = await Promise.all([
       db.listSubscriptionPlans(false), db.listStoreRenewalSubscriptions(ctx.user.id),
     ]);
-    return plans.map(plan => ({
-      ...plan,
-      renewalSubscriptionId: subscriptions.find(sub => Number(sub.planId) === Number(plan.id))?.id ?? null,
-    }));
+    return plans.map(plan => {
+      const subscription = subscriptions.find(sub => Number(sub.planId) === Number(plan.id));
+      return { ...db.planWithSubscriptionTerms(plan, subscription), renewalSubscriptionId: subscription?.id ?? null };
+    });
   }),
   create: adminProcedure
     .input(planInput)
@@ -205,7 +218,26 @@ export const plansRouter = router({
       if (!adminSelfRenewal && (await db.getSetting("storeEnabled")) !== "true") return null;
       const plan = await db.getSubscriptionPlanById(Number(subscription.planId));
       if (!plan?.isActive || (!adminSelfRenewal && !plan.isStoreVisible)) return null;
-      return plan;
+      return db.planWithSubscriptionTerms(plan, subscription);
+    }),
+  updateSubscriptionTerms: adminProcedure
+    .input(z.object({
+      id: z.number().int().positive(),
+      portCount: z.number().int().min(0).max(65535).optional(),
+      trafficLimit: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+      renewalPrices: z.array(z.object({
+        durationDays: z.number().int().min(0).max(3650),
+        priceCents: z.number().int().min(0).max(MAX_PLAN_PURCHASE_AMOUNT_CENTS),
+      }).strict()).max(PLAN_BILLING_CYCLE_DAYS.length).optional(),
+    }).strict().refine(input => input.portCount !== undefined || input.trafficLimit !== undefined || input.renewalPrices !== undefined))
+    .mutation(async ({ input, ctx }) => {
+      const { id, ...changes } = input;
+      const result = await db.updateUserSubscriptionTerms(id, changes);
+      if (changes.portCount !== undefined || changes.trafficLimit !== undefined) {
+        await refreshUserForwardEndpoints(result.userId, "subscription-terms-updated");
+      }
+      appendPanelLog("info", `[Plan] updated subscription terms subscription=${id} user=${result.userId} operator=${ctx.user.id} ${JSON.stringify(changes)}`);
+      return result;
     }),
   assign: adminProcedure
     .input(z.object({

@@ -871,7 +871,7 @@ test("database-backed list queries page, search, scope, and hydrate only request
   }
 });
 
-test("admin all-host pagination keeps equal-sort groups contiguous across page boundaries", () => {
+test("admin host pages keep groups contiguous and filter offline and ungrouped hosts before pagination", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-host-group-order-"));
   const databasePath = path.join(directory, "host-group-order.db");
   const script = String.raw`
@@ -971,6 +971,51 @@ test("admin all-host pagination keeps equal-sort groups contiguous across page b
       assert.equal(firstPage.totalItems, 7);
       assert.equal(firstPage.totalPages, 2);
       assert.equal(secondPage.page, 2);
+
+      const now = Math.floor(Date.now() / 1000);
+      await runtime.executeRaw('UPDATE hosts SET "isOnline" = 1, "lastHeartbeat" = ? WHERE id IN (101, 102, 201, 999)', [now]);
+      await runtime.executeRaw('UPDATE hosts SET "lastHeartbeat" = ? WHERE id = 101', [now - Math.ceil(hosts.HOST_ONLINE_TTL_MS / 1000) - 1]);
+      await runtime.executeRaw('UPDATE hosts SET "isOnline" = 1 WHERE id = 103');
+      await insert("host_groups", ["id", "name", "isEnabled", "userId"], [30, "Disabled group", 0, 1]);
+      await insert("host_group_members", ["groupId", "hostId"], [30, 999]);
+
+      const offline = await hosts.getHostsPage({ page: 2, pageSize: 1, category: "offline", orderByGroups: true });
+      assert.equal(offline.totalItems, 4);
+      assert.equal(offline.onlineItems, 0);
+      assert.equal(offline.scopeTotalItems, 7);
+      assert.deepEqual(offline.categoryCounts, { offline: 4, ungrouped: 1 });
+      assert.deepEqual(offline.items.map((host) => [Number(host.id), host.isOnline]), [[103, false]]);
+
+      const ungrouped = await hosts.getHostsPage({ page: 1, pageSize: 1, category: "ungrouped", search: "Ungrouped" });
+      assert.equal(ungrouped.totalItems, 1);
+      assert.deepEqual(ungrouped.categoryCounts, offline.categoryCounts);
+      assert.deepEqual(ungrouped.items.map((host) => Number(host.id)), [999]);
+      const noMatch = await hosts.getHostsPage({ page: 1, pageSize: 1, category: "ungrouped", search: "Old group" });
+      assert.equal(noMatch.totalItems, 0);
+      assert.deepEqual(noMatch.categoryCounts, offline.categoryCounts);
+
+      const scopedFilter = { ownerUserId: 2, allowedHostIds: [101, 102, 999], category: "offline" };
+      const scopedPage = await hosts.getHostsPage({ ...scopedFilter, page: 1, pageSize: 1 });
+      assert.equal(scopedPage.scopeTotalItems, 3);
+      assert.deepEqual(scopedPage.categoryCounts, { offline: 1, ungrouped: 1 });
+      const summary = await hosts.getHostSummaryScope(scopedFilter);
+      assert.deepEqual(summary, { hostIds: [101], onlineHostIds: [], totalHosts: 1, onlineHosts: 0 });
+      const candidates = await hosts.getHostUpgradeCandidates({ category: "ungrouped" });
+      assert.deepEqual(candidates.map((host) => Number(host.id)), [999]);
+
+      const { hostsRouter } = await import(moduleUrl("server/routers/hosts.ts"));
+      const caller = hostsRouter.createCaller({
+        user: { id: 1, role: "admin", username: "admin" }, req: { headers: {}, socket: {} }, res: {}, authSession: null,
+      });
+      const apiPage = await caller.listPage({ page: 2, pageSize: 1, category: "offline" });
+      assert.deepEqual(apiPage.categoryCounts, offline.categoryCounts);
+      assert.deepEqual(apiPage.items.map((host) => host.id), [103]);
+      const map = await caller.mapPoints({ category: "ungrouped" });
+      assert.equal(map.totalItems, 1);
+      assert.deepEqual(map.items.map((host) => host.id), [999]);
+      const apiSummary = await caller.summary({ category: "offline" });
+      assert.equal(apiSummary.totalHosts, 4);
+      assert.equal(apiSummary.onlineHosts, 0);
     } finally {
       await runtime.closeDatabase().catch(() => undefined);
     }
