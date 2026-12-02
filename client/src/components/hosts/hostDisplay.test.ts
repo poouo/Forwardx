@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getFormatLocale } from "@/i18n";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { getFormatLocale, t } from "@/i18n";
+import { trpc } from "@/lib/trpc";
+import HostCard from "./HostCard";
 import { formatBytes, formatHostRenewalCost } from "./hostDisplay";
 
 test("formatBytes clamps values at the largest supported unit", () => {
@@ -23,4 +28,40 @@ test("host renewal prices use short currency symbols and preserve a configured z
   }
   assert.equal(formatHostRenewalCost(null, null), null);
   assert.equal(formatHostRenewalCost(1234, "invalid"), null);
+});
+
+test("offline cards retain their metric layout with and without a last server sample", () => {
+  const queryClient = new QueryClient();
+  const client = trpc.createClient({ links: [] });
+  const recordedAt = new Date("2026-11-22T12:00:00.000Z");
+  const render = (compact: boolean, metrics: any[] | null) => renderToStaticMarkup(createElement(
+    trpc.Provider, { client, queryClient, children: createElement(QueryClientProvider, {
+      client: queryClient,
+      children: createElement(HostCard, {
+        host: { id: 1, name: "Offline host", ip: "192.0.2.1", isOnline: false },
+        canUpgrade: false, refreshInterval: false, compact, metrics,
+        onEdit() {}, onDelete() {}, onUpgrade() {},
+      }),
+    }) },
+  ));
+  try {
+    for (const compact of [false, true]) {
+      const empty = render(compact, null);
+      const snapshot = render(compact, [{
+        recordedAt, cpuUsage: 23, memoryUsage: 0, networkIn: 4096, networkSpeedIn: 1000, uptime: 86400,
+      }]);
+      assert.ok(empty.includes(t("暂无监控数据")));
+      assert.match(empty, />--<\/span>/);
+      assert.doesNotMatch(empty, />0%<\/span>/);
+      assert.equal((empty.match(/role="progressbar"/g) || []).length, 4);
+      assert.ok(snapshot.includes(t("最后上报")));
+      assert.match(snapshot, /datetime="2026-11-22T12:00:00.000Z"/i);
+      assert.match(snapshot, />23%<\/span>/);
+      assert.match(snapshot, />0%<\/span>/);
+      assert.match(snapshot, />4 KB<\/span>/);
+      assert.match(snapshot, />--\/s<\/span>/);
+    }
+  } finally {
+    queryClient.clear();
+  }
 });

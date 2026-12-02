@@ -830,13 +830,14 @@ export async function setSubscriptionPlanTrafficAddons(planId: number, addons: a
   })));
 }
 
-function userSubscriptionsListQuery(db: any) {
+function userSubscriptionsListQuery(db: any, includeRemark = false) {
   const base = db
     .select({
       id: userSubscriptions.id,
       userId: userSubscriptions.userId,
       username: users.username,
       name: users.name,
+      ...(includeRemark ? { displayRemark: users.displayRemark } : {}),
       userTrafficUsed: users.trafficUsed,
       planId: userSubscriptions.planId,
       planName: subscriptionPlans.name,
@@ -889,7 +890,7 @@ export async function listUserSubscriptions(
 ) {
   const db = await getDb();
   if (!db) return [];
-  const base = userSubscriptionsListQuery(db);
+  const base = userSubscriptionsListQuery(db, options.visibility === "admin");
   const conditions = subscriptionVisibilityConditions(options.visibility || "all");
   if (options.excludeCancelled) conditions.push(ne(userSubscriptions.status, "cancelled"));
   if (userId !== undefined) conditions.push(eq(userSubscriptions.userId, userId));
@@ -941,7 +942,7 @@ export async function listUserSubscriptionsPage(input: PageRequest & {
   const totalItems = Number(totals?.totalItems || 0);
   const activeItems = Number(totals?.activeItems || 0);
   const window = pageWindowForTotal(input, totalItems);
-  const listQuery = userSubscriptionsListQuery(db);
+  const listQuery = userSubscriptionsListQuery(db, input.visibility === "admin");
   const rows = where
     ? await listQuery
       .where(where)
@@ -3227,7 +3228,7 @@ export async function getBillingAdminSummary() {
   };
 }
 
-export async function listBalanceTransactions(userId?: number, limit = 100, selectedIds?: number[]) {
+export async function listBalanceTransactions(userId?: number, limit = 100, selectedIds?: number[], includeRemark = false) {
   const db = await getDb();
   if (!db || selectedIds?.length === 0) return [];
   const base = db
@@ -3236,6 +3237,7 @@ export async function listBalanceTransactions(userId?: number, limit = 100, sele
       userId: balanceTransactions.userId,
       username: users.username,
       name: users.name,
+      ...(includeRemark ? { displayRemark: users.displayRemark } : {}),
       type: balanceTransactions.type,
       amountCents: balanceTransactions.amountCents,
       balanceAfterCents: balanceTransactions.balanceAfterCents,
@@ -3266,7 +3268,7 @@ export async function listBalanceTransactionsPage(input: PageRequest & { userId?
   const window = pageWindowForTotal(input, total, 20);
   const selected = await db.select({ id: balanceTransactions.id }).from(balanceTransactions).where(condition)
     .orderBy(desc(balanceTransactions.createdAt), desc(balanceTransactions.id)).limit(window.pageSize).offset(window.offset);
-  const items = await listBalanceTransactions(input.userId, window.pageSize, selected.map((row: any) => Number(row.id)));
+  const items = await listBalanceTransactions(input.userId, window.pageSize, selected.map((row: any) => Number(row.id)), true);
   return pageResult(items, total, window, 20);
 }
 
@@ -3346,7 +3348,7 @@ async function listUserSubscriptionsForLedger(
 ) {
   const db = await getDb();
   if (!db || selectedIds?.length === 0) return [];
-  const query = userSubscriptionsListQuery(db);
+  const query = userSubscriptionsListQuery(db, options.isAdmin);
   const conditions = [or(isNull(userSubscriptions.adminDismissedAt), eq(userSubscriptions.status, "expired"))];
   if (!options.isAdmin) conditions.push(isNull(userSubscriptions.userDismissedAt));
   if (userId !== undefined) conditions.push(eq(userSubscriptions.userId, userId));
@@ -3370,8 +3372,8 @@ export async function listBillingLedger(options?: {
   if (!options?.isAdmin && !targetUserId) return [];
 
   const [transactions, orders, subscriptions] = await Promise.all([
-    listBalanceTransactions(targetUserId, limit, selectedIds?.balance),
-    listPaymentOrders(limit, targetUserId, selectedIds?.payment),
+    listBalanceTransactions(targetUserId, limit, selectedIds?.balance, options?.isAdmin),
+    listPaymentOrders(limit, targetUserId, selectedIds?.payment, { includeRemark: options?.isAdmin }),
     listUserSubscriptionsForLedger(targetUserId, limit, {
       isAdmin: !!options?.isAdmin,
       includeCancelledSubscriptions: options?.includeCancelledSubscriptions !== false,
@@ -3389,6 +3391,7 @@ export async function listBillingLedger(options?: {
       userId: tx.userId,
       username: tx.username,
       name: tx.name,
+      ...(options?.isAdmin ? { displayRemark: tx.displayRemark } : {}),
       amountCents: Number(tx.amountCents || 0),
       currency: "CNY",
       balanceAfterCents: Number(tx.balanceAfterCents || 0),
@@ -3410,6 +3413,7 @@ export async function listBillingLedger(options?: {
       userId: order.userId,
       username: order.username,
       name: order.name,
+      ...(options?.isAdmin ? { displayRemark: order.displayRemark } : {}),
       amountCents: Number(order.amountCents || 0),
       currency: order.currency || "CNY",
       status: order.status,
@@ -3435,6 +3439,7 @@ export async function listBillingLedger(options?: {
       userId: sub.userId,
       username: sub.username,
       name: sub.name,
+      ...(options?.isAdmin ? { displayRemark: sub.displayRemark } : {}),
       amountCents: sub.source === "admin" || sub.source === "redeem" ? 0 : Number(sub.priceCents || 0),
       currency: "CNY",
       status: sub.status,
@@ -3617,6 +3622,7 @@ function redemptionCodesListQuery(db: any) {
       isActive: redemptionCodes.isActive,
       usedByUserId: redemptionCodes.usedByUserId,
       usedByUsername: users.username,
+      usedByDisplayRemark: users.displayRemark,
       usedAt: redemptionCodes.usedAt,
       createdByUserId: redemptionCodes.createdByUserId,
       createdAt: redemptionCodes.createdAt,
@@ -3924,7 +3930,8 @@ function visiblePaymentOrderConditions(userId?: number, pendingOnly = false) {
 
 export async function listPaymentOrders(limit = 100, userId?: number, selectedIds?: number[], options?: {
   pendingOnly?: boolean;
-  offset: number;
+  offset?: number;
+  includeRemark?: boolean;
 }) {
   const db = await getDb();
   if (!db || selectedIds?.length === 0) return [];
@@ -3935,6 +3942,7 @@ export async function listPaymentOrders(limit = 100, userId?: number, selectedId
       userId: paymentOrders.userId,
       username: users.username,
       name: users.name,
+      ...(options?.includeRemark ? { displayRemark: users.displayRemark } : {}),
       provider: paymentOrders.provider,
       paymentType: paymentOrders.paymentType,
       status: paymentOrders.status,
@@ -3963,7 +3971,7 @@ export async function listPaymentOrders(limit = 100, userId?: number, selectedId
   const conditions = visiblePaymentOrderConditions(userId, options?.pendingOnly);
   if (selectedIds) conditions.push(inArray(paymentOrders.id, selectedIds));
   const orders = base.where(and(...conditions)).orderBy(desc(paymentOrders.createdAt), desc(paymentOrders.id)).limit(limit);
-  return options ? orders.offset(options.offset) : orders;
+  return options?.offset !== undefined ? orders.offset(options.offset) : orders;
 }
 
 async function countVisiblePaymentOrders(userId: number, pendingOnly?: boolean) {

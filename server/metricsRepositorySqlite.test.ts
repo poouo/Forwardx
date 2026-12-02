@@ -26,6 +26,7 @@ test("SQLite host metric summaries seek only the latest two rows per host", asyn
          VALUES (?, ?, ?, ?, ?)`,
       );
       sqlite.transaction(() => {
+        sqlite.prepare('INSERT INTO hosts (id, name, ip, userId) VALUES (99, ?, ?, 1)').run("offline", "192.0.2.99");
         insert.run(1, 10, 100, 200, now - 10);
         insert.run(1, 20, 130, 250, now);
         insert.run(2, 30, 500, 700, now - 20);
@@ -36,6 +37,8 @@ test("SQLite host metric summaries seek only the latest two rows per host", asyn
         for (let index = 0; index < 2_100; index += 1) {
           insert.run(99, 1, index, index, now - 100 * 60 * 60 - index);
         }
+        insert.run(99, 37, 700, 900, now - 100 * 60 * 60);
+        insert.run(100, 1, 0, 0, now - 100 * 60 * 60);
       })();
     });
 
@@ -109,11 +112,19 @@ test("SQLite host metric summaries seek only the latest two rows per host", asyn
     assert.match(plan.map((row) => String(row.detail || "")).join(" | "), /idx_host_metrics_hostId_recordedAt/i);
 
     await metrics.cleanOldHostMetrics(72);
-    const [{ count }] = await runtime.queryRaw<{ count: number }>(
-      `SELECT COUNT(*) AS count FROM host_metrics WHERE hostId = ?`,
-      [99],
-    );
-    assert.equal(Number(count), 0);
+    const retained = await metrics.getLatestHostMetrics(99);
+    assert.equal(retained.length, 1, "only the last report survives retention");
+    assert.equal(retained[0].cpuUsage, 37, "a newer row wins when timestamps tie");
+    assert.deepEqual(await metrics.getLatestHostMetrics(100), [], "deleted or missing hosts retain no snapshot");
+    const [offline] = await metrics.getLatestHostMetricRows([99]);
+    assert.equal(offline?.cpuUsage, 37);
+    assert.equal(offline?.networkIn, 700);
+    assert.equal(offline?.networkSpeedIn, null);
+    await metrics.insertHostMetric({ hostId: 99, cpuUsage: 42 });
+    await metrics.cleanOldHostMetrics(72);
+    const refreshed = await metrics.getLatestHostMetrics(99);
+    assert.equal(refreshed.length, 1);
+    assert.equal(refreshed[0].cpuUsage, 42);
 
     const expiredAt = now - 200 * 60 * 60;
     await runtime.withSqliteExclusive((sqlite) => {

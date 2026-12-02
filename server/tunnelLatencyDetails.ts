@@ -1,5 +1,6 @@
 import { exitGroupUsesMultipleExits } from "../shared/exitStrategy";
 import { isTunnelRelayFailover, tunnelRelayCandidates } from "../shared/tunnelRelay";
+import { chainTunnelExitProbeBranches } from "./tunnelExitStrategy";
 
 type TunnelLatencySeriesSample = {
   seriesKey?: string | null;
@@ -161,6 +162,7 @@ export function tunnelDetailsMatchTopology(input: {
   }
 
   const firstNextHostId = hopHostIds[1];
+  const exitBranches = chainTunnelExitProbeBranches(tunnel, hops, input.exitNodes || []);
   const allowedEdges = new Set<string>();
   const requiredEdges = new Set<string>();
   for (const entryHostId of entryHostIds) {
@@ -168,10 +170,17 @@ export function tunnelDetailsMatchTopology(input: {
     allowedEdges.add(edge);
     requiredEdges.add(edge);
   }
-  for (let index = 1; index < hopHostIds.length - 1; index += 1) {
+  const lastRequiredHop = hopHostIds.length - (exitBranches.length ? 2 : 1);
+  for (let index = 1; index < lastRequiredHop; index += 1) {
     const edge = `${hopHostIds[index]}->${hopHostIds[index + 1]}`;
     allowedEdges.add(edge);
     requiredEdges.add(edge);
+  }
+  if (exitBranches.length) {
+    const relayHostId = hopHostIds[hopHostIds.length - 2];
+    const finalEdges = exitBranches.map(({ endpoint }) => `${relayHostId}->${Number(endpoint.hostId)}`);
+    if (!finalEdges.some(edge => detailEdgeSet.has(edge))) return false;
+    for (const edge of finalEdges) allowedEdges.add(edge);
   }
   if (tunnel?.loadBalanceEnabled && exitGroupUsesMultipleExits(tunnel?.loadBalanceStrategy) && hopHostIds.length === 2) {
     const extraExitHostIds = uniqueHostIds((input.exitNodes || [])

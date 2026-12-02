@@ -93,6 +93,17 @@ test("tickets are opt-in and disabling blocks every data endpoint without destro
   });
   await caller(admin).saveSettings({ enabled: true });
   const created = await caller(user).create(input());
+  await runtime.executeRaw('UPDATE "users" SET "displayRemark" = ? WHERE "id" = ?', ["Internal note", user.id]);
+  try {
+    assert.equal((await caller(admin).list({ page: 1 })).items[0].ownerName, "Customer (Internal note)");
+    assert.equal((await caller(admin).detail(created)).ownerName, "Customer (Internal note)");
+    assert.equal((await caller(admin).messages(created)).items[0].authorName, "Customer (Internal note)");
+    assert.equal((await caller(user).list({ page: 1 })).items[0].ownerName, "");
+    assert.equal((await caller(user).detail(created)).ownerName, "");
+    assert.equal((await caller(user).messages(created)).items[0].authorName, "Customer");
+  } finally {
+    await runtime.executeRaw('UPDATE "users" SET "displayRemark" = NULL WHERE "id" = ?', [user.id]);
+  }
   await caller(admin).saveSettings({ enabled: false });
   for (const call of [
     () => caller(user).detail(created),

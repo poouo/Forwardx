@@ -1,4 +1,4 @@
-import { t as translateText } from "@/i18n";
+import { getFormatLocale, t as translateText } from "@/i18n";
 import { HostCpuReadout } from "./HostLoad";
 import HostTrafficReadout from "./HostTrafficReadout";
 import { formatHostLoad } from "@shared/hostLoad";
@@ -71,11 +71,8 @@ const dayMs = 24 * 60 * 60 * 1000;
 
 function parseHostDateTime(value: unknown) {
   if (!value) return null;
-  const ms = value instanceof Date
-    ? value.getTime()
-    : typeof value === "number"
-      ? value
-      : Date.parse(String(value));
+  const date = value instanceof Date ? value : new Date(typeof value === "number" ? value : String(value));
+  const ms = date.getTime();
   return Number.isFinite(ms) ? ms : null;
 }
 
@@ -272,6 +269,7 @@ export default function HostCard({
   const displayMetrics = metrics === undefined || metrics === null || metrics.length === 0 ? cachedMetrics : metrics;
   const latestMetric = displayMetrics?.[0];
   const previousMetric = displayMetrics?.[1];
+  const lastMetricTime = parseHostDateTime(latestMetric?.recordedAt);
   const totalNetworkIn = traffic?.bytesIn == null ? null : Number(traffic.bytesIn);
   const totalNetworkOut = traffic?.bytesOut == null ? null : Number(traffic.bytesOut);
   const trafficLimit = Math.max(0, Number(host.trafficLimit || 0));
@@ -288,9 +286,12 @@ export default function HostCard({
       : Math.max(0, (totalNetworkIn ?? 0) + (totalNetworkOut ?? 0));
   const trafficPercent = trafficLimit > 0 ? Math.round((trafficUsedBytes / trafficLimit) * 100) : null;
   const trafficProgress = trafficPercent === null ? 0 : Math.min(100, Math.max(0, trafficPercent));
-  const trafficUsageLabel = trafficPercent === null
-    ? `${formatBytes(trafficUsedBytes)} / ♾️`
-    : `${formatBytes(trafficUsedBytes)} / ${formatBytes(trafficLimit)} (${trafficPercent}%)`;
+  const hasTrafficUsage = !!traffic || !!latestMetric;
+  const trafficUsageLabel = !hasTrafficUsage
+    ? `-- / ${trafficLimit > 0 ? formatBytes(trafficLimit) : "♾️"}`
+    : trafficPercent === null
+      ? `${formatBytes(trafficUsedBytes)} / ♾️`
+      : `${formatBytes(trafficUsedBytes)} / ${formatBytes(trafficLimit)} (${trafficPercent}%)`;
   const trafficUsageTooltip = [
     translateText("流量使用（{0}）", [trafficMeasureModeLabel]),
     translateText("入向 {0} / 出向 {1}", [totalNetworkIn === null ? "--" : formatBytes(totalNetworkIn), totalNetworkOut === null ? "--" : formatBytes(totalNetworkOut)]),
@@ -302,20 +303,25 @@ export default function HostCard({
   const swapTotal = latestMetric?.swapTotal == null ? null : Number(latestMetric.swapTotal);
   const diskUsed = latestMetric?.diskUsed == null ? null : Number(latestMetric.diskUsed);
   const diskTotal = latestMetric?.diskTotal == null ? null : Number(latestMetric.diskTotal);
-  const cpuUsage = Number(latestMetric?.cpuUsage ?? 0);
-  const memoryUsage = Number(latestMetric?.memoryUsage ?? 0);
+  const cpuUsage = latestMetric?.cpuUsage ?? null;
+  const memoryUsage = latestMetric?.memoryUsage ?? null;
   const swapUsage = latestMetric?.swapUsage == null
     ? swapUsed !== null && swapTotal
       ? Math.round((swapUsed / swapTotal) * 100)
       : 0
     : Number(latestMetric.swapUsage);
-  const diskUsage = Number(latestMetric?.diskUsage ?? 0);
+  const diskUsage = latestMetric?.diskUsage ?? null;
+  const usageLabel = (value: number | null) => value == null ? "--" : `${value}%`;
+  const memoryUsageLabel = memoryUsed !== null && memoryTotal
+    ? `${formatBytes(memoryUsed)} / ${formatBytes(memoryTotal)} (${usageLabel(memoryUsage)})`
+    : usageLabel(memoryUsage);
+  const diskUsageLabel = diskUsed !== null && diskTotal
+    ? `${formatBytes(diskUsed)} / ${formatBytes(diskTotal)} (${usageLabel(diskUsage)})`
+    : usageLabel(diskUsage);
   const hasSwapReport = latestMetric?.swapUsed != null || latestMetric?.swapTotal != null || latestMetric?.swapUsage != null;
   const memoryTooltip = [
     translateText("内存使用详情"),
-    memoryUsed !== null && memoryTotal
-      ? `RAM ${formatBytes(memoryUsed)} / ${formatBytes(memoryTotal)} (${memoryUsage}%)`
-      : `RAM ${memoryUsage}%`,
+    `RAM ${memoryUsageLabel}`,
     hasSwapReport
       ? `Swap ${formatBytes(swapUsed ?? 0)} / ${formatBytes(swapTotal ?? 0)} (${swapUsage}%)`
       : translateText("Swap 未上报"),
@@ -379,6 +385,7 @@ export default function HostCard({
   const agentNeedsUpdate = isAgentVersionBehind(host.agentVersion, latestAgentVersion);
   const agentUpgradeTimedOut = isAgentUpgradeTimedOut(host);
   const isOnline = !!host.isOnline;
+  const lastMetricDate = !isOnline && lastMetricTime != null ? new Date(lastMetricTime) : null;
   const trafficUsageProgressClass = trafficLimit > 0
     ? metricUsageProgressClass(trafficProgress, isOnline)
     : isOnline
@@ -399,10 +406,10 @@ export default function HostCard({
       label: "CPU",
       icon: Cpu,
       value: cpuUsage,
-      valueLabel: `${cpuUsage}%`,
+      valueLabel: usageLabel(cpuUsage),
       progressClass: metricUsageProgressClass(cpuUsage, isOnline),
       tooltip: [
-        translateText("CPU 使用率 {0}%", [cpuUsage]),
+        cpuUsage == null ? "CPU --" : translateText("CPU 使用率 {0}%", [cpuUsage]),
         host.cpuInfo,
         `${translateText("负载")} ${formatHostLoad(latestMetric)}`,
       ].filter(Boolean).join("\n"),
@@ -412,7 +419,7 @@ export default function HostCard({
       label: translateText("内存"),
       icon: MemoryStick,
       value: memoryUsage,
-      valueLabel: `${memoryUsage}%`,
+      valueLabel: usageLabel(memoryUsage),
       progressClass: metricUsageProgressClass(memoryUsage, isOnline),
       tooltip: memoryTooltip,
     },
@@ -421,9 +428,9 @@ export default function HostCard({
       label: translateText("磁盘"),
       icon: HardDrive,
       value: diskUsage,
-      valueLabel: `${diskUsage}%`,
+      valueLabel: usageLabel(diskUsage),
       progressClass: metricUsageProgressClass(diskUsage, isOnline),
-      tooltip: diskUsed !== null && diskTotal
+      tooltip: diskUsage == null ? `${translateText("磁盘")} --` : diskUsed !== null && diskTotal
         ? translateText("磁盘使用率 {0}%\n{1} / {2}", [diskUsage, formatBytes(diskUsed), formatBytes(diskTotal)])
         : translateText("磁盘使用率 {0}%", [diskUsage]),
     },
@@ -431,8 +438,8 @@ export default function HostCard({
       key: "traffic",
       label: translateText("流量"),
       icon: Activity,
-      value: trafficProgress,
-      valueLabel: trafficPercent === null ? "∞" : `${trafficPercent}%`,
+      value: hasTrafficUsage ? trafficProgress : null,
+      valueLabel: !hasTrafficUsage ? "--" : trafficPercent === null ? "∞" : `${trafficPercent}%`,
       progressClass: trafficUsageProgressClass,
       tooltip: trafficUsageTooltip,
     },
@@ -591,9 +598,19 @@ export default function HostCard({
           </div>
         )}
 
-        {latestMetric ? (
-          compact ? (
-            <div className="space-y-2 border-t border-border/30 pt-2">
+        <div className="border-t border-border/30 pt-2">
+          {lastMetricDate ? (
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 text-[11px] text-muted-foreground">
+              <span>{translateText("最后上报")}</span>
+              <time dateTime={lastMetricDate.toISOString()} className="tabular-nums">
+                {lastMetricDate.toLocaleString(getFormatLocale(), { hour12: false })}
+              </time>
+            </div>
+          ) : !latestMetric && (
+            <p className="mb-2 text-[11px] text-muted-foreground">{translateText("暂无监控数据")}</p>
+          )}
+          {compact ? (
+            <div className="space-y-2">
               <TooltipProvider delayDuration={120}>
                 <div className={`${compactMetricPanelClass} space-y-1.5 text-xs`}>
                   {compactMetricItems.map((item) => {
@@ -616,16 +633,16 @@ export default function HostCard({
                 </div>
               </TooltipProvider>
               {renderTrafficSplitBox()}
-              {renderRuntimeFooter(latestMetric.uptime)}
+              {renderRuntimeFooter(latestMetric?.uptime)}
             </div>
           ) : (
-          <div className="space-y-3 border-t border-border/30 pt-2">
+          <div className="space-y-3">
             <div className="space-y-1.5">
-              <HostCpuReadout metric={latestMetric} usage={`${latestMetric.cpuUsage ?? 0}%`} />
+              <HostCpuReadout metric={latestMetric} usage={usageLabel(cpuUsage)} />
               <p className="truncate text-[11px] text-muted-foreground" title={host.cpuInfo || ""}>
                 {host.cpuInfo || translateText("未上报 CPU 型号")}
               </p>
-              <Progress value={latestMetric.cpuUsage ?? 0} className={metricUsageProgressClass(latestMetric.cpuUsage, isOnline)} />
+              <Progress value={cpuUsage} className={metricUsageProgressClass(cpuUsage, isOnline)} />
             </div>
             <TooltipProvider delayDuration={120}>
               <Tooltip>
@@ -634,12 +651,10 @@ export default function HostCard({
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-muted-foreground flex items-center gap-1"><MemoryStick className="h-3 w-3" />{translateText(" 内存")}</span>
                       <span className="max-w-[70%] truncate text-right font-medium tabular-nums">
-                        {memoryUsed !== null && memoryTotal
-                          ? `${formatBytes(memoryUsed)} / ${formatBytes(memoryTotal)} (${latestMetric.memoryUsage ?? 0}%)`
-                          : `${latestMetric.memoryUsage ?? 0}%`}
+                        {memoryUsageLabel}
                       </span>
                     </div>
-                    <Progress value={latestMetric.memoryUsage ?? 0} className={metricUsageProgressClass(latestMetric.memoryUsage, isOnline)} />
+                    <Progress value={memoryUsage} className={metricUsageProgressClass(memoryUsage, isOnline)} />
                   </div>
                 </TooltipTrigger>
                 <TooltipContent collisionPadding={12} className="max-w-[260px] whitespace-pre-line text-xs">
@@ -651,12 +666,10 @@ export default function HostCard({
               <div className="flex items-center justify-between text-xs">
                 <span className="text-muted-foreground flex items-center gap-1"><HardDrive className="h-3 w-3" />{translateText(" 磁盘")}</span>
                 <span className="max-w-[70%] truncate text-right font-medium tabular-nums">
-                  {diskUsed !== null && diskTotal
-                    ? `${formatBytes(diskUsed)} / ${formatBytes(diskTotal)} (${latestMetric.diskUsage ?? 0}%)`
-                    : `-- / -- (${latestMetric.diskUsage ?? 0}%)`}
+                  {diskUsageLabel}
                 </span>
               </div>
-              <Progress value={latestMetric.diskUsage ?? 0} className={metricUsageProgressClass(latestMetric.diskUsage, isOnline)} />
+              <Progress value={diskUsage} className={metricUsageProgressClass(diskUsage, isOnline)} />
             </div>
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-3 text-xs">
@@ -665,20 +678,15 @@ export default function HostCard({
                   {trafficUsageLabel}
                 </span>
               </div>
-              <Progress value={trafficProgress} className={trafficUsageProgressClass} />
+              <Progress value={hasTrafficUsage ? trafficProgress : null} className={trafficUsageProgressClass} />
             </div>
             <div className="pt-1">
               {renderTrafficSplitBox()}
             </div>
-            {renderRuntimeFooter(latestMetric.uptime)}
+            {renderRuntimeFooter(latestMetric?.uptime)}
           </div>
-          )
-        ) : (
-          <div className={`border-t border-border/30 text-center text-muted-foreground/80 ${compact ? "py-3" : "py-4"}`}>
-            <p className="text-xs">{translateText("暂无监控数据")}</p>
-            {renewalCostBadge && <div className="mt-2 flex justify-end">{renewalCostBadge}</div>}
-          </div>
-        )}
+          )}
+        </div>
       </CardContent>
     </Card>
   );

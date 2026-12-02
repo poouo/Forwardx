@@ -125,7 +125,11 @@ export async function getOperationsOverview(start: number, end: number, userId?:
     queryRaw<any>(`SELECT ${q("dayStart")}, ${sums} FROM ${q("operations_traffic_daily")} WHERE ${where} GROUP BY ${q("dayStart")} ORDER BY ${q("dayStart")}`, params),
     // Older traffic contexts omitted names, storing physical IDs as names.
     queryRaw<any>(`SELECT ${q("logicalRuleId")} AS ${q("id")}, MAX(CASE WHEN TRIM(${q("ruleName")}) = CAST(${q("ruleId")} AS ${getDatabaseKind() === "mysql" ? "CHAR" : "TEXT"}) THEN '' ELSE ${q("ruleName")} END) AS ${q("name")}, ${sums} FROM ${q("operations_traffic_daily")} WHERE ${where} GROUP BY ${q("logicalRuleId")} ORDER BY SUM(${q("bytesIn")} + ${q("bytesOut")}) DESC LIMIT 20`, params), ranks("hostId", "hostName"), ranks("resourceKey", "resourceName"),
-    queryRaw<any>(`SELECT d.${q("userId")} AS ${q("id")}, MAX(u.${q("username")}) AS ${q("name")}, SUM(d.${q("bytesIn")}) AS ${q("bytesIn")}, SUM(d.${q("bytesOut")}) AS ${q("bytesOut")} FROM ${q("operations_traffic_daily")} d LEFT JOIN ${q("users")} u ON u.${q("id")} = d.${q("userId")} WHERE d.${q("dayStart")} >= ? AND d.${q("dayStart")} < ?${userId === undefined ? "" : ` AND d.${q("userId")} = ?`} GROUP BY d.${q("userId")} ORDER BY SUM(d.${q("bytesIn")} + d.${q("bytesOut")} ) DESC LIMIT 20`, params),
+    queryRaw<any>(`SELECT d.${q("userId")} AS ${q("id")}, MAX(u.${q("username")}) AS ${q("name")},
+      MAX(u.${q("displayRemark")}) AS ${q("displayRemark")}, SUM(d.${q("bytesIn")}) AS ${q("bytesIn")}, SUM(d.${q("bytesOut")}) AS ${q("bytesOut")}
+      FROM ${q("operations_traffic_daily")} d LEFT JOIN ${q("users")} u ON u.${q("id")} = d.${q("userId")}
+      WHERE d.${q("dayStart")} >= ? AND d.${q("dayStart")} < ?${userId === undefined ? "" : ` AND d.${q("userId")} = ?`}
+      GROUP BY d.${q("userId")} ORDER BY SUM(d.${q("bytesIn")} + d.${q("bytesOut")}) DESC LIMIT 20`, params),
     queryRaw<any>(`SELECT ${q("isOnline")}, COUNT(*) AS ${q("count")} FROM ${q("hosts")}${hostScope ? ` WHERE ${q("id")} IN (${hostScope.sql})` : ""} GROUP BY ${q("isOnline")}`, hostScope?.params || []),
     queryRaw<any>(`SELECT MIN(${q("dayStart")}) AS ${q("since")} FROM ${q("operations_traffic_daily")}${userId === undefined ? "" : ` WHERE ${q("userId")} = ?`}`, userId === undefined ? [] : [userId]),
     queryRaw<any>(`SELECT e.${q("id")}, e.${q("groupId")}, e.${q("type")}, e.${q("message")}, e.${q("createdAt")} FROM ${q("forward_group_events")} e WHERE e.${q("createdAt")} >= ? AND e.${q("createdAt")} < ?${eventScope} ORDER BY e.${q("createdAt")} DESC LIMIT 50`, userId === undefined ? [start, end] : [start, end, userId, userId, start, end]),
@@ -142,7 +146,16 @@ export async function getOperationsOverview(start: number, end: number, userId?:
 }
 
 export async function getOperationsSourceDetails(start: number, end: number, ip: string, userId?: number) {
-  return queryRaw<any>(`SELECT s.${q("logicalRuleId")} AS ${q("ruleId")}, s.${q("hostId")}, MAX(r.${q("name")}) AS ${q("ruleName")}, MAX(h.${q("name")}) AS ${q("hostName")}, MAX(u.${q("username")}) AS ${q("username")}, SUM(s.${q("bytesIn")}) AS ${q("bytesIn")}, SUM(s.${q("bytesOut")}) AS ${q("bytesOut")}, SUM(s.${q("unknownSamples")}) AS ${q("unknownSamples")}, SUM(s.${q("knownSamples")}) AS ${q("knownSamples")}, MAX(s.${q("lastSeen")}) AS ${q("lastSeen")} FROM ${q("operations_source_daily")} s LEFT JOIN ${q("forward_rules")} r ON r.${q("id")} = s.${q("logicalRuleId")} LEFT JOIN ${q("hosts")} h ON h.${q("id")} = s.${q("hostId")} LEFT JOIN ${q("users")} u ON u.${q("id")} = s.${q("userId")} WHERE s.${q("dayStart")} >= ? AND s.${q("dayStart")} < ? AND s.${q("ip")} = ?${userId === undefined ? "" : ` AND s.${q("userId")} = ?`} GROUP BY s.${q("logicalRuleId")}, s.${q("hostId")} ORDER BY SUM(s.${q("bytesIn")} + s.${q("bytesOut")}) DESC LIMIT 100`, userId === undefined ? [start, end, ip] : [start, end, ip, userId]);
+  return queryRaw<any>(`SELECT s.${q("logicalRuleId")} AS ${q("ruleId")}, s.${q("hostId")},
+    MAX(r.${q("name")}) AS ${q("ruleName")}, MAX(h.${q("name")}) AS ${q("hostName")}, MAX(u.${q("username")}) AS ${q("username")},
+    CASE WHEN MIN(s.${q("userId")}) = MAX(s.${q("userId")}) THEN MAX(u.${q("displayRemark")}) END AS ${q("displayRemark")},
+    SUM(s.${q("bytesIn")}) AS ${q("bytesIn")}, SUM(s.${q("bytesOut")}) AS ${q("bytesOut")},
+    SUM(s.${q("unknownSamples")}) AS ${q("unknownSamples")}, SUM(s.${q("knownSamples")}) AS ${q("knownSamples")}, MAX(s.${q("lastSeen")}) AS ${q("lastSeen")}
+    FROM ${q("operations_source_daily")} s LEFT JOIN ${q("forward_rules")} r ON r.${q("id")} = s.${q("logicalRuleId")}
+    LEFT JOIN ${q("hosts")} h ON h.${q("id")} = s.${q("hostId")} LEFT JOIN ${q("users")} u ON u.${q("id")} = s.${q("userId")}
+    WHERE s.${q("dayStart")} >= ? AND s.${q("dayStart")} < ? AND s.${q("ip")} = ?${userId === undefined ? "" : ` AND s.${q("userId")} = ?`}
+    GROUP BY s.${q("logicalRuleId")}, s.${q("hostId")} ORDER BY SUM(s.${q("bytesIn")} + s.${q("bytesOut")}) DESC LIMIT 100`,
+    userId === undefined ? [start, end, ip] : [start, end, ip, userId]);
 }
 
 function sourceGeoColumns() {

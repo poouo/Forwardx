@@ -846,6 +846,40 @@ test("database-backed list queries page, search, scope, and hydrate only request
       const noEndpointMatch = await rulesCaller.listPage({ ...endpointQuery, search: "198.51.100.182" });
       assert.equal(noEndpointMatch.totalItems, 0);
       assert.deepEqual(noEndpointMatch.items, []);
+
+      const { plansRouter } = await import(moduleUrl("server/routers/plans.ts"));
+      const { billingRouter } = await import(moduleUrl("server/routers/billing.ts"));
+      const context = (id, role) => ({ user: { id, role }, req: { headers: {} }, res: {} });
+      const admin = context(1, "admin");
+      const customer = context(2, "user");
+      const remark = "Internal subscriber note";
+      await runtime.executeRaw('UPDATE "users" SET "displayRemark" = ? WHERE "id" = 2', [remark]);
+      await insert("user_subscriptions", ["id", "userId", "planId", "source"], [90, 2, 30, "balance"]);
+      await insert("balance_transactions", ["userId", "type", "amountCents", "balanceAfterCents"], [2, "purchase", -10, 190]);
+      await insert("payment_orders", ["outTradeNo", "userId", "provider", "paymentType", "subject", "amountCents"],
+        ["remark-test", 2, "easypay", "alipay", "Credit", 10]);
+      await runtime.executeRaw('UPDATE "redemption_codes" SET "usedByUserId" = 2 WHERE "id" = 41');
+
+      const adminPlans = plansRouter.createCaller(admin), customerPlans = plansRouter.createCaller(customer);
+      const adminBilling = billingRouter.createCaller(admin), customerBilling = billingRouter.createCaller(customer);
+      const customerPage = { userId: 2, page: 1, pageSize: 12 };
+      const [ownerSubscription] = (await adminPlans.subscriptionsPage(customerPage)).items;
+      assert.equal(ownerSubscription.username, "alice");
+      assert.equal(ownerSubscription.displayRemark, remark);
+      assert.equal((await adminPlans.subscriptions({ userId: 2 }))[0].displayRemark, remark);
+      assert.equal((await adminBilling.listTransactionsPage(customerPage)).items[0].displayRemark, remark);
+      assert.equal((await adminBilling.listRedemptionCodesPage({ usage: "used" })).items[0].usedByDisplayRemark, remark);
+      const adminLedger = (await adminBilling.ledgerPage(customerPage)).items;
+      assert.equal(adminLedger.length, 3);
+      assert.ok(adminLedger.every(row => row.displayRemark === remark));
+
+      await assert.rejects(customerPlans.subscriptionsPage(customerPage), { code: "FORBIDDEN" });
+      const ownSubscriptions = await customerPlans.mySubscriptions();
+      const ownLedger = (await customerBilling.ledgerPage(customerPage)).items;
+      assert.equal(ownSubscriptions.length, 1);
+      assert.equal(ownLedger.length, 3);
+      assert.ok([...ownSubscriptions, ...ownLedger, ...(await customerBilling.me()).transactions]
+        .every(row => !Object.hasOwn(row, "displayRemark")));
     } finally {
       await runtime.closeDatabase().catch(() => undefined);
     }

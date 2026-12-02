@@ -4,17 +4,18 @@
 
 | 组件 | 版本 |
 | --- | --- |
-| 面板 | 2.3.306 |
-| Android / iOS | 2.4.23 |
-| Agent | 2.2.216 |
+| 面板 | 2.3.307 |
+| Android / iOS | 2.4.24 |
+| Agent | 2.2.217 |
 | FXP 运行时 | 2.2.123 |
 
-`2.3.306` 于 2026-11-30 发布，新增套餐签到送流量、单份订阅编辑、离线及未分组主机筛选、主机国家或地区修正、PayPal 收款和定时公告。完整记录见 [中文 changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.md) / [English changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.en.md)。
+`2.3.307` 于 2026-12-02 发布，新增 ForwardxWG、动态限速和套餐订单支付时限，修复多跳主备出口探测，并保留离线主机最后一次上报的监控数据。完整记录见 [中文 changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.md) / [English changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.en.md)。
 
 表中是仓库源码里的版本号。各平台安装包由 GitHub Actions 分别构建，完成时间有先后，升级前请确认 [GitHub Releases](https://github.com/poouo/Forwardx/releases) 里已经有对应附件。Android 和 iOS 共用一个 App 版本号，与面板、Agent、FXP 的版本号各自独立；iOS 包需要 [自行签名](./mobile-app.md)。
 
 ## 需要升级 Agent 的功能
 
+- 可选的 ForwardxWG 和新版 ForwardX V2 转发及链路测速需要升级到 Agent `2.2.217`。
 - GOST TLS 反向隧道需要入口和出口都使用 Agent `2.2.216` 或更高版本。新版流媒体检测也需要 Agent `2.2.216`。
 
 - 主机实时速率上报、Guard 限速恢复、GOST 控制接口同步和流媒体地区判定的改进需要 Agent `2.2.215`。

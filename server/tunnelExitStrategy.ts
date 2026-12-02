@@ -1,4 +1,5 @@
-import { normalizeExitGroupStrategy } from "@shared/exitStrategy";
+import { exitGroupUsesMultipleExits, normalizeExitGroupStrategy } from "@shared/exitStrategy";
+import { isTunnelRelayFailover } from "../shared/tunnelRelay";
 
 export type ExitGroupTunnelMember = {
   hostId?: number | null;
@@ -33,6 +34,24 @@ function memberEnabled(value: unknown) {
     if (normalized === "0" || normalized === "false") return false;
   }
   return true;
+}
+
+/** The last relay can reach any of these exits through the same chain prefix. */
+export function chainTunnelExitProbeBranches<T extends TunnelExitEndpointSnapshot & {
+  seq?: number | null;
+  isEnabled?: boolean | number | string | null;
+}>(tunnel: any, hops: T[], exitNodes: T[]) {
+  if (hops.length < 3 || isTunnelRelayFailover(tunnel, hops)
+    || !["true", "1"].includes(String(tunnel?.loadBalanceEnabled).trim().toLowerCase())
+    || !exitGroupUsesMultipleExits(tunnel?.loadBalanceStrategy)) return [];
+  const backups = exitNodes
+    .filter(node => memberEnabled(node.isEnabled) && Number(node.hostId) > 0 && Number(node.listenPort) > 0)
+    .sort((left, right) => Number(left.seq || 0) - Number(right.seq || 0));
+  if (backups.length === 0) return [];
+  return [
+    { key: "primary", label: "主出口", endpoint: hops[hops.length - 1] },
+    ...backups.map((endpoint, index) => ({ key: `exit-${index + 2}`, label: `出口 ${index + 2}`, endpoint })),
+  ];
 }
 
 export function planExitGroupTunnelEndpoints(

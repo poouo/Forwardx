@@ -5,6 +5,7 @@ import UserSelect from "@/components/UserSelect";
 import BillingExportButton from "@/components/BillingExportButton";
 import { subscriptionPortRangeText } from "@/lib/planDisplay";
 import { paymentStatusText } from "@/lib/paymentStatus";
+import { formatUserDisplayLabel } from "@shared/userDisplay";
 import { PersistentPagination, usePersistentPageRequest, useServerPagination } from "@/components/PersistentPagination";
 import AnimatedStatValue from "@/components/AnimatedStatValue";
 import DataSectionLoading from "@/components/DataSectionLoading";
@@ -740,7 +741,7 @@ export default function Billing() {
                           </div>
                         </div>
                         <div className="mt-3 space-y-2 border-t border-border/40 pt-3">
-                          <MobileInfoRow label={translateText("用户")}>{item.name || item.username || `#${item.userId}`}</MobileInfoRow>
+                          <MobileInfoRow label={translateText("用户")}>{formatUserDisplayLabel(item.name || item.username || `#${item.userId}`, item.displayRemark)}</MobileInfoRow>
                           <MobileInfoRow label={translateText("类型")}><Badge className="shrink-0 whitespace-nowrap" variant="outline">{item.category}</Badge></MobileInfoRow>
                           <MobileInfoRow label={translateText("状态")}>
                             <Badge className="shrink-0 whitespace-nowrap" variant={item.status === "completed" || item.status === "paid" || item.status === "active" ? "default" : "secondary"}>{item.statusLabel ? translateText(item.statusLabel) : paymentStatusText(item.status)}</Badge>
@@ -776,7 +777,7 @@ export default function Billing() {
                       const Icon = ledgerIcon(item);
                       return (
                         <TableRow key={item.id}>
-                          <TableCell>{item.name || item.username || `#${item.userId}`}</TableCell>
+                          <TableCell>{formatUserDisplayLabel(item.name || item.username || `#${item.userId}`, item.displayRemark)}</TableCell>
                           <TableCell>
                             <div className="flex min-w-60 items-start gap-3">
                               <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-muted/30">
@@ -858,7 +859,7 @@ export default function Billing() {
                     <div key={sub.id} className="rounded-lg border border-border/50 bg-background/40 p-3">
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <p className="break-words text-sm font-medium">{sub.name || sub.username || translateText("用户 #{0}", [sub.userId])}</p>
+                          <p className="break-words text-sm font-medium">{formatUserDisplayLabel(sub.name || sub.username || translateText("用户 #{0}", [sub.userId]), sub.displayRemark)}</p>
                           <p className="mt-1 break-words text-xs text-muted-foreground">{sub.planName || translateText("套餐 #{0}", [sub.planId])}</p>
                         </div>
                         <Badge variant="outline" className="shrink-0">{sub.source === "payment" ? translateText("购买") : translateText("后台分配")}</Badge>
@@ -887,7 +888,7 @@ export default function Billing() {
                     <TableBody>
                       {subscriptions.map((sub: any) => (
                         <TableRow key={sub.id}>
-                          <TableCell>{sub.name || sub.username || translateText("用户 #{0}", [sub.userId])}</TableCell>
+                          <TableCell>{formatUserDisplayLabel(sub.name || sub.username || translateText("用户 #{0}", [sub.userId]), sub.displayRemark)}</TableCell>
                           <TableCell>{sub.planName || translateText("套餐 #{0}", [sub.planId])}</TableCell>
                           <TableCell>{subscriptionPortRangeText(sub)}</TableCell>
                           <TableCell><Badge variant="outline">{sub.source === "payment" ? translateText("购买") : translateText("后台分配")}</Badge></TableCell>
@@ -924,7 +925,7 @@ export default function Billing() {
                     <div key={tx.id} className="rounded-lg border border-border/50 bg-background/40 p-3">
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <p className="break-words text-sm font-medium">{tx.name || tx.username || `#${tx.userId}`}</p>
+                          <p className="break-words text-sm font-medium">{formatUserDisplayLabel(tx.name || tx.username || `#${tx.userId}`, tx.displayRemark)}</p>
                           <p className="mt-1 text-xs text-muted-foreground">{dateText(tx.createdAt)}</p>
                         </div>
                         <div className={`shrink-0 text-right text-sm font-medium ${Number(tx.amountCents) >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}`}>{money(tx.amountCents)}</div>
@@ -946,7 +947,7 @@ export default function Billing() {
                   <TableBody>
                     {transactions.map((tx: any) => (
                       <TableRow key={tx.id}>
-                        <TableCell>{tx.name || tx.username || `#${tx.userId}`}</TableCell>
+                        <TableCell>{formatUserDisplayLabel(tx.name || tx.username || `#${tx.userId}`, tx.displayRemark)}</TableCell>
                         <TableCell><Badge variant="outline">{tx.typeLabel || balanceTypeText(tx.type)}</Badge></TableCell>
                         <TableCell className={Number(tx.amountCents) >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}>{money(tx.amountCents)}</TableCell>
                         <TableCell>{money(tx.balanceAfterCents)}</TableCell>
@@ -1033,7 +1034,7 @@ export default function Billing() {
                 <div className="grid gap-3 md:hidden">
                   {filteredRedemptionCodes.map((code: any) => {
                     const content = code.type === "plan" ? translateText("{0} / {1} 天", [code.planName || translateText("套餐 #{0}", [code.planId]), code.durationDays || 30]) : money(code.amountCents);
-                    const usage = code.usedAt ? translateText("{0} 于 {1}", [code.usedByUsername || code.usedByUserId, dateText(code.usedAt)]) : translateText("未使用");
+                    const usage = code.usedAt ? translateText("{0} 于 {1}", [formatUserDisplayLabel(code.usedByUsername || String(code.usedByUserId ?? ""), code.usedByDisplayRemark), dateText(code.usedAt)]) : translateText("未使用");
                     return (
                       <div key={code.id} className="rounded-lg border border-border/50 bg-background/40 p-3">
                         <div className="flex items-start gap-3">
@@ -1076,7 +1077,7 @@ export default function Billing() {
                         <TableCell><Badge variant="outline">{code.type === "plan" ? translateText("套餐") : translateText("余额")}</Badge></TableCell>
                         <TableCell>{code.type === "plan" ? translateText("{0} / {1} 天", [code.planName || translateText("套餐 #{0}", [code.planId]), code.durationDays || 30]) : money(code.amountCents)}</TableCell>
                         <TableCell>{dateText(code.startsAt)} - {dateText(code.expiresAt)}</TableCell>
-                        <TableCell>{code.usedAt ? translateText("{0} 于 {1}", [code.usedByUsername || code.usedByUserId, dateText(code.usedAt)]) : translateText("未使用")}</TableCell>
+                        <TableCell>{code.usedAt ? translateText("{0} 于 {1}", [formatUserDisplayLabel(code.usedByUsername || String(code.usedByUserId ?? ""), code.usedByDisplayRemark), dateText(code.usedAt)]) : translateText("未使用")}</TableCell>
                         <TableCell className="text-right"><Button variant="ghost" size="icon" className="text-destructive" onClick={() => deleteRedemptionCode.mutate({ id: code.id })}><Trash2 className="h-4 w-4" /></Button></TableCell>
                       </TableRow>
                     ))}

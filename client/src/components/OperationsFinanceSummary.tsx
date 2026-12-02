@@ -5,6 +5,7 @@ import { trpc } from "@/lib/trpc";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { operationsRefreshOptions } from "@/lib/operationsRefresh";
+import { formatUserDisplayLabel } from "@shared/userDisplay";
 import OperationsFinanceCharts from "./OperationsFinanceCharts";
 import { SummaryMetricCard } from "./SummaryMetricCard";
 import { CreditCard, Wallet, Gift, PackagePlus } from "lucide-react";
@@ -53,7 +54,10 @@ export default function OperationsFinanceSummary({from,to,userId,refreshInterval
       {data && <OperationsFinanceCharts data={data} formatMoney={operationsMoney} />}
       <div className="space-y-3"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-medium">{t("支付与余额流水")}</h3><p className="text-[11px] text-muted-foreground">{t("原始流水分别列出，请勿直接相加")}</p></div>
         <div className="max-h-96 overflow-auto rounded-lg border"><table className="w-full min-w-[620px] text-xs"><thead className="sticky top-0 bg-card"><tr>{[t("时间"),t("用户"),t("类型"),t("状态"),t("金额")].map(label=><th key={label} className="px-3 py-2.5 text-left font-medium last:text-right">{label}</th>)}</tr></thead><tbody>
-          {ledger.isLoading ? <tr><td colSpan={5} className="p-5 text-center text-muted-foreground">{t("加载中")}</td></tr> : ledger.data?.rows.length ? ledger.data.rows.map(row=><tr key={`${row.kind}:${row.id}`} className="border-t"><td className="whitespace-nowrap px-3 py-2.5 tabular-nums">{new Date(row.eventAt*1000).toLocaleString(getFormatLocale(),{timeZone:"Asia/Shanghai"})}</td><td className="max-w-40 truncate px-3 py-2.5" title={row.username || `#${row.userId}`}>{row.username || `#${row.userId}`}</td><td className="px-3 py-2.5" title={row.title || undefined}>{operationsLedgerLabel(row.kind,row.type)}</td><td className="whitespace-nowrap px-3 py-2.5">{t(statusLabels[row.status] || "未知")}</td><td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{row.kind === "balance" && row.amountCents>0 ? "+" : ""}{operationsMoney(row.amountCents,row.currency)}</td></tr>) : <tr><td colSpan={5} className="p-5 text-center text-muted-foreground">{ledger.isError ? "—" : t("暂无数据")}</td></tr>}
+          {ledger.isLoading ? <tr><td colSpan={5} className="p-5 text-center text-muted-foreground">{t("加载中")}</td></tr> : ledger.data?.rows.length ? ledger.data.rows.map(row => {
+            const userLabel = formatUserDisplayLabel(row.username || `#${row.userId}`, row.displayRemark);
+            return <tr key={`${row.kind}:${row.id}`} className="border-t"><td className="whitespace-nowrap px-3 py-2.5 tabular-nums">{new Date(row.eventAt*1000).toLocaleString(getFormatLocale(),{timeZone:"Asia/Shanghai"})}</td><td className="max-w-40 truncate px-3 py-2.5" title={userLabel}>{userLabel}</td><td className="px-3 py-2.5" title={row.title || undefined}>{operationsLedgerLabel(row.kind,row.type)}</td><td className="whitespace-nowrap px-3 py-2.5">{t(statusLabels[row.status] || "未知")}</td><td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{row.kind === "balance" && row.amountCents>0 ? "+" : ""}{operationsMoney(row.amountCents,row.currency)}</td></tr>;
+          }) : <tr><td colSpan={5} className="p-5 text-center text-muted-foreground">{ledger.isError ? "—" : t("暂无数据")}</td></tr>}
         </tbody></table></div>
         <div className="flex items-center justify-between gap-3 text-xs"><span className="text-muted-foreground">{t("第 {0} 页，共 {1} 页",[currentPage+1,pages])}</span><div className="flex gap-2"><Button size="sm" variant="outline" disabled={ledger.isFetching || currentPage===0} onClick={()=>setPage(currentPage-1)}>{t("上一页")}</Button><Button size="sm" variant="outline" disabled={ledger.isFetching || currentPage+1>=pages} onClick={()=>setPage(currentPage+1)}>{t("下一页")}</Button></div></div>
       </div>

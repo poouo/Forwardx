@@ -282,7 +282,10 @@ function PlanCard({
         <MobileInfoRow label={translateText("限速")}>{speed(plan.rateLimitMbps)}</MobileInfoRow>
         <MobileInfoRow label={translateText("附加流量")}>{plan.trafficAddons?.length || 0}{translateText(" 档")}</MobileInfoRow>
         </PlanDetails>
-        <MobileInfoRow label={translateText("流量计算方式")}><PlanTrafficModeBadge mode={plan.trafficMode} /></MobileInfoRow>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+          <span className="whitespace-nowrap text-muted-foreground">{translateText("流量计算方式")}</span>
+          <div className="ml-auto min-w-0 text-right"><PlanTrafficModeBadge mode={plan.trafficMode} /></div>
+        </div>
         <MobileInfoRow label={translateText("状态")}>
           <PlanStatusQuickToggle
             plan={plan}

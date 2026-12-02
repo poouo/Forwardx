@@ -13,6 +13,7 @@ import { isReverseTunnel } from "../shared/tunnelDirection";
 import { isForwardXWireGuardV2 } from "./forwardXWireGuard";
 import { selfTestSweepActivity, SELF_TEST_MAX_LIFETIME_SECONDS } from "./selfTestTiming";
 import { appendPanelLog } from "./_core/panelLogger";
+import { chainTunnelExitProbeBranches } from "./tunnelExitStrategy";
 
 export type ManualTunnelProbe = {
   fromHostId: number; toHostId: number; targetIp: string; targetPort: number;
@@ -41,6 +42,7 @@ export function planManualTunnelProbes(input: {
     { hostId: tunnel.entryHostId }, { hostId: tunnel.exitHostId, listenPort: tunnel.listenPort },
   ];
   const entries = Array.from(new Set(input.entryHostIds));
+  const exitBranches = chainTunnelExitProbeBranches(tunnel, hops, input.exits);
   const paths: Array<{ key: string; nodes: any[] }> = [];
   for (const entryId of entries) {
     const entry = { hostId: entryId };
@@ -49,7 +51,13 @@ export function planManualTunnelProbes(input: {
         key: `entry-${entryId}-relay-${index + 1}`, nodes: [entry, relay, hops[hops.length - 1]],
       }));
     } else if (hops.length >= 3) {
-      paths.push({ key: `entry-${entryId}`, nodes: [entry, ...hops.slice(1)] });
+      if (exitBranches.length) {
+        for (const { key, endpoint } of exitBranches) {
+          paths.push({ key: `entry-${entryId}-${key}`, nodes: [entry, ...hops.slice(1, -1), endpoint] });
+        }
+      } else {
+        paths.push({ key: `entry-${entryId}`, nodes: [entry, ...hops.slice(1)] });
+      }
     } else {
       paths.push({ key: `entry-${entryId}-primary`, nodes: [entry, {
         hostId: tunnel.exitHostId, listenPort: tunnel.listenPort, connectHost: tunnel.connectHost,

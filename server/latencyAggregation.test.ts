@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   combineTunnelRuleProbeCounts,
-  readyTunnelRelayAggregates,
+  readyTunnelBranchAggregates,
   shouldAccountForwardRuleTraffic,
   summarizeTunnelBranches,
   trafficAccountingHostIds,
@@ -209,11 +209,11 @@ test("tunnel hop aggregation preserves partial probe counters", () => {
 test("tunnel relay summary waits for pending candidates after an early failure", () => {
   const failed = { success: false, latencyMs: null };
   const succeeded = { success: true, latencyMs: 25 };
-  assert.deepEqual(readyTunnelRelayAggregates([
+  assert.deepEqual(readyTunnelBranchAggregates([
     { key: "relay-1", label: "relay 1", aggregate: failed },
     { key: "relay-2", label: "relay 2", aggregate: null },
   ]), []);
-  assert.deepEqual(readyTunnelRelayAggregates([
+  assert.deepEqual(readyTunnelBranchAggregates([
     { key: "relay-1", label: "relay 1", aggregate: failed },
     { key: "relay-2", label: "relay 2", aggregate: succeeded },
   ]).map((item) => item.key), ["relay-1", "relay-2"]);

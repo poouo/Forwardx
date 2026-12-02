@@ -27,11 +27,13 @@ import {
 } from "./permissionRepository";
 import { getTrafficBillingAccessSnapshot } from "./trafficBillingRepository";
 import { validateTicketAttachments } from "../supportTicketAttachments";
+import { formatUserDisplayLabel } from "../../shared/userDisplay";
 
 export type TicketActor = SupportActor & {
   name?: string | null;
   username?: string | null;
 };
+type TicketUserName = { name: string | null; username: string | null; displayRemark: string | null };
 export type SupportTicket = {
   id: number;
   userId: number;
@@ -289,15 +291,17 @@ export async function listSupportTickets(
     values,
   );
   const items = await queryRaw<
-    SupportTicket & { ownerName: string; unread: number }
+    SupportTicket & TicketUserName & { unread: number }
   >(
-    `SELECT t.*, COALESCE(u.${q("displayRemark")}, u.${q("name")}, u.${q("username")}, '') AS ${q("ownerName")}, CASE WHEN ${unread} THEN 1 ELSE 0 END AS unread ${from} ORDER BY t.${q("updatedAt")} DESC, t.id DESC LIMIT 20 OFFSET ?`,
+    `SELECT t.*, CASE WHEN ${unread} THEN 1 ELSE 0 END AS unread
+      ${actor.role === "admin" ? `, u.${q("name")}, u.${q("username")}, u.${q("displayRemark")}` : ""}
+      ${from} ORDER BY t.${q("updatedAt")} DESC, t.id DESC LIMIT 20 OFFSET ?`,
     [...values, (input.page - 1) * 20],
   );
   return {
     items: items.map((t) => ({
       ...publicTicket(actor, t),
-      ownerName: actor.role === "admin" ? t.ownerName : "",
+      ownerName: actor.role === "admin" ? formatUserDisplayLabel(t.name || t.username || "", t.displayRemark) : "",
       unread: !!t.unread,
     })),
     total: Number(count.total),
@@ -328,12 +332,12 @@ export async function supportTicketDetail(actor: SupportActor, id: number) {
   const ticket = await getSupportTicket(actor, id);
   const [owner] =
     actor.role === "admin"
-      ? await queryRaw<{ name: string }>(
-          `SELECT COALESCE(${q("displayRemark")}, ${q("name")}, ${q("username")}) AS name FROM ${q("users")} WHERE id = ?`,
+      ? await queryRaw<TicketUserName>(
+          `SELECT ${q("name")}, ${q("username")}, ${q("displayRemark")} FROM ${q("users")} WHERE id = ?`,
           [ticket.userId],
         )
       : [];
-  return { ...publicTicket(actor, ticket), ownerName: owner?.name || "" };
+  return { ...publicTicket(actor, ticket), ownerName: formatUserDisplayLabel(owner?.name || owner?.username || "", owner?.displayRemark) };
 }
 
 export async function supportTicketMessages(
@@ -342,8 +346,12 @@ export async function supportTicketMessages(
   cursor?: number,
 ) {
   const ticket = await getSupportTicket(actor, id);
-  const rows = await queryRaw<TicketMessage>(
-    `SELECT * FROM ${q("support_ticket_messages")} WHERE ${q("ticketId")} = ? ${actor.role === "admin" ? "" : `AND ${q("visibility")} = 'public'`} ${cursor ? "AND id < ?" : ""} ORDER BY id DESC LIMIT 51`,
+  const isAdmin = actor.role === "admin";
+  const rows = await queryRaw<TicketMessage & { displayRemark?: string | null }>(
+    `SELECT m.*${isAdmin ? `, u.${q("displayRemark")}` : ""} FROM ${q("support_ticket_messages")} m
+      ${isAdmin ? `LEFT JOIN ${q("users")} u ON u.id = m.${q("authorId")}` : ""}
+      WHERE m.${q("ticketId")} = ? ${isAdmin ? "" : `AND m.${q("visibility")} = 'public'`}
+      ${cursor ? "AND m.id < ?" : ""} ORDER BY m.id DESC LIMIT 51`,
     cursor ? [id, cursor] : [id],
   );
   const messages = rows.slice(0, 50);
@@ -357,12 +365,10 @@ export async function supportTicketMessages(
   return {
     items: messages
       .reverse()
-      .map((m) => ({
+      .map(({ displayRemark, ...m }) => ({
         ...m,
-        authorName:
-          actor.role === "admin" || Number(m.authorId) === actor.id
-            ? m.authorName
-            : "",
+        authorName: isAdmin ? formatUserDisplayLabel(m.authorName, displayRemark)
+          : Number(m.authorId) === actor.id ? m.authorName : "",
         attachments: attachments.filter((a) => a.messageId === m.id),
       })),
     nextCursor: rows.length > 50 ? Number(rows[49].id) : null,
@@ -743,9 +749,10 @@ export async function supportTicketAttachment(
 }
 
 export async function supportStaff() {
-  return queryRaw<{ id: number; name: string }>(
-    `SELECT id, COALESCE(${q("displayRemark")}, ${q("name")}, ${q("username")}) AS name FROM ${q("users")} WHERE role = 'admin' AND ${q("accountEnabled")} = ${boolLiteral(true)} ORDER BY id`,
+  const rows = await queryRaw<TicketUserName & { id: number }>(
+    `SELECT id, ${q("name")}, ${q("username")}, ${q("displayRemark")} FROM ${q("users")} WHERE role = 'admin' AND ${q("accountEnabled")} = ${boolLiteral(true)} ORDER BY id`,
   );
+  return rows.map(row => ({ id: row.id, name: formatUserDisplayLabel(row.name || row.username || "", row.displayRemark) }));
 }
 export async function deleteSupportTicket(
   actor: SupportActor,

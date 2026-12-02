@@ -124,7 +124,7 @@ import {
 } from "./forwardXTransport";
 import { isTunnelRelayFailover, tunnelRelayCandidates } from "@shared/tunnelRelay";
 import { normalizeExitGroupStrategy } from "@shared/exitStrategy";
-import { forwardXExitStrategy, gostExitSelector, shouldUseFastTunnelFailover } from "./tunnelExitStrategy";
+import { chainTunnelExitProbeBranches, forwardXExitStrategy, gostExitSelector, shouldUseFastTunnelFailover } from "./tunnelExitStrategy";
 import {
   getMimicLifecycleRevisionSignature,
   hashConfig,
@@ -3459,10 +3459,11 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       .filter((tunnel: any) => runtimeBool(tunnel.isEnabled) && isTunnelProtocolEnabled(forwardProtocolSettings, tunnel))
       .map(async (tunnel: any) => {
         const hops = tunnelHopsByTunnelId.get(Number(tunnel.id));
+        const exitNodes = tunnelExitNodesByTunnelId.get(Number(tunnel.id)) || [];
         const topologyKey = tunnelProbeTopologyKey(
           tunnel,
           Array.isArray(hops) ? hops : [],
-          tunnelExitNodesByTunnelId.get(Number(tunnel.id)) || [],
+          exitNodes,
         );
         if (isReverseTunnel(tunnel)) {
           if (!isCurrentHostTunnelEntry(tunnel)) return null;
@@ -3484,6 +3485,30 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
           if (!currentHostIsEntry && (hostIdx < 0 || hostIdx >= hops.length - 1)) return null;
           const routeHostIdx = currentHostIsEntry ? 0 : hostIdx;
           const relayFailover = isTunnelRelayFailover(tunnel, hops);
+          if (routeHostIdx === hops.length - 2 && !relayFailover) {
+            const branches = chainTunnelExitProbeBranches(tunnel, hops, exitNodes);
+            if (branches.length) {
+              return Promise.all(branches.map(async ({ key, label, endpoint }) => {
+                const targetIp = key === "primary"
+                  ? await getHopDialAddress(endpoint, tunnel)
+                  : await getExtraExitDialAddress(endpoint, tunnel);
+                const targetPort = Number(endpoint.listenPort) || 0;
+                return {
+                  tunnelId: tunnel.id,
+                  targetIp,
+                  targetPort,
+                  protocol: "tcp",
+                  hopIndex: routeHostIdx,
+                  hopCount: hops.length - 1,
+                  seriesKey: key,
+                  seriesLabel: label,
+                  probeKey: `tunnel:${Number(tunnel.id)}:host:${Number(host.id)}:hop:${routeHostIdx}/${hops.length - 1}:${key}:${String(targetIp).toLowerCase()}:${targetPort}`,
+                  topologyKey,
+                  wireGuardPeerId: isForwardXWireGuardV2(tunnel) ? String(Number(endpoint.hostId || 0)) : undefined,
+                };
+              }));
+            }
+          }
           const probeTargets = relayFailover && currentHostIsEntry
             ? tunnelRelayCandidates(hops).map((hop: any, index: number) => ({ hop, index: index + 1 }))
             : [{ hop: relayFailover ? hops[hops.length - 1] : hops[routeHostIdx + 1], index: routeHostIdx + 1 }];

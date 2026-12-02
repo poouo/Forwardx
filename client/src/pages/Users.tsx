@@ -10,6 +10,7 @@ import { AvatarPicker } from "@/components/AvatarPicker";
 import { UserAvatar } from "@/components/UserAvatar";
 import { migrateLegacyAvatarValue } from "@/lib/avatar";
 import { subscriptionPortRangeText } from "@/lib/planDisplay";
+import { formatUserDisplayLabel } from "@shared/userDisplay";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -125,7 +126,7 @@ function formatForwardRateLimit(inMbps: unknown, outMbps: unknown): string {
 }
 
 function userLabel(user: any) {
-  return user?.name || user?.username || `#${user?.id}`;
+  return formatUserDisplayLabel(user?.name || user?.username || `#${user?.userId ?? user?.id}`, user?.displayRemark);
 }
 
 function formatCurrencyCny(cents: number | string | null | undefined): string {
@@ -543,6 +544,19 @@ function UsersContent() {
       });
       utils.users.list.invalidate();
       utils.users.listPage.invalidate();
+      if (variables.displayRemark !== undefined) {
+        void utils.users.options.invalidate();
+        void utils.users.optionsPage.invalidate();
+        void utils.users.optionsByIds.invalidate();
+        void utils.plans.subscriptions.invalidate();
+        void utils.plans.subscriptionsPage.invalidate();
+        void utils.billing.listTransactionsPage.invalidate();
+        void utils.billing.ledgerPage.invalidate();
+        void utils.billing.listRedemptionCodesPage.invalidate();
+        void utils.supportTickets.invalidate();
+        void utils.affiliates.adminOverview.invalidate();
+        void utils.operations.invalidate();
+      }
       toast.success(translateText("流量设置已更新"));
       setShowTrafficSettings(false);
     },
@@ -719,7 +733,7 @@ function UsersContent() {
   });
 
   const confirmDeleteExpiredSubscription = async (sub: any) => {
-    const user = userLabel({ username: sub.username, name: sub.name, id: sub.userId });
+    const user = userLabel(sub);
     const plan = sub.planName || translateText("套餐 #{0}", [sub.planId]);
     const confirmed = await confirmDialog({
       title: translateText("删除订阅记录"),
@@ -1103,7 +1117,7 @@ function UsersContent() {
       return;
     }
     setAddonUserId(Number(sub.userId));
-    setAddonUserName(userLabel({ username: sub.username, name: sub.name, id: sub.userId }));
+    setAddonUserName(userLabel(sub));
     setAddonSubscriptionId(String(sub.id));
     setAddonSubscriptionLabel(`${sub.planName || translateText("套餐 #{0}", [sub.planId])} · ${formatBytes(sub.trafficLimit)}`);
     setAddonTrafficGB("");
@@ -1116,7 +1130,7 @@ function UsersContent() {
       return;
     }
     setExtendSubscriptionId(Number(sub.id));
-    setExtendSubscriptionLabel(`${userLabel({ username: sub.username, name: sub.name, id: sub.userId })} · ${sub.planName || translateText("套餐 #{0}", [sub.planId])}`);
+    setExtendSubscriptionLabel(`${userLabel(sub)} · ${sub.planName || translateText("套餐 #{0}", [sub.planId])}`);
     setExtendExpiresAtInput(formatDateInputValue(sub.expiresAt));
     setShowExtendDialog(true);
   };
@@ -1127,7 +1141,7 @@ function UsersContent() {
       return;
     }
     setCancelSubscriptionId(Number(sub.id));
-    setCancelSubscriptionLabel(userLabel({ username: sub.username, name: sub.name, id: sub.userId }));
+    setCancelSubscriptionLabel(userLabel(sub));
     setCancelSubscriptionPlanLabel(sub.planName || translateText("套餐 #{0}", [sub.planId]));
     setShowCancelSubscriptionDialog(true);
   };
@@ -1203,7 +1217,7 @@ function UsersContent() {
     const isSelf = u.id === currentUser?.id;
     const title = isSelf
       ? translateText("不能停用当前登录账号")
-      : translateText("{0}账号 {1}", [enabled ? translateText("停用") : translateText("启用"), u.username || ""]);
+      : translateText("{0}账号 {1}", [enabled ? translateText("停用") : translateText("启用"), formatUserDisplayLabel(u.username || "", u.displayRemark)]);
     return (
       <div
         className={
@@ -1399,6 +1413,7 @@ function UsersContent() {
             const isExpired = u.expiresAt && new Date(u.expiresAt) <= new Date();
             const isOverLimit = limit > 0 && used >= limit;
             const speedLimit = Math.max(Number(u.gostRateLimitIn) || 0, Number(u.gostRateLimitOut) || 0);
+            const usernameLabel = formatUserDisplayLabel(u.username || translateText("未命名"), u.displayRemark);
 
             return (
               <div key={u.id} className="rounded-lg border border-border/50 bg-card/70 p-3 shadow-sm">
@@ -1406,7 +1421,7 @@ function UsersContent() {
                   <UserAvatar user={u} className="h-10 w-10 shrink-0" />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <p className="min-w-0 max-w-full truncate text-sm font-semibold">{u.username || translateText("未命名")}</p>
+                      <p className="min-w-0 max-w-full truncate text-sm font-semibold" title={usernameLabel}>{usernameLabel}</p>
                       <Badge variant={u.role === "admin" ? "default" : "outline"} className="h-5 px-1.5 text-[11px]">
                         {u.role === "admin" ? translateText("管理员") : translateText("普通用户")}
                       </Badge>
@@ -1418,7 +1433,7 @@ function UsersContent() {
                       )}
                     </div>
                     <p className="mt-1 truncate text-xs text-muted-foreground">
-                      #{u.id}{u.displayRemark ? ` · ${u.displayRemark}` : ""}
+                      #{u.id}
                     </p>
                   </div>
                 </div>
@@ -1545,6 +1560,7 @@ function UsersContent() {
                     const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
                     const isExpired = u.expiresAt && new Date(u.expiresAt) <= new Date();
                     const isOverLimit = limit > 0 && used >= limit;
+                    const usernameLabel = formatUserDisplayLabel(u.username || translateText("未命名"), u.displayRemark);
 
                     return (
                       <TableRow key={u.id}>
@@ -1555,7 +1571,7 @@ function UsersContent() {
                           <div className="flex items-center gap-2.5">
                             <UserAvatar user={u} className="h-8 w-8 shrink-0" />
                             <div className="min-w-0 py-0.5">
-                              <p className="truncate text-sm font-medium leading-5">{u.username || translateText("未命名")}</p>
+                              <p className="truncate text-sm font-medium leading-5" title={usernameLabel}>{usernameLabel}</p>
                               <div className="mt-1.5 flex min-w-0 items-center gap-1 whitespace-nowrap">
                                 <Badge variant={u.role === "admin" ? "default" : "outline"} className="h-5 w-fit shrink-0 px-1.5 text-[11px] leading-4">
                                   {u.role === "admin" ? translateText("管理员") : translateText("普通用户")}
@@ -1567,9 +1583,6 @@ function UsersContent() {
                                   <span className="shrink-0 text-[11px] font-medium leading-4 text-primary">{translateText("当前登录")}</span>
                                 )}
                               </div>
-                              {u.displayRemark && (
-                                <p className="mt-0.5 truncate text-xs text-muted-foreground">{u.displayRemark}</p>
-                              )}
                               {u.role !== "admin" && (
                                 <div className="mt-2 flex w-fit items-center gap-2 rounded-md border border-border/50 bg-muted/20 px-2 py-1 lg:hidden">
                                   <OptimisticSwitch
@@ -1746,12 +1759,13 @@ function UsersContent() {
                   const grantedAddonBytes = Number(sub.grantedTrafficAddonBytes || 0);
                   const canAddAddon = active && trafficLimit > 0;
                   const canChangeExpiry = sub.status !== "cancelled";
+                  const label = translateText("用户：{0}", [userLabel(sub)]);
                   return (
                     <Card key={sub.id} className="border-border/40 bg-card/60">
                       <CardContent className="space-y-3 p-4">
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold">{translateText("用户：{0}", [userLabel({ username: sub.username, name: sub.name, id: sub.userId })])}</p>
+                            <p className="break-words text-sm font-semibold" title={label}>{label}</p>
                             <p className="mt-1 truncate text-xs text-muted-foreground">{translateText("套餐：{0}", [sub.planName || translateText("套餐 #{0}", [sub.planId])])}</p>
                           </div>
                           <Badge variant={active ? "default" : "secondary"} className="shrink-0 text-[11px]">

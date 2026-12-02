@@ -17,6 +17,7 @@ import { t, getFormatLocale } from "@/i18n";
 import { toast } from "@/lib/localizedToast";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { affiliateRequestKey } from "@/lib/affiliateReferral";
+import { formatUserDisplayLabel } from "@shared/userDisplay";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import {
@@ -1110,7 +1111,7 @@ function AdminAffiliates({ settingsOpen, onSettingsOpenChange }: {
                 {data?.accounts.map((row) => (
                   <tr key={row.userId} className="border-b last:border-0">
                     <td className="max-w-64 break-all p-3">
-                      {row.name || row.username || t("已删除用户")}
+                      {formatUserDisplayLabel(row.name || row.username || t("已删除用户"), row.displayRemark)}
                       <div className="text-xs text-muted-foreground">
                         #{row.userId} · {row.username}
                       </div>

@@ -24,6 +24,7 @@ import UserSelect from "@/components/UserSelect";
 import { MobileFilterToggle, mobileFilterPanelClass } from "@/components/MobileFilterToggle";
 import { SummaryToggle, useSummaryCollapsed } from "@/components/SummaryToggle";
 import { ruleOwnerOptionIds } from "@/lib/userSelection";
+import { formatUserDisplayLabel } from "@shared/userDisplay";
 import { isCompleteRuleSortScope } from "@/lib/ruleSortScope";
 import { portEntryProbeHosts } from "@/lib/portEntryProbePlan";
 import { LatencyRating } from "@/components/LatencyRating";
@@ -2856,7 +2857,7 @@ function RulesContent() {
     return map;
   }, [users]);
   const ruleOperationOwner = createOwnerUserId ? userById.get(createOwnerUserId) : user;
-  const ruleOperationOwnerLabel = ruleOperationOwner?.name || ruleOperationOwner?.username || translateText("用户 #{0}", [createOwnerUserId || user?.id]);
+  const ruleOperationOwnerLabel = formatUserDisplayLabel(ruleOperationOwner?.name || ruleOperationOwner?.username || translateText("用户 #{0}", [createOwnerUserId || user?.id]), ruleOperationOwner?.displayRemark);
   const forwardGroupById = useMemo(() => {
     const map = new Map<number, any>();
     (forwardGroups || []).forEach((group: any) => map.set(Number(group.id), group));
@@ -5556,7 +5557,7 @@ function RulesContent() {
   };
   const getRuleOwnerName = (rule: any) => {
     const owner = userById.get(Number(rule.userId));
-    return owner?.name || owner?.username || translateText("用户 #{0}", [rule.userId]);
+    return formatUserDisplayLabel(owner?.name || owner?.username || translateText("用户 #{0}", [rule.userId]), owner?.displayRemark);
   };
 
   /** 获取主机入口展示地址：优先展示自定义域名 / DDNS，最后回退自动检测 IP */

@@ -21,11 +21,14 @@ test("host management and public monitoring exclude offline historic speeds with
       await schema.ensureDatabaseSchema();
       const now = Math.floor(Date.now()/1000);
       await runtime.executeRaw('INSERT INTO users (id,username,password,role) VALUES (1,?,?,?)', ["admin","x","admin"]);
-      for (const [id,online,heartbeat] of [[1,1,now],[2,0,now],[3,1,now-3600]]) {
+      const oldReport = now - 96 * 3600;
+      for (const [id,online,heartbeat] of [[1,1,now],[2,0,oldReport],[3,1,now-3600]]) {
         await runtime.executeRaw('INSERT INTO hosts (id,name,ip,userId,isOnline,lastHeartbeat) VALUES (?,?,?,1,?,?)', [id,"host-"+id,"192.0.2."+id,online,heartbeat]);
-        await runtime.executeRaw('INSERT INTO host_metrics (hostId,networkIn,networkOut,uptime,recordedAt) VALUES (?,0,0,100,?)', [id,now-3]);
-        await runtime.executeRaw('INSERT INTO host_metrics (hostId,networkIn,networkOut,uptime,recordedAt) VALUES (?,?,?,103,?)', [id,id*3000,id*6000,now]);
+        const reportAt = id === 2 ? oldReport : now;
+        await runtime.executeRaw('INSERT INTO host_metrics (hostId,networkIn,networkOut,uptime,recordedAt) VALUES (?,0,0,100,?)', [id,reportAt-3]);
+        await runtime.executeRaw('INSERT INTO host_metrics (hostId,cpuUsage,networkIn,networkOut,uptime,recordedAt) VALUES (?, ?, ?, ?, 103, ?)', [id,id===2 ? 20 : null,id*3000,id*6000,reportAt]);
       }
+      await db.cleanOldHostMetrics();
       const admin = hostsRouter.createCaller({user:{id:1,role:"admin"},req:{headers:{}},res:{}});
       const summary = await admin.summary();
       assert.equal(summary.totalHosts,3);
@@ -52,6 +55,9 @@ test("host management and public monitoring exclude offline historic speeds with
         assert.equal(row.networkSpeedOut,null);
         assert.equal(row.networkIn,id*3000);
       }
+      const retained = rows.find(row=>row.hostId===2);
+      assert.equal(retained.cpuUsage,20);
+      assert.equal(retained.recordedAt.getTime(),oldReport*1000);
       await db.setSettings({publicHostMonitorEnabled:"true",publicHostMonitorPath:"network-test"});
       const anonymous = hostsRouter.createCaller({user:null,req:{headers:{}},res:{}});
       const monitor = await anonymous.publicMonitor({path:"network-test"});

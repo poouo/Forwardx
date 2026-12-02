@@ -67,7 +67,7 @@ export const billingRouter = router({
 
   listTransactions: adminProcedure
     .input(z.object({ userId: z.number().int().positive().optional(), limit: z.number().int().min(1).max(500).default(100) }).optional())
-    .query(async ({ input }) => db.listBalanceTransactions(input?.userId, input?.limit || 100)),
+    .query(async ({ input }) => db.listBalanceTransactions(input?.userId, input?.limit || 100, undefined, true)),
 
   listTransactionsPage: adminProcedure.input(billingPageInput)
     .query(async ({ input }) => db.listBalanceTransactionsPage(input)),

@@ -59,7 +59,8 @@ const config = (resourceType = "host", resourceId = 1, stockLimit = 1, maxRulesP
 
 test("administrators edit an individual subscription and both balance renewal entry points honor its terms", async () => {
   await runtime.executeRaw("UPDATE subscription_plans SET cyclePrices = ? WHERE id = 1", [JSON.stringify([{ durationDays: 90, kind: "fixed", priceCents: 250 }])]);
-  const first = await billing.purchasePlanWithBalance(2, 1);
+  // Two periods leave room for a monthly traffic reset before expiry throughout the year.
+  const first = await billing.purchasePlanWithBalance(2, 1, undefined, undefined, 2);
   const original = (await billing.getUserSubscriptionById(first.subscriptionId))!;
   const { plansRouter } = await import("./routers/plans");
   const { billingRouter } = await import("./routers/billing");
@@ -93,16 +94,16 @@ test("administrators edit an individual subscription and both balance renewal en
   await billing.syncPlanSubscribers(1);
   const automatic = await wallet.purchasePlanWithBalance({ planId: 1, billingCycleDays: 90 });
   assert.equal(automatic.subscriptionId, first.subscriptionId);
-  assert.equal(await billing.getUserBalance(2), 725);
+  assert.equal(await billing.getUserBalance(2), 625);
   await wallet.purchasePlanWithBalance({ planId: 1, subscriptionId: first.subscriptionId, billingCycleDays: 30 });
-  assert.equal(await billing.getUserBalance(2), 725);
+  assert.equal(await billing.getUserBalance(2), 625);
   const renewed = (await billing.getUserSubscriptionById(first.subscriptionId))!;
   assert.equal(renewed.portCount, 4);
   assert.equal(renewed.trafficLimit, 12345);
   assert.deepEqual(renewed.renewalPrices, renewalPrices);
   await admin.updateSubscriptionTerms({ id: first.subscriptionId, renewalPrices: [] });
   await wallet.purchasePlanWithBalance({ planId: 1, subscriptionId: first.subscriptionId, billingCycleDays: 30 });
-  assert.equal(await billing.getUserBalance(2), 625);
+  assert.equal(await billing.getUserBalance(2), 525);
 });
 
 test("multi-period first balance purchase and renewal charge the total but allocate one entitlement", async () => {

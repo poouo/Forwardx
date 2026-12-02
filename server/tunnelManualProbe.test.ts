@@ -42,6 +42,26 @@ test("multi-entry serial paths share downstream hops and require a complete path
   assert.equal(aggregateManualTunnelProbes(details).success, false);
 });
 
+test("manual tests reuse the chain prefix and succeed through an enabled backup exit", () => {
+  const probes = planManualTunnelProbes({
+    tunnel: { ...tunnel, mode: "forwardx", loadBalanceEnabled: true, loadBalanceStrategy: "fallback" },
+    hops, entryHostIds: [1, 5], hosts,
+    exits: [
+      { hostId: 6, listenPort: 6006, connectHost: "backup.example.test" },
+      { hostId: 5, listenPort: 6005, isEnabled: "0" },
+    ],
+  });
+  assert.equal(probes.length, 5);
+  const backup = probes.find(probe => probe.toHostId === 6);
+  assert.deepEqual(backup && [backup.fromHostId, backup.targetIp, backup.targetPort, backup.hopIndex, backup.pathKeys],
+    [3, "backup.example.test", 6006, 2, ["entry-1-exit-2", "entry-5-exit-2"]]);
+  assert.equal(probes.filter(probe => probe.fromHostId === 2 && probe.toHostId === 3).length, 1);
+  const details = probes.map(probe => ({ ...probe, success: probe.toHostId !== 4, latencyMs: 10 }));
+  assert.deepEqual(aggregateManualTunnelProbes(details), { success: true, latencyMs: 30, available: 2, total: 4 });
+  details.find(detail => detail.fromHostId === 2)!.success = false;
+  assert.equal(aggregateManualTunnelProbes(details).success, false);
+});
+
 test("invalid endpoint ports are rejected before publishing a batch", () => {
   for (const port of [0, 65536, 1.5]) assert.throws(() => planManualTunnelProbes({
     tunnel: { ...tunnel, listenPort: port }, hops: [], exits: [], entryHostIds: [1], hosts,

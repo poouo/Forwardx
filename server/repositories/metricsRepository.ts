@@ -195,7 +195,20 @@ export async function cleanOldHostMetrics(retainHours: number = 72) {
   const db = await getDb();
   if (!db) return;
   const cutoff = retentionCutoffSeconds(retainHours);
-  await deleteExpiredHistoryRows("host_metrics", "recordedAt", cutoff);
+  const q = quoteIdentifier;
+  // Keep one sample for each existing host even after its chart history expires.
+  await deleteExpiredHistoryRows("host_metrics", "recordedAt", cutoff, {
+    whereSql: `(
+      ${q("host_metrics")}.${q("id")} <> (
+        SELECT latest.${q("id")} FROM ${q("host_metrics")} latest
+        WHERE latest.${q("hostId")} = ${q("host_metrics")}.${q("hostId")}
+        ORDER BY latest.${q("recordedAt")} DESC, latest.${q("id")} DESC
+        LIMIT 1
+      ) OR NOT EXISTS (
+        SELECT 1 FROM ${q("hosts")} WHERE ${q("hosts")}.${q("id")} = ${q("host_metrics")}.${q("hostId")}
+      )
+    )`,
+  });
 }
 
 export async function getLatestHostMetrics(hostId: number, limit = 60) {

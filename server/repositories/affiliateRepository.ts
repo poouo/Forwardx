@@ -598,9 +598,9 @@ export async function affiliateAdminOverview(page: number, search = "") {
     params,
   );
   const accounts = await queryRaw<
-    Account & { username: string | null; name: string | null; invites: number }
+    Account & { username: string | null; name: string | null; displayRemark: string | null; invites: number }
   >(
-    `SELECT a.*, u.username, u.name, (SELECT COUNT(*) FROM ${q("affiliate_referrals")} r WHERE r.${q("affiliateUserId")} = a.${q("userId")}) AS invites ${from}${where} ORDER BY a.id DESC LIMIT 20 OFFSET ?`,
+    `SELECT a.*, u.username, u.name, u.${q("displayRemark")}, (SELECT COUNT(*) FROM ${q("affiliate_referrals")} r WHERE r.${q("affiliateUserId")} = a.${q("userId")}) AS invites ${from}${where} ORDER BY a.id DESC LIMIT 20 OFFSET ?`,
     [...params, (page - 1) * 20],
   );
   return {

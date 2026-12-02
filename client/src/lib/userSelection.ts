@@ -1,3 +1,5 @@
+import { formatUserDisplayLabel } from "@shared/userDisplay";
+
 export type UserOption = {
   id: number;
   username: string;
@@ -7,8 +9,7 @@ export type UserOption = {
 };
 
 export function userOptionLabel(user: UserOption) {
-  const name = user.name || user.username;
-  return user.displayRemark ? `${name} · ${user.displayRemark}` : name;
+  return formatUserDisplayLabel(user.name || user.username, user.displayRemark);
 }
 
 export function userOptionDetail(user: UserOption) {

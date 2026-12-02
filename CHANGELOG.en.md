@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+## [2.3.307] - 2026-12-02
+
+- ForwardX V2 adds optional ForwardxWG, which requires Agent `2.2.217` on every node in the tunnel. This release also improves bidirectional TCP forwarding and speed tests on high-latency routes. V2 supports both TCP and UDP link speed tests.
+- Fixed latency probes for chained multi-hop tunnels with fallback exits. Automatic and manual tests cover backup exits on the final hop, and the tunnel shows as reachable when any complete path is healthy. Related [#27](https://github.com/poouo/Forwardx/issues/27).
+- Plans and metered resources can use dynamic rate limits. The panel temporarily throttles users based on average traffic and restores the original limit when the release conditions are met.
+- Plans can set a payment deadline for online purchases and renewals. Checkout shows the time remaining, and customers can resume payment from their payment history. Check-in reward tiers now use relative weights.
+- The panel retains each host's last metrics snapshot. Offline host cards show the snapshot and its timestamp in a fresh browser, or use placeholders if the older data has already been cleaned up. Public monitoring refreshes and retries automatically.
+- Administrators can see account remarks in parentheses on subscription cards, billing records, rule ownership, support tickets, and other management views. Improved the plan card's traffic accounting layout and completed missing English translations.
+- Agent installation prompts separately for Nginx and Mimic and skips both by default in non-interactive sessions. The panel upgrade interface shows preparation, asset checks, download, and installation progress.
+- Versions are panel `2.3.307`, Android / iOS `2.4.24`, Agent `2.2.217`, and ForwardX FXP runtime `2.2.123`.
+
 ## [2.3.306] - 2026-11-30
 
 - Added daily traffic rewards, disabled by default. Administrators can reward a specific plan, all selected plans, or one randomly selected plan. They can set the reward ranges in MB, tier probabilities, and expiry based on the plan's traffic cycle or a fixed number of months. Once enabled, users with eligible active subscriptions that have a traffic quota can check in from the dashboard and see rewards on subscription cards.

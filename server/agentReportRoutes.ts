@@ -24,7 +24,7 @@ import {
 } from "../shared/agentDtos";
 import { recordForwardGroupAutoHopLatency } from "./forwardGroupAutoLatencyState";
 import { getTunnelAutoHopAggregate, recordTunnelAutoHopLatency } from "./tunnelAutoLatencyState";
-import { getTunnelMultiEntryLatency, recordTunnelMultiEntryLatency } from "./tunnelMultiEntryLatencyState";
+import { getTunnelMultiEntryLatency, recordTunnelMultiEntryLatency, type TunnelEntryLatencyDetail } from "./tunnelMultiEntryLatencyState";
 import { tunnelMultiEntryProbeMessage } from "./tunnelMultiEntryProbeMessage";
 import { completeLookingGlassAgentTask, updateLookingGlassAgentTaskProgress, type LookingGlassMethod } from "./lookingGlassAgentTasks";
 import { completeIperf3AgentTask } from "./iperf3AgentTasks";
@@ -48,6 +48,7 @@ import { trafficBillingUserLockKey, withKeyedTaskLock } from "./keyedTaskLock";
 import { isTunnelRelayFailover, tunnelRelayCandidates } from "../shared/tunnelRelay";
 import { tunnelRuntimeFamily } from "./tunnelRuntimePlan";
 import { exitGroupUsesMultipleExits } from "../shared/exitStrategy";
+import { chainTunnelExitProbeBranches } from "./tunnelExitStrategy";
 import { isRuleLatencyReportMethodCompatible } from "../shared/latencyProbe";
 import { completeSupportBundleHost } from "./supportBundle";
 import {
@@ -63,6 +64,7 @@ import { probeCounterSnapshot, type ProbeCounterSnapshot } from "./repositories/
 import { agentProbeCounterReportGate } from "./agentProbeCounterReportGate";
 
 const VERBOSE_AGENT_REPORTS = /^(1|true|yes|on)$/i.test(String(process.env.FORWARDX_VERBOSE_AGENT_REPORTS || ""));
+type ChainExitProbeBranches = ReturnType<typeof chainTunnelExitProbeBranches>;
 
 async function refreshUserRuleAgents(userId: number, reason: string) {
   const rules = await db.getForwardRulesForUserSync(userId);
@@ -346,15 +348,15 @@ export function tunnelProbeTargetHostId(
   return Number(tunnel?.exitHostId || 0) || null;
 }
 
-type TunnelRelayAggregate = {
+type TunnelBranchAggregate = {
   key: string;
   label: string;
-  aggregate: { success: boolean; latencyMs: number | null; probeCount?: number; probeSuccesses?: number } | null;
+  aggregate: { success: boolean; latencyMs: number | null; probeCount?: number; probeSuccesses?: number; details?: TunnelEntryLatencyDetail[] } | null;
 };
 
-export function readyTunnelRelayAggregates(aggregates: TunnelRelayAggregate[]) {
-  const completed = aggregates.filter((item): item is TunnelRelayAggregate & {
-    aggregate: { success: boolean; latencyMs: number | null; probeCount?: number; probeSuccesses?: number };
+export function readyTunnelBranchAggregates(aggregates: TunnelBranchAggregate[]) {
+  const completed = aggregates.filter((item): item is TunnelBranchAggregate & {
+    aggregate: NonNullable<TunnelBranchAggregate["aggregate"]>;
   } => item.aggregate !== null);
   return completed.some((item) => item.aggregate.success) || completed.length === aggregates.length
     ? completed
@@ -365,7 +367,7 @@ export async function validateTunnelProbeSource(
   hostId: number,
   tunnel: any,
   report: AgentTunnelTcpingResult,
-  context?: { hops: any[]; exitNodes: any[]; entryHostIds?: Set<number>; topologyKey?: string },
+  context?: { hops: any[]; exitNodes: any[]; entryHostIds?: Set<number>; topologyKey?: string; chainExitBranches?: ChainExitProbeBranches },
 ) {
   if (!tunnel?.isEnabled) return false;
   const hops = context?.hops || await db.getTunnelHops(Number(tunnel.id)) as any[];
@@ -383,6 +385,7 @@ export async function validateTunnelProbeSource(
   }
   const hopIndex = Number(report.hopIndex);
   const hopCount = Number(report.hopCount);
+  const chainExitBranches = context?.chainExitBranches ?? chainTunnelExitProbeBranches(tunnel, hops, exitNodes);
   if (Number.isInteger(hopIndex) && Number.isInteger(hopCount) && hopCount > 0) {
     if (isTunnelRelayFailover(tunnel, hops)) {
       const relayMatch = String(report.seriesKey || "").match(/^relay-(\d+)$/);
@@ -406,9 +409,15 @@ export async function validateTunnelProbeSource(
     } else if (Number(hops[hopIndex]?.hostId || 0) !== Number(hostId)) {
       return false;
     }
+    if (chainExitBranches.length > 0 && report.seriesKey) {
+      if (hopIndex !== hopCount - 1) return false;
+      const branch = chainExitBranches.find(item => item.key === report.seriesKey);
+      return !!branch && Number(branch.endpoint.listenPort) === Number(report.targetPort);
+    }
     const expectedPort = Number(hops[hopIndex + 1]?.listenPort || 0);
     return !report.targetPort || expectedPort === Number(report.targetPort);
   }
+  if (chainExitBranches.length > 0) return false;
   const entryHostIds = context?.entryHostIds || await tunnelEntryHostIds(tunnel);
   if (!entryHostIds.has(Number(hostId))) return false;
   const expectedPorts = new Set<number>([Number(tunnel.listenPort || 0)]);
@@ -1208,6 +1217,8 @@ agentRouter.post("/api/agent/tcping", async (req: Request, res: Response) => {
       const multiEntryGeneration = `${topologyKey}:entries:${orderedEntryHostIds.join(",")}`;
       const relayFailover = isTunnelRelayFailover(tunnel, hops);
       const relayCandidateCount = relayFailover ? tunnelRelayCandidates(hops).length : 0;
+      const chainExitBranches = chainTunnelExitProbeBranches(tunnel, hops, exitNodes);
+      const branchHopCount = relayFailover ? 2 : Math.max(1, hops.length - 1);
       const liveProbeMessage = (pathKey: string, hopCount: number, totalLatencyMs: number | null) => {
         const snapshot = tunnelMultiEntryProbeMessage({
           tunnelId, expectedEntryHostIds: orderedEntryHostIds, hopCount,
@@ -1219,10 +1230,28 @@ agentRouter.post("/api/agent/tcping", async (req: Request, res: Response) => {
         }
         return snapshot?.message;
       };
+      const insertEntryLatencySeries = async (details: TunnelEntryLatencyDetail[], seriesKey: string, branchLabel: string, recordedAt: Date) => {
+        await mapWithConcurrency(details, 4, async (detail) => {
+          await db.insertTunnelLatencyStat({
+            tunnelId,
+            latencyMs: detail.isTimeout ? null : detail.latencyMs,
+            isTimeout: detail.isTimeout,
+            probeCount: detail.probeCount ?? 1,
+            probeSuccesses: detail.probeSuccesses ?? (detail.isTimeout ? 0 : 1),
+            seriesKey: cleanTunnelSeriesKey(`entry-${detail.hostId}${seriesKey ? `-${seriesKey}` : ""}`),
+            seriesLabel: cleanTunnelSeriesLabel(
+              branchLabel ? `${detail.label} / ${branchLabel}` : detail.label,
+              `入口 ${detail.hostId}`,
+            ),
+            recordedAt,
+          }, { preserveMessage: true, updateTunnel: false });
+        });
+      };
       const branchByKey = new Map<string, { key: string; label: string; latencyMs: number | null; isTimeout: boolean; probeCount?: number; probeSuccesses?: number }>();
       const incompletePaths = new Map<string, number>();
+      let acceptedChainExitReport = false;
       for (const report of reports) {
-        if (!await validateTunnelProbeSource(Number(host.id), tunnel, report, { hops, exitNodes, entryHostIds, topologyKey })) continue;
+        if (!await validateTunnelProbeSource(Number(host.id), tunnel, report, { hops, exitNodes, entryHostIds, topologyKey, chainExitBranches })) continue;
         collectCounter("tunnel", tunnelId, report);
         const accepted = acceptedTunnelReports.has(report);
         const latencyValue = typeof report.latencyMs === "number" && report.latencyMs > 0 ? report.latencyMs : null;
@@ -1232,6 +1261,33 @@ agentRouter.post("/api/agent/tcping", async (req: Request, res: Response) => {
         const hopIndex = Number(report.hopIndex);
         const hopCount = Number(report.hopCount);
         const hasHop = Number.isInteger(hopIndex) && Number.isInteger(hopCount) && hopCount > 0;
+        if (chainExitBranches.length > 0) {
+          const finalHop = hopIndex === hopCount - 1;
+          // Older in-flight tasks omitted the series key for the primary exit.
+          const pathKeys = finalHop
+            ? [seriesKey || "primary"]
+            : chainExitBranches.map(branch => branch.key);
+          for (const pathKey of pathKeys) {
+            const toHostId = Number((finalHop
+              ? chainExitBranches.find(branch => branch.key === pathKey)?.endpoint
+              : hops[hopIndex + 1])?.hostId) || null;
+            const sample = {
+              tunnelId, hopIndex, hopCount, latencyMs: latencyValue, isTimeout, pathKey, toHostId,
+              probeCount: report.probeCount, probeSuccesses: report.probeSuccesses,
+            };
+            if (multiEntry) {
+              const aggregate = recordTunnelMultiEntryLatency({
+                ...sample, sourceHostId: Number(host.id), sourceLabel: String(host.name || `入口 ${host.id}`),
+                expectedEntryHostIds: orderedEntryHostIds, generation: multiEntryGeneration,
+              });
+              if (accepted && !aggregate) incompletePaths.set(pathKey, hopCount);
+            } else {
+              recordTunnelAutoHopLatency({ ...sample, generation: topologyKey, fromHostId: Number(host.id) });
+            }
+          }
+          acceptedChainExitReport ||= accepted;
+          continue;
+        }
         if (multiEntry) {
           const aggregate = recordTunnelMultiEntryLatency({
             tunnelId,
@@ -1255,23 +1311,8 @@ agentRouter.post("/api/agent/tcping", async (req: Request, res: Response) => {
           }
           incompletePaths.delete(seriesKey || "default");
           const recordedAt = new Date();
-          await mapWithConcurrency(aggregate.details, 4, async (detail) => {
-            const detailSeriesKey = cleanTunnelSeriesKey(`entry-${detail.hostId}${seriesKey ? `-${seriesKey}` : ""}`);
-            const branchLabel = seriesKey ? cleanTunnelSeriesLabel(report.seriesLabel, seriesKey) : "";
-            await db.insertTunnelLatencyStat({
-              tunnelId,
-              latencyMs: detail.isTimeout ? null : detail.latencyMs,
-              isTimeout: detail.isTimeout,
-              probeCount: detail.probeCount ?? 1,
-              probeSuccesses: detail.probeSuccesses ?? (detail.isTimeout ? 0 : 1),
-              seriesKey: detailSeriesKey,
-              seriesLabel: cleanTunnelSeriesLabel(
-                branchLabel ? `${detail.label} / ${branchLabel}` : detail.label,
-                `入口 ${detail.hostId}`,
-              ),
-              recordedAt,
-            }, { preserveMessage: true, updateTunnel: false });
-          });
+          await insertEntryLatencySeries(aggregate.details, seriesKey,
+            seriesKey ? cleanTunnelSeriesLabel(report.seriesLabel, seriesKey) : "", recordedAt);
           if (seriesKey) {
             const label = cleanTunnelSeriesLabel(report.seriesLabel, seriesKey === "primary" ? "主出口" : seriesKey);
             branchByKey.set(seriesKey, {
@@ -1388,26 +1429,30 @@ agentRouter.post("/api/agent/tcping", async (req: Request, res: Response) => {
       }
 
       if (!reports.some((report) => acceptedTunnelReports.has(report))) return;
-      if (relayFailover) {
-        const aggregates = Array.from({ length: relayCandidateCount }, (_, index) => {
-          const key = `relay-${index + 1}`;
-          return {
-            key,
-            label: `中转 ${index + 1}`,
-            aggregate: multiEntry
-              ? getTunnelMultiEntryLatency({
-                tunnelId,
-                expectedEntryHostIds: orderedEntryHostIds,
-                hopCount: 2,
-                generation: multiEntryGeneration,
-                pathKey: key,
-              })
-              : getTunnelAutoHopAggregate(tunnelId, 2, topologyKey, key, true),
-          };
-        });
-        const readyAggregates = readyTunnelRelayAggregates(aggregates);
+      const recordedAt = new Date();
+      if (relayFailover || acceptedChainExitReport) {
+        const paths = relayFailover
+          ? Array.from({ length: relayCandidateCount }, (_, index) => ({ key: `relay-${index + 1}`, label: `中转 ${index + 1}` }))
+          : chainExitBranches;
+        const aggregates = paths.map(({ key, label }) => ({
+          key,
+          label,
+          aggregate: multiEntry
+            ? getTunnelMultiEntryLatency({
+              tunnelId,
+              expectedEntryHostIds: orderedEntryHostIds,
+              hopCount: branchHopCount,
+              generation: multiEntryGeneration,
+              pathKey: key,
+            })
+            : getTunnelAutoHopAggregate(tunnelId, branchHopCount, topologyKey, key, relayFailover),
+        }));
+        const readyAggregates = readyTunnelBranchAggregates(aggregates);
         if (readyAggregates.length > 0) {
           for (const item of readyAggregates) {
+            if (acceptedChainExitReport && item.aggregate.details) {
+              await insertEntryLatencySeries(item.aggregate.details, item.key, item.label, recordedAt);
+            }
             branchByKey.set(item.key, {
               key: item.key,
               label: item.label,
@@ -1433,7 +1478,6 @@ agentRouter.post("/api/agent/tcping", async (req: Request, res: Response) => {
         }
         return;
       }
-      const recordedAt = new Date();
       await mapWithConcurrency(branches, 4, async (branch) => {
         await db.insertTunnelLatencyStat({
           tunnelId,
@@ -1451,7 +1495,7 @@ agentRouter.post("/api/agent/tcping", async (req: Request, res: Response) => {
       // concatenated. Its diagram must describe that same path and generation.
       const representative = [...branches].sort((a, b) => Number(b.latencyMs || 0) - Number(a.latencyMs || 0))[0];
       const currentProbeMessage = multiEntry && representative
-        ? liveProbeMessage(representative.key, relayFailover ? 2 : Math.max(1, hops.length - 1), summary.latencyMs)
+        ? liveProbeMessage(representative.key, branchHopCount, summary.latencyMs)
         : undefined;
       await db.insertTunnelLatencyStat({
         tunnelId,

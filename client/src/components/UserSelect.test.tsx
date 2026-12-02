@@ -13,7 +13,9 @@ import UserSelect from "./UserSelect";
 
 test("user options distinguish duplicate names with remarks, username, email and ID", () => {
   const user = { id: 12, username: "customer", name: "Friend", email: "friend@example.test", displayRemark: "备注" };
-  assert.equal(userOptionLabel(user), "Friend · 备注");
+  assert.equal(userOptionLabel(user), "Friend (备注)");
+  assert.equal(userOptionLabel({ ...user, name: null, displayRemark: "  备注  " }), "customer (备注)");
+  assert.equal(userOptionLabel({ ...user, displayRemark: "  " }), "Friend");
   assert.equal(userOptionDetail(user), "customer · friend@example.test · #12");
   assert.equal(userOptionDetail({ id: 1, username: "mail@example.test", email: "mail@example.test" }), "#1");
 });
@@ -53,7 +55,7 @@ test("selector retains its selected label outside search results and has accessi
       const html = renderToStaticMarkup(<trpc.Provider client={client} queryClient={queryClient}><QueryClientProvider client={queryClient}>
         <UserSelect id="test-user" value="12" onValueChange={() => {}} />
       </QueryClientProvider></trpc.Provider>);
-      assert.match(html, /Friend · VIP/);
+      assert.match(html, /Friend \(VIP\)/);
       assert.match(html, /id="test-user"/);
       assert.match(html, /role="combobox"/);
       assert.match(html, /aria-expanded="false"/);

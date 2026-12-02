@@ -111,3 +111,19 @@ test("a forced tunnel refresh targets entries and relay sources but not exits", 
   assert.deepEqual(tunnelLatencyProbeSourceHostIds([10, 11], hops), [10, 11, 20, 30]);
   assert.deepEqual(tunnelLatencyProbeSourceHostIds([10, 11], []), [10, 11]);
 });
+
+test("chain probe details can end at a configured backup through the final relay", () => {
+  const tunnel = { entryHostId: 10, exitHostId: 40, loadBalanceEnabled: true, loadBalanceStrategy: "fallback" };
+  const hops = [10, 20, 30, 40].map(hostId => ({ hostId, listenPort: 27000 + hostId }));
+  const exitNodes = [
+    { hostId: 50, listenPort: 27050 },
+    { hostId: 60, listenPort: 27060, isEnabled: 0 },
+  ];
+  const prefix = [{ fromHostId: 10, toHostId: 20 }, { fromHostId: 20, toHostId: 30 }];
+  const matches = (details: any[]) => tunnelDetailsMatchTopology({ tunnel, hops, exitNodes, details });
+  assert.equal(matches([...prefix, { fromHostId: 30, toHostId: 50 }]), true);
+  assert.equal(matches([...prefix, { fromHostId: 30, toHostId: 40 }, { fromHostId: 30, toHostId: 50 }]), true);
+  assert.equal(matches(prefix), false);
+  assert.equal(matches([...prefix, { fromHostId: 20, toHostId: 50 }]), false);
+  assert.equal(matches([...prefix, { fromHostId: 30, toHostId: 60 }]), false);
+});
