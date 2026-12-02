@@ -71,13 +71,13 @@ curl -fsSL https://panel.example.com/api/agent/discovery.sh | bash -s -- YOUR_DI
 
 把地址和接入密钥换成自己的，新机器上线后自动出现在面板。恢复已有主机时，使用「Agent 管理」中该 Agent 的专属安装命令，可保留主机及规则。
 
-安装时可在**完整命令末尾**追加 `--mimic y` 自动安装 Mimic，或 `--mimic n` 跳过；不传参数则交互询问（回车跳过，没有交互终端时也跳过）。例如：
+安装时会分别询问是否安装 Nginx 和 Mimic。回车或没有交互终端时跳过。自动部署可在**完整命令末尾**追加 `--nginx y|n` 和 `--mimic y|n`，其中 `y` 表示安装，`n` 表示跳过。
 
 ```bash
-curl -fsSL https://panel.example.com/api/agent/discovery.sh | bash -s -- YOUR_DISCOVERY_KEY --mimic y
+curl -fsSL https://panel.example.com/api/agent/discovery.sh | bash -s -- YOUR_DISCOVERY_KEY --nginx n --mimic y
 ```
 
-面板复制的完整命令同样支持末尾追加参数，无需修改引号内的内容，已有的结尾 `--` 请保留。通用安装、单机恢复安装及 GitHub 安装入口均支持；跳过不会卸载已安装的 Mimic。详情见 [Mimic 安装参数](docs/guide/agent.md#mimic-udp-混淆可选)。
+从面板复制的命令也支持这些选项，请保留命令末尾已有的 `--`。补装方式见 [可选转发组件](docs/guide/agent.md#可选转发组件)。
 
 几个常见问题：面板跑在 Docker 里并连接宿主机上的数据库时，地址不能填 `127.0.0.1`（那是容器自己）；NAT 主机要填写实际映射的端口段；云安全组和系统防火墙都要放行转发端口。详见 [快速开始](docs/guide/quick-start.md)、[首次初始化](docs/guide/first-setup.md)、[Agent 安装](docs/guide/agent.md)。
 

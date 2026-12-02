@@ -1,5 +1,7 @@
 export const MAX_PLAN_PURCHASE_QUANTITY = 100;
 export const MAX_PLAN_PURCHASE_AMOUNT_CENTS = 100_000_000;
+export const DEFAULT_PLAN_ORDER_TIMEOUT_MINUTES = 30;
+export const MAX_PLAN_ORDER_TIMEOUT_MINUTES = 1440;
 export const PLAN_BILLING_CYCLE_DAYS = [30, 90, 180, 365, 730] as const;
 export type PlanCyclePriceRule = { durationDays: number } & (
   { kind: "fixed"; priceCents: number } | { kind: "percent"; pricePercent: number }

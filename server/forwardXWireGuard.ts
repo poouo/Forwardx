@@ -1,8 +1,9 @@
 import crypto from "crypto";
 import { isIP } from "node:net";
-import { normalizeForwardXVersion } from "../shared/forwardTypes";
+import { normalizeForwardXVersion, type WireGuardVariant } from "../shared/forwardTypes";
 
 export const AGENT_FORWARDX_WIREGUARD_VERSION = "2.2.154";
+export const AGENT_FORWARDX_WG_VARIANT_VERSION = "2.2.217";
 export const FORWARDX_WIREGUARD_DEFAULT_MTU = 1380;
 // Mimic adds 12 bytes to the outer UDP packet. 1280 (IPv6 minimum MTU) keeps
 // the V2 userspace WireGuard path safely below any reasonable path MTU,
@@ -46,8 +47,13 @@ export type ForwardXWireGuardNodePlan = {
   address: string;
   listenPort: number;
   mtu: number;
+  forwardxWGHeaders?: number[];
   peers: ForwardXWireGuardPeerPlan[];
 };
+
+export function requiredForwardXWireGuardAgentVersion(variant: unknown) {
+  return variant === "forwardxwg" ? AGENT_FORWARDX_WG_VARIANT_VERSION : AGENT_FORWARDX_WIREGUARD_VERSION;
+}
 
 export function isForwardXWireGuardV2(tunnel: any) {
   return String(tunnel?.mode || "").trim().toLowerCase() === "forwardx"
@@ -131,6 +137,7 @@ export function buildForwardXWireGuardPlans(input: {
   seed: string;
   generation?: number;
   mtu?: number;
+  variant?: WireGuardVariant;
   nodes: ForwardXWireGuardNode[];
   links: ForwardXWireGuardLink[];
 }) {
@@ -189,6 +196,19 @@ export function buildForwardXWireGuardPlans(input: {
     outboundPeer.persistentKeepalive = 25;
   }
 
+  let forwardxWGHeaders: number[] | undefined;
+  if (input.variant === "forwardxwg") {
+    const digest = crypto.createHmac("sha256", input.seed)
+      .update(`forwardx-wg|${tunnelId}`)
+      .digest();
+    const used = new Set([0]);
+    forwardxWGHeaders = Array.from({ length: 4 }, (_, index) => {
+      let tag = digest.readUInt16BE(index * 2);
+      while (used.has(tag)) tag = (tag + 1) & 0xffff;
+      used.add(tag);
+      return tag * 0x10000;
+    });
+  }
   const plans = new Map<number, ForwardXWireGuardNodePlan>();
   for (const node of nodes) {
     const identity = identityByHost.get(node.hostId)!;
@@ -200,6 +220,7 @@ export function buildForwardXWireGuardPlans(input: {
       address: identity.address,
       listenPort: Number.isInteger(node.listenPort) && node.listenPort > 0 ? node.listenPort : 0,
       mtu: Math.min(1420, Math.max(1200, Number(input.mtu || FORWARDX_WIREGUARD_DEFAULT_MTU))),
+      ...(forwardxWGHeaders ? { forwardxWGHeaders } : {}),
       peers: Array.from(peerMaps.get(node.hostId)?.values() || []).sort((a, b) => a.hostId - b.hostId),
     });
   }

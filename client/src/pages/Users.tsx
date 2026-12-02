@@ -1281,7 +1281,7 @@ function UsersContent() {
     <div className="space-y-6">
       <div className="pearl-page-header flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">{translateText("用户管理")}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{translateText("用户管理")}</h1>
         </div>
         <div className="responsive-actions grid min-w-0 w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-3">
           <Badge variant="outline" className="justify-center gap-1.5 px-3 py-1.5 text-xs">

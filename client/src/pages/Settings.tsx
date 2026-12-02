@@ -725,7 +725,7 @@ function SettingsContent() {
     <div className="space-y-4 sm:space-y-6">
       <div className="pearl-page-header flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">{translateText("系统设置")}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{translateText("系统设置")}</h1>
         </div>
       </div>
 
@@ -5189,10 +5189,11 @@ function SystemInfoSection() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex items-center justify-between gap-3 rounded-lg border border-border/40 bg-muted/20 p-3">
-            <div className="min-w-0">
-              <p className="text-sm font-medium">{translateText("允许免登录查看主机监控")}</p>
+            <div className="min-w-0 space-y-1">
+              <Label htmlFor="public-host-monitor-enabled" className="text-sm font-medium">{translateText("启用公开主机监控")}</Label>
+              <p id="public-host-monitor-hint" className="text-xs text-muted-foreground">{translateText("开启后，访客可通过下方地址免登录访问监控页。")}</p>
             </div>
-            <Switch className="shrink-0" checked={publicHostMonitorEnabled} onCheckedChange={setPublicHostMonitorEnabled} />
+            <Switch id="public-host-monitor-enabled" aria-describedby="public-host-monitor-hint" className="shrink-0" checked={publicHostMonitorEnabled} onCheckedChange={setPublicHostMonitorEnabled} />
           </div>
 
           <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(260px,0.8fr)]">

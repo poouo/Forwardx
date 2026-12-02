@@ -1980,7 +1980,7 @@ export default function Plugins({ sidebarPluginId }: { sidebarPluginId?: string 
       <div className="space-y-6">
         <div className="pearl-page-header flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
-            <h1 className="text-xl font-bold tracking-tight sm:text-2xl">{translateText("插件")}</h1>
+            <h1 className="text-2xl font-bold tracking-tight">{translateText("插件")}</h1>
           </div>
           <Button className="w-full gap-2 sm:w-auto" onClick={() => setCustomInstallOpen(true)}>
             <PackagePlus className="h-4 w-4" />{translateText("插件来源")}</Button>

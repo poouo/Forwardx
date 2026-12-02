@@ -394,6 +394,44 @@ test("nginx installer validates a staged candidate and preserves the existing ru
   assert.match(commit, /mv -f "\$CANDIDATE" "\$NGINX_BIN"/);
 });
 
+test("Nginx follows the installer prompt and explicit choices", t => {
+  const bash = ["bash", "C:/Program Files/Git/bin/bash.exe"].find(candidate =>
+    spawnSync(candidate, ["--version"], { encoding: "utf8", timeout: 5000 }).status === 0);
+  if (!bash) { t.skip("Bash unavailable for shell execution tests"); return; }
+  const script = generateInstallScript("https://panel.example.com");
+  const helper = scriptSection(script, "install_selected_nginx() {", "do_install_tool() {")
+    .replace("exec 3<>/dev/tty", 'exec 3< "$MOCK_TTY"')
+    .replace(">&3", "");
+  const truthCheck = scriptSection(script, "is_enabled_value() {", "is_musl_system() {");
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-nginx-choice-"));
+  const terminal = path.join(directory, "tty");
+  try {
+    for (const [choice, answer, shouldInstall] of [
+      ["yes", null, true], ["no", "Y", false], ["ask", "Y", true], ["ask", "n", false],
+      ["ask", "", false], ["ask", null, false],
+    ] as const) {
+      if (answer === null) fs.rmSync(terminal, { force: true });
+      else fs.writeFileSync(terminal, `${answer}\n`);
+      const result: SpawnSyncReturns<string> = spawnSync(bash, ["-s"], {
+        input: `set -eu
+${truthCheck}
+${helper}
+ensure_nginx_runtime() { echo 'nginx installation chosen'; }
+install_selected_nginx
+printf '\\nselection=%s\\n' "$FORWARDX_INSTALL_NGINX"
+`,
+        encoding: "utf8",
+        timeout: 15000,
+        env: { ...process.env, FORWARDX_INSTALL_NGINX: choice, MOCK_TTY: terminal.replace(/\\/g, "/") },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.includes("[y/N]"), choice === "ask" && answer !== null);
+      assert.equal(result.stdout.includes("nginx installation chosen"), shouldInstall);
+      assert.ok(result.stdout.includes(`selection=${shouldInstall ? "yes" : "no"}`));
+    }
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
 test("Nginx selection keeps optional setup out of normal upgrades and preserves existing components", () => {
   const script = generateInstallScript("https://panel.example.com");
   const helper = scriptSection(script, "install_selected_nginx() {", "do_install_tool() {");
@@ -403,7 +441,7 @@ test("Nginx selection keeps optional setup out of normal upgrades and preserves 
   assert.match(upgrade, /if \[ "\$FORWARDX_INSTALL_MIMIC" = yes \]; then prompt_install_mimic; fi/);
   assert.doesNotMatch(upgrade, /install_realm/);
   assert.match(upgrade, /install_deps/);
-  assert.match(upgrade, /install_selected_nginx/);
+  assert.match(upgrade, /if \[ "\$FORWARDX_INSTALL_NGINX" = yes \]; then install_selected_nginx; fi/);
   assert.match(upgrade, /install_runtime/);
   for (const section of [
     scriptSection(script, "do_install() {", "do_upgrade() {"),

@@ -71,13 +71,13 @@ curl -fsSL https://panel.example.com/api/agent/discovery.sh | bash -s -- YOUR_DI
 
 Replace the URL and enrollment key with your own. New machines appear automatically when they come online. To recover an existing host while retaining its rules, use that Agent's dedicated installation command in **Agent Management**.
 
-Append `--mimic y` to the **complete install command** to install Mimic automatically, or `--mimic n` to skip it. Without the option, installation prompts you; Enter or no interactive terminal skips it. For example:
+The installer asks separately whether to install Nginx and Mimic. Pressing Enter or running without an interactive terminal skips the component. For automated installs, append `--nginx y|n` and `--mimic y|n` to the **complete install command**. Use `y` to install and `n` to skip.
 
 ```bash
-curl -fsSL https://panel.example.com/api/agent/discovery.sh | bash -s -- YOUR_DISCOVERY_KEY --mimic y
+curl -fsSL https://panel.example.com/api/agent/discovery.sh | bash -s -- YOUR_DISCOVERY_KEY --nginx n --mimic y
 ```
 
-Commands copied from the panel also accept these options at the end. Keep the trailing `--` and leave the quoted content unchanged. Universal installation, dedicated recovery installation and the GitHub installer all support the option. Skipping does not uninstall an existing Mimic installation. See [Mimic installation options](docs/guide/agent.md#mimic-udp-混淆可选).
+Commands copied from the panel also accept these options at the end. Keep the trailing `--` if the command includes one. To add a component later, see [Optional forwarding components](docs/guide/agent.md#可选转发组件).
 
 Common pitfalls: when the panel runs in Docker and uses a database on the host, `127.0.0.1` points at the container, not the host; NAT hosts need their actual mapped port range; forwarding ports must be open in both the cloud security group and the host firewall. See [Quick Start](docs/guide/quick-start.md), [Setup](docs/guide/first-setup.md) and [Agent installation](docs/guide/agent.md).
 

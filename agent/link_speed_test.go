@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -62,6 +64,103 @@ func TestLinkSpeedTCPTraversesEveryHopAndReportsReceiverBytes(t *testing.T) {
 		t.Fatal("cancelled session retained its listener")
 	}
 }
+
+func TestLinkSpeedTCPRetriesWhenReceiverClosesBeforeAcknowledging(t *testing.T) {
+	session := speedTestSession(t)
+	receiver, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = receiver.Close() })
+	entry := speedTestPort(t)
+	task := linkSpeedTask{
+		Protocol: "tcp", Token: strings.Repeat("ad", 32), Duration: 1, RateMbps: 8,
+		Target: net.JoinHostPort("127.0.0.1", strconv.Itoa(entry)),
+	}
+	if err := prepareLinkSpeedComponent(Config{}, session, task, linkSpeedComponent{
+		Kind: "proxy", Port: entry, ListenHost: "127.0.0.1", Target: receiver.Addr().String(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		first, err := receiver.Accept()
+		if err != nil {
+			return
+		}
+		_ = first.SetReadDeadline(time.Now().Add(3 * time.Second))
+		var header [65]byte
+		_, _ = io.ReadFull(first, header[:])
+		_ = first.Close()
+		acceptSpeedConnections(receiver, func(conn net.Conn) { serveSpeedTCP(session.ctx, task, conn) })
+	}()
+	upload, download, err := runLinkSpeed(session.ctx, task, func(speedSample) {}, nil)
+	if err != nil || upload.Bytes < 500_000 || download.Bytes < 500_000 {
+		t.Fatalf("speed test did not recover after the initial TCP setup failure: upload=%+v download=%+v err=%v", upload, download, err)
+	}
+}
+
+func TestLinkSpeedTCPDownloadDrainsDataPastOriginalDeadline(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	receiver, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiver.Close()
+	const roundTrip = 250 * time.Millisecond
+	const interruption = 3 * time.Second
+	const chunks, chunkSize = 68, 256
+	task := linkSpeedTask{Protocol: "tcp", Token: strings.Repeat("ae", 32), Duration: 1, Target: receiver.Addr().String()}
+	go func() {
+		conn, err := receiver.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		defer stop()
+		var header [65]byte
+		if _, err := io.ReadFull(conn, header[:]); err != nil {
+			return
+		}
+		if speedWait(ctx, time.Now().Add(roundTrip)) != nil {
+			return
+		}
+		var ackAndLength [5]byte
+		ackAndLength[0] = 1
+		binary.BigEndian.PutUint32(ackAndLength[1:], chunks*chunkSize)
+		if _, err := conn.Write(ackAndLength[:]); err != nil {
+			return
+		}
+		// Model payload queued ahead of the terminator on a slow link. Even
+		// this one frame is still arriving after the former 16-second deadline.
+		start := time.Now()
+		var payload [chunkSize]byte
+		for i := 1; i <= chunks; i++ {
+			if i == chunks/2 {
+				start = start.Add(interruption)
+			}
+			if speedWait(ctx, start.Add(time.Duration(i)*roundTrip)) != nil {
+				return
+			}
+			if _, err := conn.Write(payload[:]); err != nil {
+				return
+			}
+		}
+		_, _ = conn.Write([]byte{0, 0, 0, 0})
+	}()
+	var reportedWhileDraining bool
+	result, err := runSpeedTCP(ctx, task, "download", func(sample speedSample) {
+		if sample.ElapsedMs > 16_000 && sample.Bytes > 0 && sample.Bytes < chunks*chunkSize {
+			reportedWhileDraining = true
+		}
+	})
+	if err != nil || result.Bytes != chunks*chunkSize || !reportedWhileDraining {
+		t.Fatalf("download did not drain and report the full payload: result=%+v live=%t err=%v", result, reportedWhileDraining, err)
+	}
+}
+
 func TestLinkSpeedUDPTraversesEveryHopInBothDirections(t *testing.T) {
 	session := speedTestSession(t)
 	receiver, relay, entry := speedTestPort(t), speedTestPort(t), speedTestPort(t)

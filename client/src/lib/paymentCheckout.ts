@@ -7,7 +7,14 @@ export type CheckoutOrder = {
   baseAmountCents?: number | null;
   feeAmountCents?: number | null;
   currency?: string | null;
+  expiresAt?: Date | string | null;
 };
+
+export function paymentRemainingSeconds(expiresAt: CheckoutOrder["expiresAt"], now = Date.now()) {
+  if (expiresAt == null) return null;
+  const deadline = new Date(expiresAt).getTime();
+  return Number.isFinite(deadline) ? Math.max(0, Math.ceil((deadline - now) / 1000)) : null;
+}
 
 export function paymentPageUrl(value?: string | null) {
   try {

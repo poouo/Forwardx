@@ -19,6 +19,7 @@ import { OptimisticSwitch, Switch } from "@/components/ui/switch";
 import { planDescriptionTemplate } from "@/lib/planDisplay";
 import { getTunnelRouteText } from "@/lib/tunnelDisplay";
 import { trpc } from "@/lib/trpc";
+import { DEFAULT_DYNAMIC_RATE_LIMIT, parseDynamicRateLimit, type DynamicRateLimitConfig } from "@shared/dynamicRateLimit";
 import { cn } from "@/lib/utils";
 import { formatTrafficMultiplier } from "@shared/trafficMultiplier";
 import { Coins, Gauge, Pencil, Plus, ReceiptText, Route, Server, Trash2 } from "lucide-react";
@@ -147,6 +148,7 @@ type BillingConfigForm = {
   price: string;
   enabled: boolean;
   requiresPermission: boolean;
+  dynamicRateLimit: DynamicRateLimitConfig;
 };
 
 const defaultBillingConfigForm = (): BillingConfigForm => ({
@@ -161,6 +163,7 @@ const defaultBillingConfigForm = (): BillingConfigForm => ({
   maxRulesPerUser: "0",
   enabled: true,
   requiresPermission: false,
+  dynamicRateLimit: { ...DEFAULT_DYNAMIC_RATE_LIMIT },
 });
 
 function forwardGroupMode(group: any) {
@@ -458,6 +461,7 @@ export default function TrafficBillingConfigManager({
       maxRulesPerUser: String(config.maxRulesPerUser ?? 0),
       enabled: config.enabled !== false,
       requiresPermission: !!config.requiresPermission,
+      dynamicRateLimit: parseDynamicRateLimit(config.dynamicRateLimit),
     });
     setDialogOpen(true);
   };
@@ -479,6 +483,7 @@ export default function TrafficBillingConfigManager({
       requiresPermission: configForm.requiresPermission,
       description: configForm.description.trim() || undefined,
       pricePerGbMilliCents,
+      dynamicRateLimit: configForm.dynamicRateLimit,
     });
   };
 
@@ -704,6 +709,21 @@ export default function TrafficBillingConfigManager({
             </div>
             <div className="col-span-2">
               <PlanDescriptionEditor value={configForm.description} onChange={(description) => setConfigForm((current) => ({ ...current, description }))} />
+            </div>
+            <div className="col-span-2 space-y-3 rounded-lg border border-border/60 p-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <Label>{translateText("动态限速")}</Label>
+                  <p className="mt-1 text-xs leading-5 text-muted-foreground">{translateText("触发后临时限速，低于原有带宽并持续达到解除窗口后恢复原限速。")}</p>
+                </div>
+                <Switch checked={configForm.dynamicRateLimit.enabled} onCheckedChange={(enabled) => setConfigForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, enabled } }))} />
+              </div>
+              {configForm.dynamicRateLimit.enabled && <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-2"><Label>{translateText("触发窗口（分钟）")}</Label><Input type="number" min={1} max={60} value={configForm.dynamicRateLimit.triggerWindowMinutes} onChange={(event) => setConfigForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, triggerWindowMinutes: Number(event.target.value) } }))} /></div>
+                <div className="space-y-2"><Label>{translateText("触发带宽（Mbps）")}</Label><Input type="number" min={0} max={1000000} value={configForm.dynamicRateLimit.triggerMbps || ""} placeholder="跟随原限速" onChange={(event) => setConfigForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, triggerMbps: Number(event.target.value) || 0 } }))} /></div>
+                <div className="space-y-2"><Label>{translateText("触发后限速（Mbps）")}</Label><Input type="number" min={1} max={1000000} value={configForm.dynamicRateLimit.limitMbps} onChange={(event) => setConfigForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, limitMbps: Number(event.target.value) || 0 } }))} /></div>
+                <div className="space-y-2"><Label>{translateText("解除窗口（分钟）")}</Label><Input type="number" min={1} max={60} value={configForm.dynamicRateLimit.releaseWindowMinutes} onChange={(event) => setConfigForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, releaseWindowMinutes: Number(event.target.value) } }))} /></div>
+              </div>}
             </div>
             <div className="col-span-2 flex min-w-0 items-center justify-between gap-3 rounded-lg border border-border/50 bg-muted/20 p-3">
               <div className="min-w-0 flex-1">

@@ -36,6 +36,9 @@ type Job = {
 const jobs = new Map<string, Job>();
 const queues = new Map<number, LinkSpeedTask[]>();
 const capabilities = new Map<number, number>();
+const linkSpeedJobTimeoutMs = 140_000;
+// Each direction can emit an initial point and a final partial interval.
+const maxTcpSamples = Math.ceil(linkSpeedJobTimeoutMs / 100) + 4;
 export function recordLinkSpeedCapability(hostId: number, supported: boolean) {
   if (supported) capabilities.set(hostId, Date.now());
   else capabilities.delete(hostId);
@@ -167,7 +170,7 @@ export function createLinkSpeedJob(
         "error",
         "测速超时，请检查 Agent、链路连通性及临时端口防火墙",
       ),
-    140_000,
+    linkSpeedJobTimeoutMs,
   );
   job.timer.unref?.();
   for (const hostId of plan.hosts.keys()) enqueue(job, hostId, "prepare");
@@ -291,6 +294,9 @@ export function reportLinkSpeedTask(hostId: number, report: any) {
   const samples = Array.isArray(report.samples)
     ? report.samples.slice(0, 64)
     : report.sample ? [report.sample] : [];
+  const tcp = job.status.protocol === "tcp";
+  const maxElapsedMs = tcp ? linkSpeedJobTimeoutMs : (job.status.duration + 5) * 1000;
+  const maxSamples = tcp ? maxTcpSamples : 800;
   for (const sample of samples as LinkSpeedSample[]) {
     if (!sample || (sample.direction !== "upload" && sample.direction !== "download"))
       continue;
@@ -299,8 +305,8 @@ export function reportLinkSpeedTask(hostId: number, report: any) {
       [sample.elapsedMs, sample.bytes, sample.mbps].every(
         (n) => Number.isFinite(n) && n >= 0,
       ) &&
-      sample.elapsedMs <= (job.status.duration + 5) * 1000 &&
-      job.status.samples.length < 800 &&
+      sample.elapsedMs <= maxElapsedMs &&
+      job.status.samples.length < maxSamples &&
       !(last?.direction === "download" && sample.direction === "upload") &&
       (last?.direction !== sample.direction ||
         (sample.elapsedMs > last.elapsedMs && sample.bytes >= last.bytes))

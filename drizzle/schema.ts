@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { sql } from "drizzle-orm";
+import { DEFAULT_PLAN_ORDER_TIMEOUT_MINUTES } from "../shared/planPurchase";
 import {
   bigint as mysqlBigint,
   boolean as mysqlBoolean,
@@ -170,6 +171,9 @@ export const users = table("users", {
   manualAllowForwardXTunnel: boolean("manualAllowForwardXTunnel").notNull().default(false),
   manualGostRateLimitIn: int("manualGostRateLimitIn").notNull().default(0),
   manualGostRateLimitOut: int("manualGostRateLimitOut").notNull().default(0),
+  dynamicRateLimitActive: boolean("dynamicRateLimitActive").notNull().default(false),
+  dynamicRateLimitMbps: int("dynamicRateLimitMbps").notNull().default(0),
+  dynamicRateLimitChangedAt: epoch("dynamicRateLimitChangedAt"),
   manualTrafficLimit: bigint("manualTrafficLimit", { mode: "number" }).notNull().default(0),
   manualExpiresAt: epoch("manualExpiresAt"),
   balanceCents: bigint("balanceCents", { mode: "number" }).notNull().default(0),
@@ -556,6 +560,7 @@ export const tunnels = table("tunnels", {
   mode: varchar("mode", { length: 32 }).notNull().default("tls"), // forwardx | tls | wss | tcp | mtls | mwss | mtcp | nginx_stream
   relayMode: varchar("relayMode", { length: 16 }).notNull().default("chain"), // chain | failover
   forwardxVersion: varchar("forwardxVersion", { length: 8 }).notNull().default("v1"),
+  wireguardVariant: varchar("wireguardVariant", { length: 10 }).notNull().default("standard"),
   connectionDirection: varchar("connectionDirection", { length: 8 }).notNull().default("forward"),
   reverseConnectHost: text("reverseConnectHost"),
   reverseListenPort: int("reverseListenPort").notNull().default(0),
@@ -1011,6 +1016,7 @@ export const subscriptionPlans = table("subscription_plans", {
   name: text("name").notNull(),
   description: text("description"),
   cyclePrices: text("cyclePrices"), // Additional billing cycles as JSON. Base price and duration remain the defaults.
+  orderTimeoutMinutes: int("orderTimeoutMinutes").notNull().default(DEFAULT_PLAN_ORDER_TIMEOUT_MINUTES),
   stockLimit: int("stockLimit").notNull().default(0),
   stockUsed: int("stockUsed").notNull().default(0),
   priceCents: bigint("priceCents", { mode: "number" }).notNull().default(0),
@@ -1020,6 +1026,7 @@ export const subscriptionPlans = table("subscription_plans", {
   trafficLimit: bigint("trafficLimit", { mode: "number" }).notNull().default(0),
   trafficMode: varchar("trafficMode", { length: 16 }).notNull().default("both"),
   rateLimitMbps: int("rateLimitMbps").notNull().default(0),
+  dynamicRateLimit: text("dynamicRateLimit"),
   maxRules: int("maxRules").notNull().default(20),
   maxConnections: int("maxConnections").notNull().default(2000),
   maxIPs: int("maxIPs").notNull().default(10),
@@ -1146,6 +1153,7 @@ export const trafficBillingConfigs = table("traffic_billing_configs", {
   pricePerGbCents: bigint("pricePerGbCents", { mode: "number" }).notNull().default(0),
   pricePerGbMilliCents: bigint("pricePerGbMilliCents", { mode: "number" }).notNull().default(0),
   multiplier: int("multiplier").notNull().default(100), // snapshot from linked resource, 0.01x = 1, 1x = 100, 50x = 5000
+  dynamicRateLimit: text("dynamicRateLimit"),
   createdAt: epoch("createdAt").notNull().default(nowDefault()),
   updatedAt: epoch("updatedAt").notNull().default(nowDefault()),
 });

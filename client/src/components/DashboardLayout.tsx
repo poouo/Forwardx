@@ -6,7 +6,6 @@ import { useThemeDefinition } from "@/lib/themeRuntime";
 import LanguageSelector from "@/components/LanguageSelector";
 import PearlSidebarContent from "@/components/PearlSidebarContent";
 import DiscordAccountCard from "@/components/DiscordAccountCard";
-import { Progress } from "@/components/ui/progress";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -303,56 +302,19 @@ function getLayoutUpgradeProgress(job: any) {
   const isRollback = job?.mode === "rollback";
   const actionLabel = isRollback ? translateText("回退") : translateText("升级");
   const logs = Array.isArray(job?.logs) ? job.logs.join("\n") : "";
-  const matched = (patterns: RegExp[]) => patterns.some((pattern) => pattern.test(logs));
-  const steps = [
-    { label: translateText("准备{0}", [actionLabel]), done: status !== "idle" && matched([/开始升级/i, /开始回退/i, /Starting panel/i, /start/i]) },
-    {
-      label: translateText("检查发布资产"),
-      done: matched([
-        /Release assets/i,
-        /not available yet/i,
-        /still building/i,
-        /发布资产/i,
-        /构建完成/i,
-        /Docker image/i,
-        /panel bundle/i,
-      ]),
-    },
-    {
-      label: translateText("下载或拉取资产"),
-      done: matched([
-        /Downloading panel bundle/i,
-        /Pulling image/i,
-        /Downloaded newer image/i,
-        /Image is up to date/i,
-        /load metadata/i,
-        /load build context/i,
-        /pnpm install/i,
-        /npm install/i,
-        /downloaded/i,
-        /Lockfile is up to date/i,
-      ]),
-    },
-    { label: translateText("安装并重启"), done: matched([/Container .* (Creating|Created|Starting|Started)/i, /docker compose up/i, /systemctl restart/i, /已启动/i, /recreate/i]) },
-  ];
-
-  if (status === "success") {
-    return { percent: 100, label: translateText("{0}完成，正在等待面板恢复", [actionLabel]), steps: steps.map((step) => ({ ...step, done: true, active: false })) };
+  if (status === "success") return { label: translateText("{0}成功", [actionLabel]) };
+  if (status === "waiting_assets") return { label: translateText("等待发布资产") };
+  if (status === "error") return { label: translateText("{0}失败", [actionLabel]) };
+  if (/Container .* (Creating|Created|Starting|Started)|docker compose up|systemctl restart|recreate/i.test(logs)) {
+    return { label: translateText("正在安装并重启") };
   }
-  if (status === "waiting_assets") {
-    return { percent: 34, label: translateText("等待 GitHub Actions 构建发布资产"), steps: steps.map((step, index) => ({ ...step, done: index === 0, active: index === 1 })) };
+  if (/Downloading panel bundle|Pulling image|Downloaded newer image|load metadata|load build context|pnpm install|npm install|downloaded/i.test(logs)) {
+    return { label: translateText("正在拉取资产") };
   }
-  if (status === "error") {
-    const doneCount = steps.filter((step) => step.done).length;
-    const activeIndex = Math.min(doneCount, steps.length - 1);
-    return { percent: Math.max(10, doneCount * 22), label: translateText("{0}异常", [actionLabel]), steps: steps.map((step, index) => ({ ...step, active: index === activeIndex && !step.done })) };
+  if (/Release assets|发布资产|Docker image|panel bundle|Actions/i.test(logs)) {
+    return { label: translateText("正在检查发布资产") };
   }
-  if (status === "running") {
-    const doneCount = steps.filter((step) => step.done).length;
-    const activeIndex = Math.min(doneCount, steps.length - 1);
-    return { percent: Math.min(92, Math.max(12, doneCount * 22 + 8)), label: steps[activeIndex]?.label || translateText("正在{0}", [actionLabel]), steps: steps.map((step, index) => ({ ...step, active: index === activeIndex && !step.done })) };
-  }
-  return { percent: 0, label: translateText("等待确认{0}", [actionLabel]), steps: steps.map((step) => ({ ...step, active: false })) };
+  return { label: translateText("正在准备升级") };
 }
 
 const DashboardShellContext = createContext(false);
@@ -1338,7 +1300,7 @@ function DashboardLayoutContent({
           onBlur={cancelRoutePrefetch}
           onPointerDown={() => { if (!item.externalUrl) warmRoute(item.path); }}
           tooltip={item.label}
-          className={cn("h-10 font-normal mobile-sidebar-menu-button", isDesktopCollapsed && "justify-center", mobileAuth.isNative && "text-[13px]")}
+          className={cn("h-10 text-sm font-normal leading-5 mobile-sidebar-menu-button", isDesktopCollapsed && "justify-center")}
         >
           {item.iconSrc ? (
             <img
@@ -1534,7 +1496,7 @@ function DashboardLayoutContent({
                 ) : displayUpgradeJob?.status === "success" ? (
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                 ) : displayUpgradeJob?.status === "waiting_assets" ? (
-                  <RefreshCw className="h-4 w-4 shrink-0 text-amber-500" />
+                  <Loader2 className="forwardx-icon-spin h-4 w-4 shrink-0 text-amber-500" />
                 ) : displayUpgradeJob?.status === "error" ? (
                   <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
                 ) : (
@@ -1563,25 +1525,6 @@ function DashboardLayoutContent({
                           ? (displayUpgradeJob.error || translateText("点击查看详情"))
                           : translateText("可升级到 {0}", [upgradeTargetVersion])}
                   </p>
-                  {(displayUpgradeJob?.status === "running" || displayUpgradeJob?.status === "waiting_assets") && (
-                    <div className="mt-2 space-y-2">
-                      <Progress value={upgradeProgress.percent} className="h-1" />
-                      <div className="space-y-1">
-                        {upgradeProgress.steps.map((step) => (
-                          <div key={step.label} className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-primary/75">
-                            {step.done ? (
-                              <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-500" />
-                            ) : step.active ? (
-                              <Loader2 className="forwardx-icon-spin h-3 w-3 shrink-0" />
-                            ) : (
-                              <span className="h-3 w-3 shrink-0 rounded-full border border-primary/25" />
-                            )}
-                            <span className="truncate">{step.label}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                 </div>
               </div>
             </button>
@@ -1807,34 +1750,17 @@ function DashboardLayoutContent({
                   </div>
                 )}
 
-                {(isRunning || isSuccess || isWaitingAssets || isError) && (
-                  <div className="space-y-3 rounded-lg border border-border/40 bg-background/60 p-3">
-                    <div className="flex items-center justify-between gap-3 text-sm">
-                      <span className="font-medium">{progress.label}</span>
-                      <span className="text-xs text-muted-foreground">{progress.percent}%</span>
-                    </div>
-                    <Progress value={progress.percent} className="h-2" />
-                    <div className="grid min-w-0 gap-2 sm:grid-cols-2">
-                      {progress.steps.map((step) => (
-                        <div key={step.label} className="flex min-w-0 items-center gap-2 text-xs">
-                          {step.done ? (
-                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                          ) : step.active ? (
-                            <Loader2 className="forwardx-icon-spin h-3.5 w-3.5 shrink-0 text-primary" />
-                          ) : (
-                            <span className="h-3.5 w-3.5 shrink-0 rounded-full border border-border" />
-                          )}
-                          <span className={step.done || step.active ? "truncate text-foreground" : "truncate text-muted-foreground"}>{step.label}</span>
-                        </div>
-                      ))}
-                    </div>
+                {(isRunning || isWaitingAssets) && (
+                  <div className="flex items-center gap-3 rounded-lg border border-border/40 bg-background/60 p-3 text-sm">
+                    <Loader2 className="forwardx-icon-spin h-5 w-5 shrink-0 text-primary" />
+                    <span>{progress.label}</span>
                   </div>
                 )}
 
                 {isWaitingAssets && (
                   <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-300">
                     <div className="flex items-center gap-2 font-medium">
-                      <RefreshCw className="h-4 w-4" />{translateText("发布资产构建中")}</div>
+                      <Loader2 className="forwardx-icon-spin h-4 w-4" />{translateText("发布资产构建中")}</div>
                     <p className="mt-2 break-words text-xs leading-5">
                       {job?.error || translateText("GitHub Actions 正在生成面板安装包或 Docker 镜像，请稍后重新检查{0}。", [panelVersionActionLabel])}
                     </p>
@@ -1851,8 +1777,9 @@ function DashboardLayoutContent({
                 )}
 
                 {isSuccess && (
-                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-700 dark:text-emerald-300">
-                    {panelVersionActionLabel}{translateText("任务已完成，面板正在重启。")}{upgradeRefreshText}。
+                  <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-700 dark:text-emerald-300">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>{panelVersionActionLabel}{translateText("成功。")}{upgradeRefreshText}。</span>
                   </div>
                 )}
 

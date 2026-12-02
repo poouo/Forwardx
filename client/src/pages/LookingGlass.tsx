@@ -546,7 +546,7 @@ export default function LookingGlass() {
     <DashboardLayout>
       <div className="space-y-5">
         <div className="pearl-page-header flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <h1 className="min-w-0 text-xl font-bold tracking-tight sm:text-2xl">{translateText("网络测试")}</h1>
+          <h1 className="min-w-0 text-2xl font-bold tracking-tight">{translateText("网络测试")}</h1>
         </div>
 
         <HelpDetails>
@@ -564,7 +564,7 @@ export default function LookingGlass() {
               <div className="space-y-2">
                 <Label>{translateText("测试主机")}</Label>
                 <Select value={hostId} onValueChange={setHostId}>
-                  <SelectTrigger>
+                  <SelectTrigger className="[&>span]:pl-[5px]">
                     <SelectValue placeholder={translateText("选择 Agent 主机")} />
                   </SelectTrigger>
                   <SelectContent>

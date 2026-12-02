@@ -1,5 +1,6 @@
 import { t as translateText } from "@/i18n";
-import HostLoad from "./HostLoad";
+import { HostCpuReadout } from "./HostLoad";
+import HostTrafficReadout from "./HostTrafficReadout";
 import { formatHostLoad } from "@shared/hostLoad";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,8 +17,6 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { trpc } from "@/lib/trpc";
 import {
   Activity,
-  ArrowDownToLine,
-  ArrowUpFromLine,
   Clock,
   Cpu,
   Download,
@@ -340,45 +339,13 @@ export default function HostCard({
     translateText("上行 {0}", [systemTrafficOutLabel]),
     translateText("合计 {0}", [formatOptionalBytes(systemNetworkTotal)]),
   ].join("\n");
-  const renderTrafficRow = (Icon: typeof ArrowDownToLine, value: string) => (
-    <div className="flex min-w-0 items-center justify-between gap-2 text-xs">
-      <span className="inline-flex shrink-0 items-center text-muted-foreground">
-        <Icon className="h-3 w-3 shrink-0" />
-      </span>
-      <span className="min-w-0 truncate text-right font-medium tabular-nums" title={value}>{value}</span>
-    </div>
-  );
-  const renderTrafficColumn = ({
-    label,
-    inValue,
-    outValue,
-    title,
-    className = "",
-  }: {
-    label: string;
-    inValue: string;
-    outValue: string;
-    title: string;
-    className?: string;
-  }) => (
-    <div className={`min-w-0 ${className}`} title={title}>
-      <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-        <Activity className="h-3 w-3 shrink-0" />
-        <span className="min-w-0 truncate">{label}</span>
-      </div>
-      <div className={compact ? "mt-1.5 space-y-1" : "mt-2 space-y-1.5"}>
-        {renderTrafficRow(ArrowDownToLine, inValue)}
-        {renderTrafficRow(ArrowUpFromLine, outValue)}
-      </div>
-    </div>
-  );
   const renderTrafficSplitBox = () => (
-    <div className={`pearl-readout rounded-xl border px-2.5 py-2 ${trafficPanelClass}`}>
-      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] divide-x divide-border/40">
-        {renderTrafficColumn({ label: translateText("当前"), inValue: currentTrafficInLabel, outValue: currentTrafficOutLabel, title: currentTrafficTitle, className: "pr-2" })}
-        {renderTrafficColumn({ label: translateText("累计"), inValue: systemTrafficInLabel, outValue: systemTrafficOutLabel, title: systemTrafficTitle, className: "pl-2" })}
-      </div>
-    </div>
+    <HostTrafficReadout
+      compact={compact}
+      className={trafficPanelClass}
+      current={{ inValue: currentTrafficInLabel, outValue: currentTrafficOutLabel, title: currentTrafficTitle }}
+      cumulative={{ inValue: systemTrafficInLabel, outValue: systemTrafficOutLabel, title: systemTrafficTitle }}
+    />
   );
   const remainingTimeLabel = formatRemainingTime(host.purchasedAt, host.stoppedAt);
   const hostName = String(host.name || "-").trim() || "-";
@@ -654,11 +621,7 @@ export default function HostCard({
           ) : (
           <div className="space-y-3 border-t border-border/30 pt-2">
             <div className="space-y-1.5">
-              <div className="flex items-center gap-2 text-xs">
-                <span className="text-muted-foreground flex shrink-0 items-center gap-1"><Cpu className="h-3 w-3" /> CPU</span>
-                <HostLoad metric={latestMetric} showLabel={false} className="text-muted-foreground" />
-                <span className="ml-auto shrink-0 font-medium tabular-nums">{latestMetric.cpuUsage ?? 0}%</span>
-              </div>
+              <HostCpuReadout metric={latestMetric} usage={`${latestMetric.cpuUsage ?? 0}%`} />
               <p className="truncate text-[11px] text-muted-foreground" title={host.cpuInfo || ""}>
                 {host.cpuInfo || translateText("未上报 CPU 型号")}
               </p>

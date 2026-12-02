@@ -198,6 +198,10 @@ test("speed paths preserve multi-hop transports and the job coordinates/cleans e
     sendSamples([{ direction: "upload", elapsedMs: 30100, bytes: 301000, mbps: 1 }]);
     assert.equal(created.samples.length, count);
     assert.equal(created.state, "download", "late upload must not reverse the phase");
+    const draining = { direction: "download", elapsedMs: 36_000, bytes: 310_000, mbps: 1 };
+    sendSamples([draining, { ...draining, elapsedMs: 140_001 }]);
+    assert.equal(created.samples.length, count + 1);
+    assert.deepEqual(created.samples.at(-1), draining, "keep TCP samples while queued payload drains");
     const result = {
       bytes: 125_000_000,
       durationMs: 10000,

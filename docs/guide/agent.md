@@ -15,6 +15,14 @@ fwxm agent status
 fwxm agent logs
 ```
 
+## 可选转发组件
+
+安装 Agent 时会分别询问是否安装 Nginx（stream）和 Mimic。输入 `y` 安装，直接回车或没有交互终端时跳过。
+
+需要自动部署时，在从面板复制的完整命令末尾追加 `--nginx y` 或 `--nginx n`，分别表示安装或跳过。Mimic 对应 `--mimic y` 或 `--mimic n`，可以同时指定。若命令末尾已有 `--`，请保留它并在其后追加选项。
+
+已安装 Agent 的主机可在 `fwxm agent` 菜单中选择「转发环境」补装组件，也可以执行 `fwxm agent tools install nginx`。
+
 ## 恢复已有主机
 
 换机或覆盖安装时，在「Agent 管理」找到原主机，使用终端按钮中的专属安装命令。它会沿用原 Token 和主机身份。需要新增一台机器时，请从「添加主机」获取通用安装命令，不要复用其他主机的 Token。

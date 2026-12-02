@@ -3,7 +3,7 @@ import QRCode from "qrcode";
 import { t } from "@/i18n";
 import { trpc } from "@/lib/trpc";
 import { toast } from "@/lib/localizedToast";
-import { paymentCheckoutState, paymentPageUrl, paymentQrContent, type CheckoutOrder } from "@/lib/paymentCheckout";
+import { paymentCheckoutState, paymentPageUrl, paymentQrContent, paymentRemainingSeconds, type CheckoutOrder } from "@/lib/paymentCheckout";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
@@ -11,10 +11,15 @@ function money(amountCents?: number | null, currency = "CNY") {
   return `${(Number(amountCents || 0) / 100).toFixed(2)} ${currency.toUpperCase()}`;
 }
 
+function formatCountdown(seconds: number) {
+  return [Math.floor(seconds / 60), seconds % 60].map(part => String(part).padStart(2, "0")).join(":");
+}
+
 export default function PaymentCheckoutDialog({ order, onClose }: { order: CheckoutOrder | null; onClose: () => void }) {
   const utils = trpc.useUtils();
   const handled = useRef<string | null>(null);
   const [qr, setQr] = useState<{ content: string; data?: string; failed?: boolean } | null>(null);
+  const [now, setNow] = useState(Date.now);
   const content = order ? paymentQrContent(order) : null;
   const pageUrl = paymentPageUrl(order?.payUrl);
   const { data, isError } = trpc.payment.queryOrder.useQuery({ outTradeNo: order?.outTradeNo || "" }, {
@@ -25,7 +30,24 @@ export default function PaymentCheckoutDialog({ order, onClose }: { order: Check
     // A previously cached order status must not be mistaken for a new result.
     staleTime: 0,
   });
-  const state = paymentCheckoutState(data?.status);
+  const confirmedState = paymentCheckoutState(data?.status);
+  const remaining = paymentRemainingSeconds(order?.expiresAt, now);
+  const state = confirmedState === "pending" && remaining === 0 ? "closed" : confirmedState;
+
+  useEffect(() => {
+    if (!order?.expiresAt || state !== "pending") return;
+    setNow(Date.now());
+    const interval = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [order, state]);
+
+  useEffect(() => {
+    if (confirmedState === "closed") {
+      void utils.payment.myOrders.invalidate();
+      void utils.payment.myOrdersPage.invalidate();
+      void utils.plans.storeList.invalidate();
+    }
+  }, [confirmedState, utils]);
 
   useEffect(() => {
     let active = true;
@@ -42,6 +64,7 @@ export default function PaymentCheckoutDialog({ order, onClose }: { order: Check
     handled.current = order.outTradeNo;
     toast.success(t("支付成功！"));
     void utils.payment.myOrders.invalidate();
+    void utils.payment.myOrdersPage.invalidate();
     void utils.payment.stats.invalidate();
     void utils.billing.me.invalidate();
     void utils.billing.ledger.invalidate();
@@ -66,6 +89,12 @@ export default function PaymentCheckoutDialog({ order, onClose }: { order: Check
               <div className="flex items-center justify-between text-muted-foreground"><span>{t("支付通道费用")}</span><span>{money(order.feeAmountCents, order.currency || "CNY")}</span></div>
             </> : null}
             <div className="flex items-center justify-between font-medium"><span>{t("实付金额")}</span><span>{money(order.amountCents, order.currency || "CNY")}</span></div>
+          </div>
+        )}
+        {state === "pending" && order && (remaining !== null || order.expiresAt === null) && (
+          <div className="flex w-full items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-sm">
+            <span className="text-muted-foreground">{t("剩余支付时间")}</span>
+            <span className="font-medium tabular-nums">{remaining === null ? t("无支付时限") : formatCountdown(remaining)}</span>
           </div>
         )}
         {content && state === "pending" && (qr?.content === content && qr.data

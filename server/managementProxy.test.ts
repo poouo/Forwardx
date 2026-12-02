@@ -125,7 +125,7 @@ test("copied command forwards appended options unchanged through primary and fal
   assert.notEqual(failedDownload.status, 0, "download failures must not be hidden by a successful empty Bash process");
 });
 
-test("both Agent entrypoints default Nginx on fresh install and opt in on upgrade", () => {
+test("both Agent entrypoints default Nginx to interactive installation and accept overrides", () => {
   const bootstrap = source("install-agent.sh");
   for (const [setup, parser] of [
     [managementAsset("agent-proxy.sh"), "fwx_agent_proxy_args"],
@@ -143,8 +143,9 @@ check() {
   [ "$FORWARDX_INSTALL_NGINX" = "$expected" ]
   [ "$(bash -c 'printf %s "$FORWARDX_INSTALL_NGINX"')" = "$expected" ]
 }
-(unset FORWARDX_INSTALL_NGINX; check yes install token)
+(unset FORWARDX_INSTALL_NGINX; check ask install token)
 (unset FORWARDX_INSTALL_NGINX; check '' upgrade)
+(unset FORWARDX_INSTALL_NGINX; check yes install token --nginx y)
 (FORWARDX_INSTALL_NGINX=y; check no install token --nginx=n)
 (FORWARDX_INSTALL_NGINX=n; check yes upgrade --nginx y)
 (FORWARDX_INSTALL_NGINX=ask; check ask install token)
@@ -153,6 +154,29 @@ if ${parser} install token --nginx maybe; then exit 11; fi
 `);
     assert.equal(result.status, 0, `${parser}: ${result.stderr}`);
   }
+});
+
+test("Agent install menu defaults both optional components to no", () => {
+  const manager = source("forwardx-manage.sh");
+  const install = manager.slice(manager.indexOf("agent_install() {"), manager.indexOf("service_action() {"));
+  const result = run(`set -eu
+${install}
+read_agent_value() {
+  case "$2" in
+    panel) panel=https://panel.example.com ;;
+    token) token=test-token ;;
+    choice) [[ "$1" == *'[y/N]: ' ]]; choice='' ;;
+  esac
+}
+agent_panel_url() { printf '%s' "$1"; }
+bash() {
+  [ "$PANEL_URL" = https://panel.example.com ]
+  [ "$*" = '/test/install-agent.sh install test-token --nginx n --mimic n' ]
+}
+MANAGE_DIR=/test
+agent_install
+`);
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test("generated installer persists proxy before starting and bundles offline management", () => {

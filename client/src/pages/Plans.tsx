@@ -31,11 +31,12 @@ import { planDescription, planDescriptionTemplate, planPortCountText } from "@/l
 import { trpc } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
 import { formatTrafficMultiplier } from "@shared/trafficMultiplier";
-import { CheckCircle2, CircleHelp, Coins, Package, Pencil, Plus, RefreshCw, Settings2, ShoppingBag, Trash2 } from "lucide-react";
+import { CheckCircle2, ChevronDown, CircleHelp, Coins, Package, Pencil, Plus, RefreshCw, Settings2, ShoppingBag, Trash2 } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { toast } from "@/lib/localizedToast";
 import { billingCycleLabel } from "@/components/PlanBillingCycleSelect";
-import { MAX_PLAN_PURCHASE_AMOUNT_CENTS, PLAN_BILLING_CYCLE_DAYS, planBillingCycles, readPlanCyclePrices, type PlanCyclePriceRule } from "@shared/planPurchase";
+import { DEFAULT_PLAN_ORDER_TIMEOUT_MINUTES, MAX_PLAN_ORDER_TIMEOUT_MINUTES, MAX_PLAN_PURCHASE_AMOUNT_CENTS, PLAN_BILLING_CYCLE_DAYS, planBillingCycles, readPlanCyclePrices, type PlanCyclePriceRule } from "@shared/planPurchase";
+import { DEFAULT_DYNAMIC_RATE_LIMIT, parseDynamicRateLimit, type DynamicRateLimitConfig } from "@shared/dynamicRateLimit";
 
 type CyclePriceField = { kind: "fixed" | "percent"; value: string };
 
@@ -47,11 +48,13 @@ type PlanForm = {
   price: string;
   currency: string;
   durationDays: string;
+  orderTimeoutMinutes: string;
   cyclePrices: Partial<Record<number, CyclePriceField>>;
   portCount: string;
   trafficGB: string;
   trafficMode: PlanTrafficMode;
   rateLimitMbps: string;
+  dynamicRateLimit: DynamicRateLimitConfig;
   maxRules: string;
   maxConnections: string;
   maxIPs: string;
@@ -108,11 +111,13 @@ const emptyForm: PlanForm = {
   price: "0",
   currency: "CNY",
   durationDays: "30",
+  orderTimeoutMinutes: String(DEFAULT_PLAN_ORDER_TIMEOUT_MINUTES),
   cyclePrices: {},
   portCount: "20",
   trafficGB: "0",
   trafficMode: "both",
   rateLimitMbps: "0",
+  dynamicRateLimit: { ...DEFAULT_DYNAMIC_RATE_LIMIT },
   maxRules: "20",
   maxConnections: "2000",
   maxIPs: "10",
@@ -583,6 +588,7 @@ function toForm(plan: any): PlanForm {
     price: String((Number(plan.priceCents || 0) / 100).toFixed(2)),
     currency: plan.currency || "CNY",
     durationDays: String(plan.durationDays ?? 30),
+    orderTimeoutMinutes: String(plan.orderTimeoutMinutes ?? DEFAULT_PLAN_ORDER_TIMEOUT_MINUTES),
     cyclePrices: Object.fromEntries(readPlanCyclePrices(plan.cyclePrices).map(rule => [rule.durationDays,
       { kind: rule.kind, value: String(rule.kind === "percent" ? rule.pricePercent : rule.priceCents / 100) },
     ])),
@@ -590,6 +596,7 @@ function toForm(plan: any): PlanForm {
     trafficGB: String(Number(plan.trafficLimit || 0) / 1024 / 1024 / 1024 || 0),
     trafficMode: normalizePlanTrafficMode(plan.trafficMode),
     rateLimitMbps: String(Number(plan.rateLimitMbps || 0) || 0),
+    dynamicRateLimit: parseDynamicRateLimit(plan.dynamicRateLimit),
     maxRules: String(plan.maxRules ?? 20),
     maxConnections: String(plan.maxConnections ?? 2000),
     maxIPs: String(plan.maxIPs ?? 10),
@@ -618,6 +625,7 @@ function payload(form: PlanForm) {
     priceCents: Math.round(Number(form.price || 0) * 100),
     currency: (form.currency || "CNY").toUpperCase(),
     durationDays: ([30, 90, 180, 365, 730].includes(durationDays) ? durationDays : 30) as PlanDurationDays,
+    orderTimeoutMinutes: Number(form.orderTimeoutMinutes),
     cyclePrices: durationDays === 30 ? PLAN_BILLING_CYCLE_DAYS.flatMap((days): PlanCyclePriceRule[] => {
       const field = form.cyclePrices[days];
       if (!field) return [];
@@ -628,6 +636,10 @@ function payload(form: PlanForm) {
     trafficLimit: Math.max(0, Math.floor(Number(form.trafficGB || 0) * 1024 * 1024 * 1024)),
     trafficMode: form.trafficMode,
     rateLimitMbps: Math.max(0, Math.floor(Number(form.rateLimitMbps || 0))),
+    dynamicRateLimit: {
+      ...form.dynamicRateLimit,
+      triggerMbps: Math.max(0, Math.floor(Number(form.dynamicRateLimit.triggerMbps || 0))),
+    },
     maxRules: Math.max(0, Math.floor(Number(form.maxRules || 0))),
     maxConnections: Math.max(0, Math.floor(Number(form.maxConnections || 0))),
     maxIPs: Math.max(0, Math.floor(Number(form.maxIPs || 0))),
@@ -653,6 +665,7 @@ export default function Plans() {
   const [form, setForm] = useState<PlanForm>(emptyForm);
   const [editing, setEditing] = useState(false);
   const [planDialogTab, setPlanDialogTab] = useState<PlanDialogTab>("settings");
+  const [cyclePricingOpen, setCyclePricingOpen] = useState(false);
   const [assignOpen, setAssignOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [checkInSettingsOpen, setCheckInSettingsOpen] = useState(false);
@@ -939,12 +952,14 @@ export default function Plans() {
 
   const openPlanCreate = () => {
     setForm({ ...emptyForm, description: planDescriptionTemplate() });
+    setCyclePricingOpen(false);
     setPlanDialogTab("settings");
     setEditing(true);
   };
 
   const openPlanEdit = (plan: any) => {
     setForm(toForm(plan));
+    setCyclePricingOpen(false);
     setPlanDialogTab("settings");
     setEditing(true);
   };
@@ -967,12 +982,18 @@ export default function Plans() {
       return;
     }
     const data = payload(form);
+    if (!/^\d+$/.test(form.orderTimeoutMinutes) || !Number.isInteger(data.orderTimeoutMinutes) ||
+        data.orderTimeoutMinutes > MAX_PLAN_ORDER_TIMEOUT_MINUTES) {
+      setPlanDialogTab("settings");
+      return toast.error(translateText("请输入 0 到 {0} 分钟之间的整数", [MAX_PLAN_ORDER_TIMEOUT_MINUTES]));
+    }
     if (Number(form.durationDays) === 30 && data.cyclePrices.some(rule => {
       const field = form.cyclePrices[rule.durationDays];
       return !field?.value.trim() || (rule.kind === "percent" ? !(rule.pricePercent >= 1 && rule.pricePercent <= 100)
         : !(rule.priceCents >= 0 && rule.priceCents <= MAX_PLAN_PURCHASE_AMOUNT_CENTS));
     })) {
       setPlanDialogTab("settings");
+      setCyclePricingOpen(true);
       return toast.error(translateText("请填写有效的周期价格或原价百分比（1%–100%）"));
     }
     if (form.id) updatePlan.mutate({ id: form.id, syncExistingSubscribers: form.syncExistingSubscribers, ...data });
@@ -1048,7 +1069,7 @@ export default function Plans() {
       <div className="space-y-6">
         <div className="pearl-page-header flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
           <div className="min-w-0">
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight">{translateText("套餐管理")}</h1>
+            <h1 className="text-2xl font-bold tracking-tight">{translateText("套餐管理")}</h1>
           </div>
           <div className="responsive-actions flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
             <Button variant="outline" onClick={() => setCheckInSettingsOpen(true)}>{translateText("签到设置")}</Button>
@@ -1195,8 +1216,13 @@ export default function Plans() {
               </Select>
             </div>
             {form.durationDays === "30" && (
-              <div className="col-span-full space-y-3 rounded-lg border border-border/60 p-3">
-                <Label>{translateText("付款周期定价")}</Label>
+              <details className="pearl-disclosure col-span-full rounded-lg border border-border/60 bg-muted/20 p-3"
+                open={cyclePricingOpen} onToggle={(event) => setCyclePricingOpen(event.currentTarget.open)}>
+                <summary className="flex cursor-pointer items-center justify-between gap-3 text-sm font-medium">
+                  {translateText("付款周期定价")}
+                  <ChevronDown aria-hidden="true" className="pearl-disclosure-chevron h-4 w-4 shrink-0 text-muted-foreground" />
+                </summary>
+                <div className="mt-3 space-y-3">
                 {PLAN_BILLING_CYCLE_DAYS.map(days => {
                   const field = form.cyclePrices[days];
                   const monthly = days === 30;
@@ -1228,8 +1254,16 @@ export default function Plans() {
                   <p>{translateText("原价为月付基准价乘以月数。输入 90 按原价的 90% 收费，输入 100 按原价收费。")}</p>
                   <p>{translateText("启用任一较长周期后，用户每次可购买所选周期的多份。")}</p>
                 </div>
-              </div>
+                </div>
+              </details>
             )}
+            <div className="col-span-full space-y-2 sm:col-span-1">
+              <div className="flex items-center gap-1">
+                <Label htmlFor="plan-order-timeout">{translateText("订单支付等待时间（分钟）")}</Label>
+                <PlanFieldHint text={translateText("未付款订单到期后自动关闭，填 0 则不自动关闭。")} />
+              </div>
+              <Input id="plan-order-timeout" type="number" inputMode="numeric" min={0} max={MAX_PLAN_ORDER_TIMEOUT_MINUTES} step={1} value={form.orderTimeoutMinutes} onChange={(event) => setForm({ ...form, orderTimeoutMinutes: event.target.value })} />
+            </div>
             <div className="space-y-2">
               <Label>{translateText("连续端口数（0 为不限）")}</Label>
               <Input type="number" min={0} max={65535} value={form.portCount} onChange={(e) => setForm({ ...form, portCount: e.target.value })} />
@@ -1242,6 +1276,52 @@ export default function Plans() {
             <div className="space-y-2">
               <Label>{translateText("限速（Mbps，0 为不限）")}</Label>
               <Input type="number" min={0} max={1000000} step={1} value={form.rateLimitMbps} onChange={(e) => setForm({ ...form, rateLimitMbps: e.target.value })} />
+            </div>
+            <div className="col-span-full space-y-3 rounded-lg border border-border/60 p-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <Label>{translateText("动态限速")}</Label>
+                  <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                    {translateText("达到触发条件后临时限速；低于原套餐带宽并持续达到解除窗口后，恢复套餐限速并重新累计触发窗口。触发带宽默认跟随套餐限速。")}
+                  </p>
+                </div>
+                <Switch
+                  checked={form.dynamicRateLimit.enabled}
+                  onCheckedChange={(enabled) => setForm((current) => ({
+                    ...current,
+                    dynamicRateLimit: { ...current.dynamicRateLimit, enabled },
+                  }))}
+                />
+              </div>
+              {form.dynamicRateLimit.enabled && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <Label>{translateText("触发窗口（分钟）")}</Label>
+                    <Input type="number" min={1} max={60} step={1}
+                      value={form.dynamicRateLimit.triggerWindowMinutes}
+                      onChange={(event) => setForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, triggerWindowMinutes: Number(event.target.value) } }))} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>{translateText("触发带宽（Mbps）")}</Label>
+                    <Input type="number" min={0} max={1000000} step={1}
+                      placeholder={Number(form.rateLimitMbps) > 0 ? translateText("跟随套餐限速 {0}", [form.rateLimitMbps]) : "200"}
+                      value={form.dynamicRateLimit.triggerMbps || ""}
+                      onChange={(event) => setForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, triggerMbps: Number(event.target.value) || 0 } }))} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>{translateText("触发后限速（Mbps）")}</Label>
+                    <Input type="number" min={1} max={1000000} step={1}
+                      value={form.dynamicRateLimit.limitMbps}
+                      onChange={(event) => setForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, limitMbps: Number(event.target.value) || 0 } }))} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>{translateText("解除窗口（分钟）")}</Label>
+                    <Input type="number" min={1} max={60} step={1}
+                      value={form.dynamicRateLimit.releaseWindowMinutes}
+                      onChange={(event) => setForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, releaseWindowMinutes: Number(event.target.value) } }))} />
+                  </div>
+                </div>
+              )}
             </div>
             <div className="space-y-2">
               <Label>{translateText("最大规则数（0 为不限）")}</Label>

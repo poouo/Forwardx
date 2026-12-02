@@ -1949,6 +1949,7 @@ export async function getTotalTraffic(userId?: number) {
   };
 }
 
+
 /** Resource totals use logical-rule counters, never host/interface totals or hop sums.
  * Only requested resources are hydrated; period queries are bounded to today
  * and requested rules, never a per-card query or an unfiltered history scan.

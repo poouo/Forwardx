@@ -218,6 +218,7 @@ export default function Store() {
     onSuccess: (order) => {
       toast.success(translateText("订单已创建"));
       setSelectedPlan(null);
+      utils.payment.myOrdersPage.invalidate();
       utils.plans.mySubscriptions.invalidate();
       utils.billing.me.invalidate();
       utils.billing.ledger.invalidate();
@@ -298,7 +299,7 @@ export default function Store() {
     <DashboardLayout>
       <div className="space-y-6">
         <div className="pearl-page-header block">
-          <h1 className="text-2xl font-semibold tracking-tight">{translateText("商店")}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{translateText("商店")}</h1>
         </div>
 
         {storeStatusLoading && (
@@ -411,7 +412,7 @@ export default function Store() {
               <DialogDescription>{translateText("购买 ")}{selectedPlan?.name || translateText("套餐")}{translateText("，金额 ")}{selectedPlan ? money(finalAmountCents, selectedPlan.currency) : "-"}
               </DialogDescription>
             </DialogHeader>
-            <div className="dialog-scroll-area grid min-h-0 min-w-0 touch-pan-y content-start gap-4 overflow-y-auto overscroll-contain px-4 py-2 sm:px-6">
+            <div className="dialog-scroll-area grid min-h-0 min-w-0 touch-pan-y auto-rows-max content-start gap-4 overflow-y-auto overscroll-contain px-4 py-2 sm:px-6">
               {selectedPlan && <PlanBillingCycleSelect options={purchaseCycles} value={selectedCycleDays} currency={selectedPlan.currency}
                 onChange={(days) => { setBillingCycleDays(days); setDiscountPreview(null); }} disabled={createOrder.isPending || buyWithBalance.isPending} />}
               {permitsMultiple && <PlanPurchaseQuantity value={planQuantity} onChange={(value) => { setPlanQuantity(value); setDiscountPreview(null); }}

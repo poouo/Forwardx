@@ -1310,7 +1310,7 @@ function TicketList({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold">{t("工单支持")}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{t("工单支持")}</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {t(
               admin

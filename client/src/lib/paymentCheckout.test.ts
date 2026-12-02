@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { paymentCheckoutState, paymentPageUrl, paymentQrContent } from "./paymentCheckout";
+import { paymentCheckoutState, paymentPageUrl, paymentQrContent, paymentRemainingSeconds } from "./paymentCheckout";
 
 test("native WeChat links are QR payloads, never web page links", () => {
   const native = "weixin://wxpay/bizpayurl?pr=abc";
@@ -18,6 +18,17 @@ test("paid and processing are not treated as successful fulfillment", () => {
   assert.equal(paymentCheckoutState("completed"), "completed");
   for (const status of ["failed", "expired", "cancelled"]) assert.equal(paymentCheckoutState(status), "closed");
   assert.equal(paymentCheckoutState("pending"), "pending");
+});
+
+test("payment countdown rounds up, stops at zero, and preserves no deadline", () => {
+  const now = Date.parse("2026-12-02T02:00:00Z");
+  const expiry = new Date(now + 30 * 60_000);
+  assert.equal(paymentRemainingSeconds(expiry, now), 1800);
+  assert.equal(paymentRemainingSeconds(expiry.toISOString(), expiry.getTime() - 1), 1);
+  assert.equal(paymentRemainingSeconds(expiry, expiry.getTime()), 0);
+  assert.equal(paymentRemainingSeconds(expiry, expiry.getTime() + 1), 0);
+  assert.equal(paymentRemainingSeconds(null, now), null);
+  assert.equal(paymentRemainingSeconds("invalid", now), null);
 });
 
 test("all payment surfaces share checkout and avoid asynchronous popup opening", () => {

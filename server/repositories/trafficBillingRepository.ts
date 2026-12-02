@@ -18,6 +18,7 @@ import {
 import { executeRaw, getDatabaseKind, getDb, insertAndGetId, nowDate, queryRaw, quoteDbIdentifier, withDatabaseTransaction } from "../dbRuntime";
 import { getSetting, setSetting } from "./settingsRepository";
 import { formatTrafficMultiplier, normalizeTrafficMultiplier } from "../../shared/trafficMultiplier";
+import { normalizeDynamicRateLimit, validateDynamicRateLimit } from "../../shared/dynamicRateLimit";
 
 const GB_BYTES = 1024 ** 3;
 const MILLI_CENTS_PER_CENT = 1000;
@@ -627,9 +628,24 @@ export async function upsertTrafficBillingConfig(data: InsertTrafficBillingConfi
   const existingById = id > 0
     ? (await db.select().from(trafficBillingConfigs).where(eq(trafficBillingConfigs.id, id)).limit(1))[0]
     : null;
+  const existingByResource = id > 0 ? null : (await db.select().from(trafficBillingConfigs).where(and(
+    eq(trafficBillingConfigs.resourceType, resourceType),
+    eq(trafficBillingConfigs.resourceId, resourceId),
+  )).limit(1))[0] || null;
+  const previousConfig = existingById || existingByResource;
   const pricePerGbMilliCents = normalizePriceMilliCents(
     Number((data as any).pricePerGbMilliCents || 0) || normalizePrice(Number((data as any).pricePerGbCents || 0)) * MILLI_CENTS_PER_CENT,
   );
+  const dynamicRateLimit = normalizeDynamicRateLimit((data as any).dynamicRateLimit ?? (previousConfig as any)?.dynamicRateLimit);
+  let fallbackRateLimit = 200;
+  if (resourceType === "tunnel") {
+    const resource = await db.select({ rateLimitMbps: tunnels.rateLimitMbps }).from(tunnels).where(eq(tunnels.id, resourceId)).limit(1);
+    fallbackRateLimit = Number(resource[0]?.rateLimitMbps) || fallbackRateLimit;
+  } else if (resourceType === "forward_group") {
+    const resource = await db.select({ rateLimitMbps: forwardGroups.rateLimitMbps }).from(forwardGroups).where(eq(forwardGroups.id, resourceId)).limit(1);
+    fallbackRateLimit = Number(resource[0]?.rateLimitMbps) || fallbackRateLimit;
+  }
+  validateDynamicRateLimit(dynamicRateLimit, fallbackRateLimit);
   const multiplier = await getBillingResourceMultiplier(
     resourceType,
     resourceId,
@@ -647,6 +663,7 @@ export async function upsertTrafficBillingConfig(data: InsertTrafficBillingConfi
     pricePerGbCents: Math.floor(pricePerGbMilliCents / MILLI_CENTS_PER_CENT),
     pricePerGbMilliCents,
     multiplier,
+    dynamicRateLimit: JSON.stringify(dynamicRateLimit),
     updatedAt: nowDate(),
   };
   if (id > 0) {
@@ -654,13 +671,9 @@ export async function upsertTrafficBillingConfig(data: InsertTrafficBillingConfi
     await db.update(trafficBillingConfigs).set(payload as any).where(eq(trafficBillingConfigs.id, id));
     return { ...existingById, ...payload };
   }
-  const existing = await db.select().from(trafficBillingConfigs).where(and(
-    eq(trafficBillingConfigs.resourceType, resourceType),
-    eq(trafficBillingConfigs.resourceId, resourceId),
-  )).limit(1);
-  if (existing[0]) {
-    await db.update(trafficBillingConfigs).set(payload as any).where(eq(trafficBillingConfigs.id, existing[0].id));
-    return { ...existing[0], ...payload };
+  if (existingByResource) {
+    await db.update(trafficBillingConfigs).set(payload as any).where(eq(trafficBillingConfigs.id, existingByResource.id));
+    return { ...existingByResource, ...payload };
   }
   const created = { name: "", ...payload, createdAt: nowDate() };
   const createdId = await insertAndGetId("traffic_billing_configs", created);

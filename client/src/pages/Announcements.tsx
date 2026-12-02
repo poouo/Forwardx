@@ -150,7 +150,7 @@ export default function Announcements() {
       <div className="space-y-6">
         <div className="pearl-page-header flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">{isAdmin ? translateText("公告管理") : translateText("公告")}</h1>
+            <h1 className="text-2xl font-bold tracking-tight">{isAdmin ? translateText("公告管理") : translateText("公告")}</h1>
           </div>
           {isAdmin && (
             <Button onClick={() => { setForm(emptyForm); setOpen(true); }}>

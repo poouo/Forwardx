@@ -404,6 +404,72 @@ test("multi-period online purchases price the full order, snapshot validity and 
   await assert.rejects(admin.createOrder({amount:1,paymentType:"alipay",quantity:2}),/仅适用于套餐/);
 `));
 
+test("plan payment deadlines are saved per order and pending orders can be resumed by their owner", () => scenario(String.raw`
+  await admin.updateConfig({...config, orderTimeoutMinutes:5});
+  await db.setSetting("storeEnabled", "true");
+  await runtime.insertAndGetId("hosts", {id:1,name:"order-host",ip:"192.0.2.5",userId:1,portRangeStart:20000,portRangeEnd:30000});
+  const { plansRouter } = await import(moduleUrl("server/routers/plans.ts"));
+  const plans = plansRouter.createCaller(context);
+  const planInput = { name:"Timed plan", priceCents:200, portCount:1, hostIds:[1], stockLimit:1 };
+  const plan = await plans.create(planInput);
+  assert.equal(plan.orderTimeoutMinutes,30);
+  for (const invalid of [-1,1.5,1441]) {
+    await assert.rejects(plans.updateFields({id:plan.id,syncExistingSubscribers:false,orderTimeoutMinutes:invalid}), {code:"BAD_REQUEST"});
+  }
+  const discount = await db.createDiscountCode({code:"TIMED",discountType:"amount",discountValue:100,maxUses:1});
+  let precreates = 0;
+  let queries = 0;
+  globalThis.fetch = async (_url, options) => {
+    const method = options.body.get("method");
+    if (method === "alipay.trade.query") {
+      queries++;
+      return aliResponse(method,{code:"40004",sub_code:"ACQ.TRADE_NOT_EXIST"});
+    }
+    assert.equal(method,"alipay.trade.precreate");
+    precreates++;
+    return aliResponse(method,{code:"10000",qr_code:"https://qr.test/pay"});
+  };
+  const lifetimeMinutes = order => (new Date(order.expiresAt) - new Date(order.createdAt))/60000;
+  const timed = await admin.createOrder({amount:1,paymentType:"alipay",planId:plan.id,discountCode:"TIMED"});
+  assert.ok(Math.abs(lifetimeMinutes(timed) - 30) <= 1/60);
+  await plans.updateFields({id:plan.id,syncExistingSubscribers:false,orderTimeoutMinutes:0});
+  assert.equal((await plans.update({...planInput,id:plan.id,syncExistingSubscribers:false})).orderTimeoutMinutes,0);
+  const resumed = await admin.resumeOrder({outTradeNo:timed.outTradeNo});
+  assert.equal(resumed.outTradeNo,timed.outTradeNo);
+  assert.equal(resumed.expiresAt.getTime(),timed.expiresAt.getTime());
+  assert.equal(resumed.qrCode,timed.qrCode);
+  assert.equal(precreates,1,"continuing an order reuses its checkout");
+  await assert.rejects(otherUser.resumeOrder({outTradeNo:timed.outTradeNo}),{code:"NOT_FOUND"});
+  assert.equal((await otherUser.myOrdersPage({pendingOnly:true})).totalItems,0);
+  await runtime.executeRaw("UPDATE payment_orders SET expiresAt = ? WHERE outTradeNo = ?",[Math.floor(Date.now()/1000),timed.outTradeNo]);
+  assert.equal((await admin.queryOrder({outTradeNo:timed.outTradeNo})).status,"expired");
+  await assert.rejects(admin.resumeOrder({outTradeNo:timed.outTradeNo}),{code:"PRECONDITION_FAILED"});
+  assert.equal((await db.getDiscountCodeById(discount.id)).usedCount,0);
+  assert.equal((await db.getSubscriptionPlanById(plan.id)).stockUsed,0);
+  const open = await admin.createOrder({amount:2,paymentType:"alipay",planId:plan.id});
+  assert.equal(open.expiresAt,null);
+  await runtime.executeRaw("UPDATE payment_orders SET createdAt = ? WHERE outTradeNo = ?",[Math.floor(Date.now()/1000)-60*86400,open.outTradeNo]);
+  const recharge = await admin.createOrder({amount:1,paymentType:"alipay"});
+  assert.ok(Math.abs(lifetimeMinutes(recharge) - 5) <= 1/60);
+  const page = await admin.myOrdersPage({pendingOnly:true,pageSize:1,page:2});
+  assert.equal(page.totalItems,2);
+  assert.equal(page.items[0].outTradeNo,open.outTradeNo);
+  assert.equal((await admin.resumeOrder({outTradeNo:open.outTradeNo})).expiresAt,null);
+  const checksBefore = queries;
+  assert.equal((await admin.queryOrder({outTradeNo:open.outTradeNo})).status,"pending");
+  assert.equal(queries,checksBefore+1,"indefinite orders can still be checked after the usual recovery window");
+  await payment.expireStalePendingOrders();
+  assert.equal((await db.getPaymentOrderByOutTradeNo(open.outTradeNo)).status,"pending");
+  assert.equal((await postAli(open.outTradeNo,{total_amount:"2.00"})).status,200);
+  const completed = await db.getPaymentOrderByOutTradeNo(open.outTradeNo);
+  assert.equal(completed.status,"completed");
+  await plans.updateFields({id:plan.id,syncExistingSubscribers:false,orderTimeoutMinutes:12});
+  const renewal = await admin.createOrder({amount:2,paymentType:"alipay",planId:plan.id,subscriptionId:completed.subscriptionId});
+  assert.ok(Math.abs(lifetimeMinutes(renewal) - 12) <= 1/60);
+  assert.equal(renewal.subscriptionId,completed.subscriptionId);
+  assert.equal(renewal.stockReserved,false);
+`));
+
 test("failed fulfillment retains confirmed payment and diagnostics until a safe retry completes", () => scenario(String.raw`
   await admin.updateConfig(config);
   await createLocal("ORPHAN-PLAN",{orderType:"plan",planId:null});

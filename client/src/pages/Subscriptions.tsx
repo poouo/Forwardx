@@ -162,6 +162,7 @@ export default function Subscriptions() {
       toast.success(translateText("续费订单已创建"));
       closeRenewDialog();
       utils.payment.myOrders.invalidate();
+      utils.payment.myOrdersPage.invalidate();
       utils.plans.mySubscriptions.invalidate();
       utils.billing.me.invalidate();
       utils.billing.ledger.invalidate();
@@ -259,7 +260,7 @@ export default function Subscriptions() {
       <div className="space-y-6">
         <div className="pearl-page-header flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">{translateText("我的订阅")}</h1>
+            <h1 className="text-2xl font-bold tracking-tight">{translateText("我的订阅")}</h1>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline" className="w-fit gap-1.5 px-3 py-1.5">
@@ -430,7 +431,7 @@ export default function Subscriptions() {
                 <CreditCard className="h-5 w-5" />{translateText("续费套餐")}</DialogTitle>
               <DialogDescription>{translateText("再次购买 ")}{renewalPlan?.name || renewingSub?.planName || translateText("当前套餐")}{translateText(" 会延长当前订阅有效期。")}</DialogDescription>
             </DialogHeader>
-            <div className="dialog-scroll-area grid min-h-0 min-w-0 touch-pan-y content-start gap-4 overflow-y-auto overscroll-contain px-4 py-2 sm:px-6">
+            <div className="dialog-scroll-area grid min-h-0 min-w-0 touch-pan-y auto-rows-max content-start gap-4 overflow-y-auto overscroll-contain px-4 py-2 sm:px-6">
               {renewalPlan ? <>
                 <PlanBillingCycleSelect options={renewalCycles} value={selectedRenewalCycleDays} currency={renewalCurrency}
                   onChange={(days) => { setRenewalCycleDays(days); setDiscountPreview(null); }} disabled={createOrder.isPending || renewWithBalance.isPending} />

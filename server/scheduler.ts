@@ -2,6 +2,7 @@ import * as db from "./db";
 import { LATENCY_HISTORY_HOURS } from "../shared/latencyHistory";
 import { pushAgentRefresh } from "./agentEvents";
 import { reconcileRuleLimits } from "./ruleLimits";
+import { reconcileDynamicRateLimits } from "./dynamicRateLimit";
 import { appendPanelLog } from "./_core/panelLogger";
 import { parseSelfTestMeta } from "./agentRouteUtils";
 import { runEmailReminderSweep } from "./emailReminders";
@@ -651,6 +652,9 @@ export function startScheduler() {
   const ruleLimitSweep = createNonOverlappingScheduledTask("rule quota and expiration", async () => {
     await reconcileRuleLimits();
   });
+  const dynamicRateLimitSweep = createNonOverlappingScheduledTask("dynamic rate limits", async () => {
+    await reconcileDynamicRateLimits();
+  });
   const reminderSweep = createNonOverlappingScheduledTask("email and bot reminders", async () => {
     await runEmailReminders();
     await runTelegramReminders();
@@ -659,8 +663,8 @@ export function startScheduler() {
     await db.refreshDatabasePoolSettings();
   });
   const paymentMaintenance = createNonOverlappingScheduledTask("payment order maintenance", async () => {
-    await reconcilePendingPaymentOrders();
     await expireStalePendingOrders();
+    await reconcilePendingPaymentOrders();
     await recoverStaleProcessingPaymentOrders();
     await settleAffiliateCommissions();
   });
@@ -692,6 +696,7 @@ export function startScheduler() {
   repeatAfter(hostStatusSweep, 30 * 1000, 5_000);
   repeatAfter(announcementPublishing, 5_000, 1_000);
   repeatAfter(ruleLimitSweep, 30_000, 7_000);
+  repeatAfter(dynamicRateLimitSweep, 15_000, 12_000);
   startSelfTestSweepTimer(async () => { await selfTestTimeoutSweep(); });
   void recoverPendingSelfTestSweep();
   // Agent probe reports and host state transitions trigger failover work.

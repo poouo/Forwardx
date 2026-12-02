@@ -1,6 +1,7 @@
 import { getFormatLocale } from "@/i18n";
 import { t as translateText } from "@/i18n";
-import HostLoad from "@/components/hosts/HostLoad";
+import HostLoad, { HostCpuReadout } from "@/components/hosts/HostLoad";
+import HostTrafficReadout from "@/components/hosts/HostTrafficReadout";
 import { formatHostLoad } from "@shared/hostLoad";
 import DataSectionLoading from "@/components/DataSectionLoading";
 import { LatencyPeakCutToggle } from "@/components/LatencyPeakCutToggle";
@@ -33,7 +34,6 @@ import {
   Monitor,
   MonitorCheck,
   Rows3,
-  RefreshCw,
   Server,
   X,
 } from "lucide-react";
@@ -88,20 +88,14 @@ function formatNetworkSpeed(value: number | null | undefined) {
   return `${formatBytes(Math.max(0, Number(value) || 0)).replace(" ", "\u00a0")}/s`;
 }
 
-function MonitorRefreshStatus({ error, refreshedAt, isFetching, onRetry }: {
+function MonitorRefreshStatus({ error, refreshedAt }: {
   error: unknown;
   refreshedAt?: string;
-  isFetching: boolean;
-  onRetry: () => void;
 }) {
   return (
     <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground" role="status">
       {error ? <span className="text-amber-600 dark:text-amber-400">{translateText("刷新失败，正在自动重试")}{refreshedAt ? translateText("；当前展示上次数据") : ""}</span>
         : <span>{refreshedAt ? translateText("最近刷新 {0}", [formatFullDateTime(refreshedAt)]) : translateText("等待监控数据")}</span>}
-      <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" disabled={isFetching} onClick={onRetry}>
-        <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
-        {isFetching ? translateText("刷新中") : translateText("刷新")}
-      </Button>
     </div>
   );
 }
@@ -351,19 +345,20 @@ function PublicHostCard({
       ? Math.max(totalIn, totalOut)
       : totalIn + totalOut;
   const trafficPercent = trafficLimit > 0 ? Math.round((usedTraffic / trafficLimit) * 100) : 0;
+  const expiry = formatMonitorDate(host.stoppedAt);
   const cpuTooltip = [
     translateText("CPU 使用率 {0}%", [cpuUsage]),
     `${translateText("负载")} ${formatHostLoad(metric)}`,
   ].join("\n");
   const metricItems = [
     { key: "cpu", label: "CPU", icon: Cpu, value: cpuUsage, progress: cpuUsage },
-    { key: "memory", label: translateText("内存"), icon: MemoryStick, value: memoryUsage, progress: memoryUsage },
-    { key: "disk", label: translateText("磁盘"), icon: HardDrive, value: diskUsage, progress: diskUsage },
-    { key: "traffic", label: translateText("流量"), icon: Activity, value: trafficLimit > 0 ? trafficPercent : null, progress: trafficLimit > 0 ? trafficPercent : 0 },
+    { key: "memory", label: translateText("内存"), icon: MemoryStick, value: memoryUsage, progress: memoryUsage, detail: formatMetricSizeDetail(metric?.memoryUsed, host.memoryTotal) },
+    { key: "disk", label: translateText("磁盘"), icon: HardDrive, value: diskUsage, progress: diskUsage, detail: formatMetricSizeDetail(metric?.diskUsed, metric?.diskTotal) },
+    { key: "traffic", label: translateText("流量"), icon: Activity, value: trafficLimit > 0 ? trafficPercent : null, progress: trafficPercent, detail: `${formatBytes(usedTraffic)} / ${trafficLimit > 0 ? formatBytes(trafficLimit) : "∞"}` },
   ];
   const cardMinHeightClass = compact ? "min-h-[220px]" : "min-h-[300px]";
   const cardPaddingClass = compact ? "p-3" : "p-4";
-  const sectionPaddingClass = compact ? "p-2.5" : "p-3";
+  const trafficPanelClass = isOnline ? "border-border/40 bg-muted/20" : "border-muted-foreground/20 bg-muted/25";
 
   return (
     <Card
@@ -381,13 +376,10 @@ function PublicHostCard({
       className={`${cardMinHeightClass} border-border/40 bg-card/70 backdrop-blur-md transition-[border-color,background-color,box-shadow,transform] ${onSelect ? "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" : ""} ${isOnline ? "hover:border-border/70" : "bg-muted/35 text-muted-foreground"}`}
     >
       <CardContent className={`${compact ? "space-y-2" : "space-y-3"} ${cardPaddingClass}`}>
-        <div className={`rounded-md border border-border/40 bg-background/35 ${sectionPaddingClass}`}>
+        <div className={cn("rounded-md border border-transparent px-2.5", compact ? "py-1.5" : "py-2", isOnline ? "pearl-readout" : "bg-muted/30")}>
           <div className="flex min-w-0 items-center gap-2">
             <span className={`h-2 w-2 shrink-0 rounded-full ${isOnline ? "bg-chart-2 shadow-sm shadow-chart-2/50" : "bg-destructive shadow-sm shadow-destructive/50"}`} />
             <span className="min-w-0 truncate text-sm font-semibold" title={host.name}>{host.name || "-"}</span>
-            <span className="shrink-0 rounded border border-border/50 bg-background/40 px-1.5 py-0.5 font-mono text-[11px] leading-none text-muted-foreground">
-              {host.agentVersion ? `v${host.agentVersion}` : translateText("未上报")}
-            </span>
             <Badge variant="outline" className={`ml-auto shrink-0 text-[11px] ${isOnline ? "border-emerald-500/30 text-emerald-600" : "border-destructive/30 text-destructive"}`}>
               {isOnline ? translateText("在线") : translateText("离线")}
             </Badge>
@@ -398,77 +390,62 @@ function PublicHostCard({
           </div>
         </div>
 
-        <div className={`rounded-md border border-border/40 bg-muted/20 ${sectionPaddingClass}`}>
+        <div className={compact ? cn("rounded-md border px-2.5 py-2", trafficPanelClass) : "border-t border-border/30 pt-2"}>
           <TooltipProvider delayDuration={120}>
-            <div className={compact ? "space-y-1.5" : "space-y-2"}>
+            <div className={compact ? "space-y-1.5" : "space-y-3"}>
               {metricItems.map((item) => {
                 const Icon = item.icon;
-                const resourceRow = (
-                  <div className={`grid ${!compact && item.key === "cpu" ? "grid-cols-[18px_auto_minmax(0,1fr)_52px]" : "grid-cols-[18px_minmax(0,1fr)_52px]"} items-center gap-2 text-xs`}>
-                    <Icon className="h-3.5 w-3.5 text-muted-foreground" />
-                    {!compact && item.key === "cpu" && <HostLoad metric={metric} showLabel={false} className="text-muted-foreground" />}
-                    <Progress value={item.progress} className={metricUsageProgressClass(item.progress, isOnline)} />
-                    <span className="text-right font-medium tabular-nums">{item.value == null ? "∞" : formatPercent(item.value)}</span>
-                  </div>
-                );
+                const percent = item.value == null ? "∞" : formatPercent(item.value);
+                const value = item.detail && item.value != null ? `${item.detail} (${percent})` : item.detail || percent;
+                const tooltip = item.key === "cpu" ? cpuTooltip : `${item.label} ${value}`;
+                const progressClass = item.value == null ? "h-1.5 bg-muted" : metricUsageProgressClass(item.progress, isOnline);
+                if (!compact) {
+                  return (
+                    <div key={item.key} className="space-y-1.5">
+                      {item.key === "cpu" ? <HostCpuReadout metric={metric} usage={percent} /> : (
+                        <div className="flex min-w-0 items-center justify-between gap-2 text-xs">
+                          <span className="flex shrink-0 items-center gap-1 text-muted-foreground"><Icon className="h-3 w-3" aria-hidden="true" />{item.label}</span>
+                          <span className="min-w-0 truncate text-right font-medium tabular-nums" title={value}>{value}</span>
+                        </div>
+                      )}
+                      <Progress aria-label={item.label} value={item.progress} className={progressClass} />
+                    </div>
+                  );
+                }
                 return (
-                  <div key={item.key} className="space-y-1.5">
-                    {compact && item.key === "cpu" ? (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <div tabIndex={0} aria-label={cpuTooltip} className="rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-                            {resourceRow}
-                          </div>
-                        </TooltipTrigger>
-                        <TooltipContent collisionPadding={12} className="max-w-[240px] whitespace-pre-line text-xs">{cpuTooltip}</TooltipContent>
-                      </Tooltip>
-                    ) : resourceRow}
-                  </div>
+                  <Tooltip key={item.key}>
+                    <TooltipTrigger asChild>
+                      <div tabIndex={0} aria-label={tooltip} className="grid min-w-0 grid-cols-[18px_minmax(0,1fr)_42px] items-center gap-2 rounded px-1 py-0.5 text-xs hover:bg-background/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                        <Icon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                        <Progress aria-label={item.label} value={item.progress} className={progressClass} />
+                        <span className="text-right font-semibold leading-none tabular-nums">{percent}</span>
+                      </div>
+                    </TooltipTrigger>
+                    <TooltipContent collisionPadding={12} className="max-w-[240px] whitespace-pre-line text-xs">{tooltip}</TooltipContent>
+                  </Tooltip>
                 );
               })}
             </div>
           </TooltipProvider>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 text-xs">
-          <div className="rounded-md border border-border/40 bg-muted/20 px-3 py-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-muted-foreground"><ArrowDownToLine className="h-3 w-3" />{translateText(" 入向")}</span>
-              <span className="font-medium tabular-nums">{formatNetworkSpeed(metric?.networkSpeedIn)}</span>
-            </div>
-          </div>
-          <div className="rounded-md border border-border/40 bg-muted/20 px-3 py-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-muted-foreground"><ArrowUpFromLine className="h-3 w-3" />{translateText(" 出向")}</span>
-              <span className="font-medium tabular-nums">{formatNetworkSpeed(metric?.networkSpeedOut)}</span>
-            </div>
-          </div>
-        </div>
+        <HostTrafficReadout
+          compact={compact}
+          className={trafficPanelClass}
+          current={{ inValue: formatNetworkSpeed(metric?.networkSpeedIn), outValue: formatNetworkSpeed(metric?.networkSpeedOut) }}
+          cumulative={{ inValue: formatBytes(totalIn), outValue: formatBytes(totalOut) }}
+        />
 
-        <div className="grid grid-cols-2 gap-2 text-xs">
-          <div className="rounded-md border border-border/40 bg-muted/20 px-3 py-2">
-            <div className="space-y-1">
-              <span className="flex items-center gap-1.5 text-muted-foreground"><ArrowRightLeft className="h-3 w-3" />{translateText(" 累计")}</span>
-              <div className="truncate font-medium tabular-nums" title={translateText("入 {0} / 出 {1}", [formatBytes(totalIn), formatBytes(totalOut)])}>{translateText("入 ")}{formatBytes(totalIn)}
-              </div>
-              <div className="truncate font-medium tabular-nums">{translateText("出 ")}{formatBytes(totalOut)}
-              </div>
-            </div>
-          </div>
-          <div className="rounded-md border border-border/40 bg-muted/20 px-3 py-2">
-            <div className="space-y-1">
-              <span className="flex items-center gap-1.5 text-muted-foreground"><CalendarDays className="h-3 w-3" />{translateText(" 到期")}</span>
-              <div className="truncate font-medium tabular-nums" title={formatMonitorDate(host.stoppedAt)}>
-                {formatMonitorDate(host.stoppedAt)}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 text-xs">
-          <Clock className="h-3.5 w-3.5 text-muted-foreground" />
-          <span className="text-muted-foreground">{translateText("运行时间")}</span>
-          <span className="ml-auto font-medium tabular-nums">{metric?.uptime == null ? "-" : formatUptime(metric.uptime)}</span>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          <span className="inline-flex shrink-0 items-center gap-2 text-muted-foreground">
+            <Clock className="h-3 w-3" aria-hidden="true" />{translateText(compact ? "运行" : "运行时间")}
+          </span>
+          <span className="whitespace-nowrap font-medium tabular-nums">{metric?.uptime == null ? "-" : formatUptime(metric.uptime)}</span>
+          <span className="ml-auto inline-flex max-w-full items-center gap-1 rounded border border-border/60 bg-muted/35 px-1.5 py-0.5 text-[11px] tabular-nums" title={expiry}>
+            <CalendarDays className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="sr-only">{translateText("到期时间")}</span>
+            <span className="truncate">{expiry}</span>
+          </span>
         </div>
       </CardContent>
     </Card>
@@ -583,12 +560,7 @@ function PublicHostTable({
                   </TableCell>
                   <TableCell className="w-[230px] px-3 py-3">
                     <div className="min-w-0 space-y-1">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="min-w-0 truncate font-semibold" title={host.name}>{host.name || "-"}</span>
-                        <span className="shrink-0 rounded border border-border/50 bg-muted/35 px-1.5 py-0.5 font-mono text-[11px] leading-none text-muted-foreground">
-                          {host.agentVersion ? `v${host.agentVersion}` : translateText("未上报")}
-                        </span>
-                      </div>
+                      <span className="block truncate font-semibold" title={host.name}>{host.name || "-"}</span>
                       <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
                         <span className="shrink-0">{translateText("国家/地区：")}</span>
                         <HostRegionBadge host={host} compact />
@@ -796,7 +768,7 @@ function HostMonitorDetail({
 
   return (
     <div className="animate-in fade-in-0 slide-in-from-right-2 duration-200">
-      <MonitorRefreshStatus error={detail.error} refreshedAt={detail.data?.refreshedAt} isFetching={detail.isFetching} onRetry={() => { void detail.refetch(); }} />
+      <MonitorRefreshStatus error={detail.error} refreshedAt={detail.data?.refreshedAt} />
       <div className="mb-4 flex min-w-0 items-center gap-2 sm:mb-6">
         <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 rounded-full" onClick={onBack} title={translateText("返回")}>
           <ArrowLeftCircle className="h-5 w-5" />
@@ -817,7 +789,6 @@ function HostMonitorDetail({
           <p className="text-xs text-muted-foreground">{translateText("区域")}</p>
           <div className="mt-1"><HostRegionBadge host={detailHost} compact /></div>
         </div>
-        <DetailInfoItem label={translateText("版本")} value={detailHost?.agentVersion ? `v${detailHost.agentVersion}` : translateText("未上报")} />
         <DetailInfoItem label={translateText("实时入向")} value={formatOptionalBytesPerSecond(metric?.networkSpeedIn)} />
         <DetailInfoItem label={translateText("实时出向")} value={formatOptionalBytesPerSecond(metric?.networkSpeedOut)} />
         <DetailInfoItem label={translateText("累计入向")} value={formatBytes(totalIn)} />
@@ -1035,12 +1006,11 @@ export default function HostMonitor() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-5 px-4 py-5 sm:px-6">
-        <MonitorRefreshStatus error={monitor.error} refreshedAt={monitor.data?.refreshedAt} isFetching={monitor.isFetching} onRetry={() => { void monitor.refetch(); }} />
         {monitor.isLoading && !monitor.data ? (
           <DataSectionLoading label={translateText("正在加载主机监控")} minHeight="min-h-[320px]" />
         ) : monitor.isError && !monitor.data ? (
           <Card className="border-border/40 bg-card/70">
-            <CardContent className="flex min-h-[240px] items-center justify-center p-8 text-sm text-muted-foreground">{translateText("暂时无法读取监控数据，请检查网络连接；页面会自动重试，也可以点击上方刷新。")}</CardContent>
+            <CardContent className="flex min-h-[240px] items-center justify-center p-8 text-sm text-muted-foreground">{translateText("暂时无法读取监控数据，请检查网络连接，页面会自动重试。")}</CardContent>
           </Card>
         ) : selectedHost ? (
           <HostMonitorDetail
@@ -1052,6 +1022,9 @@ export default function HostMonitor() {
           />
         ) : (
           <>
+            {monitor.isError && <p className="text-xs text-amber-600 dark:text-amber-400" role="status">
+              {translateText("刷新失败，正在自动重试")}{translateText("；当前展示上次数据")}
+            </p>}
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               <HostMonitorStatCard
                 title={translateText("在线状态")}

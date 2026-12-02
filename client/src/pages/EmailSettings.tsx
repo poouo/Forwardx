@@ -180,7 +180,7 @@ export function EmailSettingsContent() {
     <div className="space-y-6">
       <div className="pearl-page-header flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-bold tracking-tight sm:text-2xl">{translateText("邮箱设置")}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{translateText("邮箱设置")}</h1>
         </div>
         <Badge variant={form.enabled ? "outline" : "secondary"} className="w-fit gap-1.5 px-3 py-1.5 text-xs">
           <Mail className="h-3.5 w-3.5" />

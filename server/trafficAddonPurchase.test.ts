@@ -157,7 +157,7 @@ test("daily check-in rewards are atomic, scoped and expire according to their co
       await assert.rejects(() => user.claimTrafficCheckIn(), { code: "FORBIDDEN" });
       const settings = { ...defaults, enabled: true, scope: "all", planIds: [1, 2, 3], tiers: [{ minMb: 100, maxMb: 100, weight: 10000 }] };
       await assert.rejects(() => user.setTrafficCheckInSettings(settings), { code: "FORBIDDEN" });
-      for (const patch of [{ tiers: [] }, { tiers: [{ minMb: 100, maxMb: 100, weight: 9999 }] }, { planIds: [999] }, { scope: "specific" }]) {
+      for (const patch of [{ tiers: [] }, { tiers: [{ minMb: 100, maxMb: 100, weight: 0 }] }, { planIds: [999] }, { scope: "specific" }]) {
         await assert.rejects(() => admin.setTrafficCheckInSettings({ ...settings, ...patch }), { code: "BAD_REQUEST" });
       }
       await admin.setTrafficCheckInSettings(settings);
@@ -214,22 +214,32 @@ test("daily check-in rewards are atomic, scoped and expire according to their co
       assert.equal(await billing.getActiveUserTrafficAddonBytes(1), 0);
 
       await runtime.insertAndGetId("user_subscriptions", { id: 32, userId: 3, planId: 2, status: "active", startedAt, expiresAt });
-      await admin.setTrafficCheckInSettings({ ...single, tiers: [
-        { minMb: 100, maxMb: 400, weight: 6000 },
-        { minMb: 400, maxMb: 800, weight: 3000 },
-        { minMb: 800, maxMb: 1200, weight: 1000 },
-      ] });
-      const random = mock.method(crypto, "randomInt", (min, max) => {
-        if (max === undefined) {
-          assert.equal(min, 10000);
-          return 6000;
+      const ranges = [{ minMb: 100, maxMb: 400 }, { minMb: 500, maxMb: 800 }, { minMb: 900, maxMb: 1200 }];
+      for (const { weights, total, draws } of [
+        { weights: [6000, 3000, 1000], total: 10000, draws: [[6000, 1, 684]] },
+        { weights: [10000, 10000, 10000], total: 30000, draws: [[9999, 0, 400], [10000, 1, 500], [20000, 2, 1200]] },
+        { weights: [10000, 5000, 5000], total: 20000, draws: [[9999, 0, 100], [10000, 1, 684], [15000, 2, 900]] },
+      ]) {
+        const tiers = ranges.map((range, index) => ({ ...range, weight: weights[index] }));
+        await admin.setTrafficCheckInSettings({ ...single, tiers });
+        assert.deepEqual((await admin.trafficCheckInSettings()).tiers, tiers);
+        for (const [roll, selected, amount] of draws) {
+          const { minMb, maxMb } = ranges[selected];
+          const random = mock.method(crypto, "randomInt", (min, max) => {
+            if (max === undefined) {
+              assert.equal(min, total);
+              return roll;
+            }
+            assert.deepEqual([min, max], [minMb, maxMb + 1]);
+            return amount;
+          });
+          try {
+            const weighted = await noPlan.claimTrafficCheckIn();
+            assert.deepEqual(weighted.rewards.map(reward => reward.trafficBytes), [amount * MB]);
+          } finally { random.mock.restore(); }
+          mock.timers.tick(86_400_000);
         }
-        assert.deepEqual([min, max], [400, 801]);
-        return 684;
-      });
-      const weighted = await noPlan.claimTrafficCheckIn();
-      random.mock.restore();
-      assert.deepEqual(weighted.rewards.map(reward => reward.trafficBytes), [684 * MB]);
+      }
     } finally {
       mock.timers.reset();
       await runtime.closeDatabase();

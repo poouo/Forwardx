@@ -774,6 +774,9 @@ export async function updateUserTrafficSettings(userId: number, data: {
   manualAllowForwardXTunnel?: boolean;
   manualGostRateLimitIn?: number;
   manualGostRateLimitOut?: number;
+  dynamicRateLimitActive?: boolean;
+  dynamicRateLimitMbps?: number;
+  dynamicRateLimitChangedAt?: Date | null;
   manualTrafficLimit?: number;
   manualExpiresAt?: Date | null;
   allowedForwardTypes?: string | null;

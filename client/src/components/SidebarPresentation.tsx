@@ -37,7 +37,7 @@ export function SidebarPresentation({ groups, path }: { groups: SidebarPresentat
         const page = resolveClientRoute(item.path)?.page;
         const Icon = page && page in pages ? pages[page as keyof typeof pages][1] : Globe2;
         return <SidebarMenuItem key={item.path}>
-          <SidebarMenuButton asChild isActive={item.path === path} tooltip={item.label} className={cn("h-10 font-normal mobile-sidebar-menu-button", collapsed && "justify-center", mobileAuth.isNative && "text-[13px]")}>
+          <SidebarMenuButton asChild isActive={item.path === path} tooltip={item.label} className={cn("h-10 text-sm font-normal leading-5 mobile-sidebar-menu-button", collapsed && "justify-center")}>
             <span aria-disabled="true" aria-current={item.path === path ? "page" : undefined}>
               <Icon className={cn("sidebar-nav-icon h-4 w-4", collapsed && "h-[18px] w-[18px]")} />
               <span className={cn(collapsed && "sr-only")}>{item.label}</span>

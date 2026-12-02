@@ -623,7 +623,7 @@ export default function Billing() {
     <DashboardLayout>
       <div className="space-y-6">
         <div className="pearl-page-header block">
-          <h1 className="text-2xl font-semibold tracking-tight">{translateText("余额与营销")}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{translateText("余额与营销")}</h1>
         </div>
 
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-4 [&>*]:min-w-0">

@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { MAX_PLAN_PURCHASE_QUANTITY, planCyclePurchaseTotals } from "../shared/planPurchase";
+import { DEFAULT_PLAN_ORDER_TIMEOUT_MINUTES, MAX_PLAN_PURCHASE_QUANTITY, planCyclePurchaseTotals } from "../shared/planPurchase";
 import { PAYMENT_TYPES, PAYPAL_CURRENCIES, paymentMethodSupportsCurrency, type PaymentType } from "../shared/paymentMethods";
 import { accrueAffiliateCommission } from "./repositories/affiliateRepository";
 import express from "express";
@@ -872,13 +872,10 @@ function verifyStripeSignature(raw: string, header: string | undefined, secret: 
   });
 }
 
-export async function expireStalePendingOrders() {
-  const orders = await db.listPaymentOrdersForMaintenance(["pending"], 10000);
-  const now = Date.now();
+export async function expireStalePendingOrders(userId?: number) {
+  const orders = await db.listExpiredPendingPaymentOrders(Date.now(), userId);
   for (const order of orders) {
-    if (order.status === "pending" && order.expiresAt && new Date(order.expiresAt).getTime() <= now) {
-      await closePaymentOrderAndReleaseDiscount(order.outTradeNo, "expired");
-    }
+    await closePaymentOrderAndReleaseDiscount(order.outTradeNo, "expired");
   }
 }
 
@@ -1041,8 +1038,7 @@ async function processPaidNotification(outTradeNo: string, notification: PaidNot
       // Validate even duplicates. Never acknowledge an amount/app mismatch as paid.
       assertPaidNotificationMatchesOrder(order, notification);
       if (["completed", "processing", "paid"].includes(order.status)) return;
-      const deadline = new Date(order.expiresAt || order.createdAt).getTime() + PAYMENT_RECOVERY_GRACE_MS;
-      if (Date.now() > deadline) throw new Error(`late payment requires administrator reconciliation order=${outTradeNo}`);
+      if (paymentRecoveryWindowElapsed(order)) throw new Error(`late payment requires administrator reconciliation order=${outTradeNo}`);
       // Only this fully verified path may recover an expired/cancelled/failed order.
       // A row lock serializes it with expiry and discount reservation release.
       const paid = await db.markPaymentOrderPaid(outTradeNo, {
@@ -1067,6 +1063,15 @@ const PAYMENT_RECOVERY_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 const PAYMENT_QUERY_INTERVAL_MS = 30_000;
 
 type StoredPaymentOrder = NonNullable<Awaited<ReturnType<typeof db.getPaymentOrderByOutTradeNo>>>;
+
+function pendingPaymentExpired(order: StoredPaymentOrder) {
+  return order.status === "pending" && order.expiresAt != null && new Date(order.expiresAt).getTime() <= Date.now();
+}
+
+function paymentRecoveryWindowElapsed(order: StoredPaymentOrder) {
+  if (order.orderType === "plan" && order.status === "pending" && order.expiresAt == null) return false;
+  return Date.now() > new Date(order.expiresAt || order.createdAt).getTime() + PAYMENT_RECOVERY_GRACE_MS;
+}
 
 function assertPayPalOrderMatches(config: PaymentConfig, order: StoredPaymentOrder, remote: PayPalOrder) {
   assertMerchantIdentity(order, merchantIdentity(config, "paypal"));
@@ -1168,7 +1173,7 @@ async function reconcilePaymentOrder(outTradeNo: string, config: PaymentConfig) 
     const order = await db.getPaymentOrderByOutTradeNo(outTradeNo);
     if (!order || !["pending", "expired", "failed", "cancelled"].includes(order.status)) return;
     if (!["alipay", "wxpay", "easypay", "paypal"].includes(order.provider) || (order.provider === "paypal" && !order.tradeNo)) return;
-    if (Date.now() > new Date(order.expiresAt || order.createdAt).getTime() + PAYMENT_RECOVERY_GRACE_MS) return;
+    if (paymentRecoveryWindowElapsed(order)) return;
     if (order.lastPaymentCheckAt && Date.now() - new Date(order.lastPaymentCheckAt).getTime() < PAYMENT_QUERY_INTERVAL_MS) return;
     // Also throttle across multiple panel processes, not just this process's lock.
     if (!await db.claimPaymentOrderCheck(outTradeNo, new Date(Date.now() - PAYMENT_QUERY_INTERVAL_MS))) return;
@@ -1339,8 +1344,33 @@ export const paymentRouter = router({
   myOrders: protectedProcedure
     .input(z.object({ limit: z.number().int().min(1).max(200).default(50) }).optional())
     .query(async ({ input, ctx }) => {
-      await expireStalePendingOrders();
+      await expireStalePendingOrders(ctx.user.id);
       return db.listPaymentOrders(input?.limit || 50, ctx.user.id);
+    }),
+  myOrdersPage: protectedProcedure
+    .input(z.object({
+      page: z.number().int().positive().default(1),
+      pageSize: z.number().int().min(1).max(100).default(20),
+      pendingOnly: z.boolean().optional(),
+    }))
+    .query(async ({ input, ctx }) => {
+      await expireStalePendingOrders(ctx.user.id);
+      return db.listUserPaymentOrdersPage(ctx.user.id, input);
+    }),
+  resumeOrder: protectedProcedure
+    .input(z.object({ outTradeNo: z.string().min(1).max(64) }))
+    .mutation(async ({ input, ctx }) => {
+      const order = await db.getPaymentOrderByOutTradeNo(input.outTradeNo);
+      if (!order || Number(order.userId) !== Number(ctx.user.id) || order.adminDismissedAt) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "订单不存在" });
+      }
+      const expired = pendingPaymentExpired(order);
+      if (expired) await closePaymentOrderAndReleaseDiscount(order.outTradeNo, "expired");
+      if (expired || order.status !== "pending" || (!order.payUrl && !order.qrCode)) {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "该订单已无法继续支付" });
+      }
+      const { outTradeNo, subject, payUrl, qrCode, amountCents, baseAmountCents, feeAmountCents, currency, expiresAt } = order;
+      return { outTradeNo, subject, payUrl, qrCode, amountCents, baseAmountCents, feeAmountCents, currency, expiresAt };
     }),
 
   // queryOrder：前端轮询订单状态（precreate/native 扫码模式等待支付结果使用）。
@@ -1350,6 +1380,7 @@ export const paymentRouter = router({
     .query(async ({ input, ctx }) => {
       const order = await db.getPaymentOrderByOutTradeNo(input.outTradeNo);
       if (!order || Number(order.userId) !== Number(ctx.user.id)) return null;
+      if (pendingPaymentExpired(order)) await closePaymentOrderAndReleaseDiscount(order.outTradeNo, "expired");
       await reconcilePaymentOrder(input.outTradeNo, await getPaymentConfig());
       if (order.status === "paid" || order.status === "processing") await finalizePaidOrder(input.outTradeNo).catch(() => undefined);
       const latest = await db.getPaymentOrderByOutTradeNo(input.outTradeNo);
@@ -1372,6 +1403,7 @@ export const paymentRouter = router({
       let discountAmountCents = 0;
       let planDurationDays: number | null = null;
       let renewalSubscriptionId: number | null = null;
+      let orderTimeoutMinutes = config.orderTimeoutMinutes;
       if (!input.planId && (input.quantity !== 1 || input.billingCycleDays !== undefined)) throw new Error("购买期数仅适用于套餐订单");
       if (input.subscriptionId && !input.planId) {
         throw new Error("renewal order requires a plan");
@@ -1382,6 +1414,7 @@ export const paymentRouter = router({
         const shopEnabled = (await db.getSetting("storeEnabled")) === "true";
         if (!shopEnabled && !adminSelfRenewal) throw new Error("商店功能未开启");
         sourceCurrency = plan.currency || "CNY";
+        orderTimeoutMinutes = plan.orderTimeoutMinutes ?? DEFAULT_PLAN_ORDER_TIMEOUT_MINUTES;
         const totals = planCyclePurchaseTotals(plan, input.quantity, input.billingCycleDays);
         planDurationDays = totals.durationDays;
         let amountCentsForPlan = totals.priceCents;
@@ -1398,9 +1431,7 @@ export const paymentRouter = router({
       if (amount < config.minAmount) throw new Error(`最低支付金额为 ${config.minAmount}`);
       if (config.maxAmount > 0 && amount > config.maxAmount) throw new Error(`最高支付金额为 ${config.maxAmount}`);
 
-      const userOrders = await db.listPaymentOrders(200, ctx.user.id);
-      const pendingCount = userOrders.filter((order: any) => order.status === "pending" && (!order.expiresAt || new Date(order.expiresAt).getTime() > Date.now())).length;
-      if (config.maxPendingOrders > 0 && pendingCount >= config.maxPendingOrders) {
+      if (config.maxPendingOrders > 0 && await db.countUserPendingPaymentOrders(ctx.user.id) >= config.maxPendingOrders) {
         throw new Error("待支付订单过多，请先完成或等待旧订单过期");
       }
 
@@ -1427,7 +1458,7 @@ export const paymentRouter = router({
       const panelUrl = await getConfiguredPanelUrl();
       if (!panelUrl) throw new Error("请先配置面板公开访问地址");
       const subject = input.planId ? subjectSuffix : `${config.productName} - ${ctx.user.username}`;
-      const expiresAt = new Date(Date.now() + config.orderTimeoutMinutes * 60 * 1000);
+      const expiresAt = orderTimeoutMinutes > 0 ? new Date(Date.now() + orderTimeoutMinutes * 60_000) : null;
       const defaultReturnPath: PaymentReturnPath = input.orderType === "test"
         ? "/payments"
         : input.planId

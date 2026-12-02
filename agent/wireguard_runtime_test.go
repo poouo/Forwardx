@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -1381,11 +1382,21 @@ func TestWireGuardRuntimeSupportsTwoIndependentEntries(t *testing.T) {
 }
 
 func TestWireGuardRuntimeTCPAndUDPProxy(t *testing.T) {
-	t.Run("entry dials exit", func(t *testing.T) { testWireGuardRuntimeTCPAndUDPProxy(t, false) })
-	t.Run("exit dials entry", func(t *testing.T) { testWireGuardRuntimeTCPAndUDPProxy(t, true) })
+	for _, engine := range []struct {
+		name    string
+		headers []uint32
+	}{
+		{name: "WireGuard"},
+		{name: "ForwardxWG", headers: []uint32{0x12700000, 0x25600000, 0x37890000, 0x40300000}},
+	} {
+		t.Run(engine.name, func(t *testing.T) {
+			t.Run("entry dials exit", func(t *testing.T) { testWireGuardRuntimeTCPAndUDPProxy(t, false, engine.headers) })
+			t.Run("exit dials entry", func(t *testing.T) { testWireGuardRuntimeTCPAndUDPProxy(t, true, engine.headers) })
+		})
+	}
 }
 
-func wireGuardTestNAT(t *testing.T, entryPort int) (int, *atomic.Bool, <-chan struct{}) {
+func wireGuardTestNAT(t *testing.T, entryPort int, dropStandardHeaders bool) (int, *atomic.Bool, <-chan struct{}) {
 	t.Helper()
 	relay, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -1402,6 +1413,12 @@ func wireGuardTestNAT(t *testing.T, entryPort int) (int, *atomic.Bool, <-chan st
 			count, sender, err := relay.ReadFromUDP(buffer)
 			if err != nil {
 				return
+			}
+			if dropStandardHeaders && count >= 4 {
+				kind := binary.LittleEndian.Uint32(buffer[:count])
+				if kind >= 1 && kind <= 4 {
+					continue
+				}
 			}
 			if !reachable.Load() {
 				select {
@@ -1421,7 +1438,7 @@ func wireGuardTestNAT(t *testing.T, entryPort int) (int, *atomic.Bool, <-chan st
 	return relay.LocalAddr().(*net.UDPAddr).Port, &reachable, initialDrop
 }
 
-func testWireGuardRuntimeTCPAndUDPProxy(t *testing.T, reverse bool) {
+func testWireGuardRuntimeTCPAndUDPProxy(t *testing.T, reverse bool, forwardXWGHeaders []uint32) {
 	leftPrivate, leftPublic := testWireGuardKeyPair(t)
 	rightPrivate, rightPublic := testWireGuardKeyPair(t)
 	wirePort := testUDPPort(t)
@@ -1462,21 +1479,23 @@ func testWireGuardRuntimeTCPAndUDPProxy(t *testing.T, reverse bool) {
 	}()
 
 	rightSpec := wireGuardSpec{
-		TunnelID:   901,
-		PrivateKey: rightPrivate,
-		PublicKey:  rightPublic,
-		Address:    "100.100.0.2",
-		MTU:        1380,
+		ForwardXWGHeaders: forwardXWGHeaders,
+		TunnelID:          901,
+		PrivateKey:        rightPrivate,
+		PublicKey:         rightPublic,
+		Address:           "100.100.0.2",
+		MTU:               1380,
 		Peers: []wireGuardPeerSpec{{
 			ID: "1", HostID: 1, PublicKey: leftPublic, Address: "100.100.0.1",
 		}},
 	}
 	leftSpec := wireGuardSpec{
-		TunnelID:   901,
-		PrivateKey: leftPrivate,
-		PublicKey:  leftPublic,
-		Address:    "100.100.0.1",
-		MTU:        1380,
+		ForwardXWGHeaders: forwardXWGHeaders,
+		TunnelID:          901,
+		PrivateKey:        leftPrivate,
+		PublicKey:         leftPublic,
+		Address:           "100.100.0.1",
+		MTU:               1380,
 		Peers: []wireGuardPeerSpec{{
 			ID: "2", HostID: 2, PublicKey: rightPublic, Address: "100.100.0.2",
 		}},
@@ -1485,7 +1504,7 @@ func testWireGuardRuntimeTCPAndUDPProxy(t *testing.T, reverse bool) {
 	var initialDrop <-chan struct{}
 	if reverse {
 		var relayPort int
-		relayPort, reachable, initialDrop = wireGuardTestNAT(t, wirePort)
+		relayPort, reachable, initialDrop = wireGuardTestNAT(t, wirePort, len(forwardXWGHeaders) > 0)
 		leftSpec.ListenPort = wirePort
 		rightSpec.Peers[0].EndpointHost = "127.0.0.1"
 		rightSpec.Peers[0].EndpointPort = relayPort

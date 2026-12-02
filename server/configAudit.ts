@@ -170,7 +170,7 @@ const MIMIC_LIFECYCLE_FIELDS: Record<MimicLifecycleResource["resourceType"], rea
     "udpOverTcp", "forwardType", "protocol", "tunnelId", "hostId",
   ],
   tunnel: [
-    "isEnabled", "disabledByGroup", "udpOverTcp", "mode", "forwardxVersion",
+    "isEnabled", "disabledByGroup", "udpOverTcp", "mode", "forwardxVersion", "wireguardVariant",
     "entryHostId", "exitHostId", "entryGroupId", "exitGroupId", "relayMode",
   ],
 };

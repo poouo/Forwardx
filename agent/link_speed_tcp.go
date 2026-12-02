@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"time"
 )
 
@@ -21,6 +22,8 @@ type speedSample struct {
 
 const speedSampleInterval = 100 * time.Millisecond
 const speedReportInterval = 500 * time.Millisecond
+const speedTCPHandshakeTimeout = 15 * time.Second
+const speedTCPIdleTimeout = 30 * time.Second
 
 type speedMeasurement struct {
 	Bytes       uint64  `json:"bytes"`
@@ -83,15 +86,30 @@ type speedTCPUpdate struct {
 	Result *speedMeasurement `json:"result,omitempty"`
 }
 
-// Framed payloads have an explicit terminator so TLS/proxy half-close behavior
-// cannot truncate the upload result or leave the receiver waiting for EOF.
-func writeSpeedFrame(conn net.Conn, data []byte) error {
-	var length [4]byte
-	binary.BigEndian.PutUint32(length[:], uint32(len(data)))
-	buffers := net.Buffers{length[:], data}
-	_, err := buffers.WriteTo(conn)
-	return err
+// Refresh each direction when it makes progress, including partial frames.
+// The job context still puts a hard limit on the lifetime of the connection.
+type speedTCPStream struct{ net.Conn }
+
+func (c speedTCPStream) Read(p []byte) (int, error) {
+	_ = c.SetReadDeadline(time.Now().Add(speedTCPIdleTimeout))
+	return c.Conn.Read(p)
 }
+
+func (c speedTCPStream) Write(p []byte) (int, error) {
+	written := 0
+	for written < len(p) {
+		_ = c.SetWriteDeadline(time.Now().Add(speedTCPIdleTimeout))
+		n, err := c.Conn.Write(p[written:])
+		written += n
+		// A timed-out Write may have sent part of the frame. Keep going
+		// from that offset so backpressure never duplicates payload.
+		if err != nil && (n == 0 || !errors.Is(err, os.ErrDeadlineExceeded)) {
+			return written, err
+		}
+	}
+	return written, nil
+}
+
 func readSpeedFrames(conn net.Conn, meter *speedMeter) error {
 	buffer := make([]byte, 64*1024)
 	var length [4]byte
@@ -106,25 +124,32 @@ func readSpeedFrames(conn net.Conn, meter *speedMeter) error {
 		if n > uint32(len(buffer)) {
 			return errors.New("invalid speed payload frame")
 		}
-		read, err := io.ReadFull(conn, buffer[:n])
-		meter.add(read)
-		if err != nil {
-			return err
+		for remaining := buffer[:n]; len(remaining) > 0; {
+			read, err := conn.Read(remaining)
+			remaining = remaining[read:]
+			if read > 0 {
+				meter.add(read)
+			}
+			if err != nil && len(remaining) > 0 {
+				return err
+			}
 		}
 	}
 }
 func sendSpeedFrames(ctx context.Context, conn net.Conn, duration time.Duration, rateMbps float64) error {
-	data := speedPayload(speedFrameSize(rateMbps))
+	size := speedFrameSize(rateMbps)
+	frame := speedPayload(4 + size)
+	binary.BigEndian.PutUint32(frame[:4], uint32(size))
 	started := time.Now()
 	var total uint64
 	for time.Since(started) < duration {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := writeSpeedFrame(conn, data); err != nil {
+		if _, err := conn.Write(frame); err != nil {
 			return err
 		}
-		total += uint64(len(data))
+		total += uint64(size)
 		if rateMbps > 0 {
 			wait := time.Duration(float64(total) * 8 / rateMbps / 1e6 * float64(time.Second))
 			if err := speedWait(ctx, started.Add(wait)); err != nil {
@@ -132,7 +157,10 @@ func sendSpeedFrames(ctx context.Context, conn net.Conn, duration time.Duration,
 			}
 		}
 	}
-	return writeSpeedFrame(conn, nil)
+	// The explicit terminator keeps the receiver independent of proxy EOF and
+	// half-close behavior while queued data drains through the path.
+	_, err := conn.Write([]byte{0, 0, 0, 0})
+	return err
 }
 
 // Low rate limits use smaller frames (about 50 ms of payload) so pacing stays
@@ -155,7 +183,7 @@ func serveSpeedTCP(ctx context.Context, task linkSpeedTask, conn net.Conn) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	_ = conn.SetDeadline(time.Now().Add(time.Duration(task.Duration+12) * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(speedTCPHandshakeTimeout))
 	var header [65]byte
 	if _, err := io.ReadFull(conn, header[:]); err != nil {
 		return
@@ -166,67 +194,95 @@ func serveSpeedTCP(ctx context.Context, task linkSpeedTask, conn net.Conn) {
 	if _, err := conn.Write([]byte{1}); err != nil {
 		return
 	}
+	stream := speedTCPStream{conn}
 	switch header[64] {
 	case 'U':
-		encoder := json.NewEncoder(conn)
+		encoder := json.NewEncoder(stream)
 		var writeErr error
 		meter := newSpeedMeter("upload", func(sample speedSample) {
 			if writeErr == nil {
 				writeErr = encoder.Encode(speedTCPUpdate{Sample: &sample})
 			}
 		})
-		if readSpeedFrames(conn, meter) != nil {
+		if readSpeedFrames(stream, meter) != nil {
 			return
 		}
 		result := meter.result()
 		_ = encoder.Encode(speedTCPUpdate{Result: &result})
 	case 'D':
-		_ = sendSpeedFrames(ctx, conn, time.Duration(task.Duration)*time.Second, task.RateMbps)
+		_ = sendSpeedFrames(ctx, stream, time.Duration(task.Duration)*time.Second, task.RateMbps)
 	}
 }
+
+func authenticateSpeedTCP(ctx context.Context, conn net.Conn, request string) error {
+	_ = conn.SetDeadline(time.Now().Add(speedTCPHandshakeTimeout))
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	if _, err := io.WriteString(conn, request); err != nil {
+		return err
+	}
+	var ack [1]byte
+	if _, err := io.ReadFull(conn, ack[:]); err != nil {
+		return err
+	}
+	if ack[0] != 1 {
+		return errors.New("invalid speed test acknowledgement")
+	}
+	return ctx.Err()
+}
+
+func connectSpeedTCP(ctx context.Context, target, request string) (net.Conn, error) {
+	setupCtx, cancel := context.WithTimeout(ctx, 2*speedTCPHandshakeTimeout)
+	defer cancel()
+	dialer := net.Dialer{Timeout: 3 * time.Second}
+	var lastErr error
+	// A local listener can accept before a remote hop is ready. Retry only
+	// before the receiver acknowledges the handshake and payload starts.
+	for attempt := 0; attempt < 5; attempt++ {
+		conn, err := dialer.DialContext(setupCtx, "tcp", target)
+		if err == nil {
+			err = authenticateSpeedTCP(setupCtx, conn, request)
+			if err == nil {
+				return conn, nil
+			}
+			_ = conn.Close()
+		}
+		lastErr = err
+		if attempt == 4 || speedWait(setupCtx, time.Now().Add(300*time.Millisecond)) != nil {
+			break
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return nil, fmt.Errorf("TCP 测速接收端握手失败: %w", lastErr)
+}
+
 func runSpeedTCP(ctx context.Context, task linkSpeedTask, direction string, emit func(speedSample)) (speedMeasurement, error) {
 	var zero speedMeasurement
 	if !speedAddressValid(task.Target) {
 		return zero, errors.New("invalid test target")
 	}
-	var conn net.Conn
-	var err error
-	// Listeners on remote Agents may still be completing their runtime startup.
-	for attempt := 0; attempt < 5; attempt++ {
-		conn, err = (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp", task.Target)
-		if err == nil {
-			break
-		}
-		if speedWait(ctx, time.Now().Add(300*time.Millisecond)) != nil {
-			return zero, ctx.Err()
-		}
+	operation := "U"
+	if direction == "download" {
+		operation = "D"
 	}
+	conn, err := connectSpeedTCP(ctx, task.Target, task.Token+operation)
 	if err != nil {
 		return zero, err
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	_ = conn.SetDeadline(time.Now().Add(time.Duration(task.Duration+15) * time.Second))
-	operation := byte('U')
-	if direction == "download" {
-		operation = 'D'
-	}
-	if _, err = io.WriteString(conn, task.Token+string(operation)); err != nil {
-		return zero, err
-	}
-	var ack [1]byte
-	if _, err = io.ReadFull(conn, ack[:]); err != nil || ack[0] != 1 {
-		return zero, fmt.Errorf("链路接收端无响应，请检查临时端口连通性: %v", err)
-	}
+	stream := speedTCPStream{conn}
 	if direction == "download" {
 		meter := newSpeedMeter(direction, emit)
-		if err := readSpeedFrames(conn, meter); err != nil {
+		if err := readSpeedFrames(stream, meter); err != nil {
 			return zero, err
 		}
 		return meter.result(), nil
 	}
-	decoder := json.NewDecoder(conn)
+	decoder := json.NewDecoder(stream)
 	done := make(chan struct {
 		result speedMeasurement
 		err    error
@@ -253,7 +309,7 @@ func runSpeedTCP(ctx context.Context, task linkSpeedTask, direction string, emit
 			}
 		}
 	}()
-	if err := sendSpeedFrames(ctx, conn, time.Duration(task.Duration)*time.Second, task.RateMbps); err != nil {
+	if err := sendSpeedFrames(ctx, stream, time.Duration(task.Duration)*time.Second, task.RateMbps); err != nil {
 		return zero, err
 	}
 	select {

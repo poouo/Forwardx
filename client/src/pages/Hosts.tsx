@@ -2323,7 +2323,7 @@ function HostsContent() {
       {/* Header */}
       <div data-theme-part="hosts-toolbar" className="pearl-page-header flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold sm:text-2xl">{themeText(themeHosts?.title, getLanguage(), translateText("主机管理"))}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{themeText(themeHosts?.title, getLanguage(), translateText("主机管理"))}</h1>
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
             <Server className="h-3 w-3 text-chart-2" />

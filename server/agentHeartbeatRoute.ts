@@ -102,6 +102,7 @@ import {
   buildForwardXWireGuardPlans,
   forwardXWireGuardMTU,
   isForwardXWireGuardV2,
+  requiredForwardXWireGuardAgentVersion,
   type ForwardXWireGuardNodePlan,
 } from "./forwardXWireGuard";
 import { agentStatusOrderGuard, agentStatusOrderingKey } from "./agentStatusOrdering";
@@ -1190,10 +1191,14 @@ function normalizeRateLimitMbps(value: unknown) {
 }
 
 function userForwardRateLimitMbps(user: any) {
-  return Math.max(
+  const base = Math.max(
     normalizeRateLimitMbps(user?.gostRateLimitIn),
     normalizeRateLimitMbps(user?.gostRateLimitOut),
   );
+  const dynamic = user?.dynamicRateLimitActive
+    ? normalizeRateLimitMbps(user?.dynamicRateLimitMbps)
+    : 0;
+  return dynamic > 0 ? (base > 0 ? Math.min(base, dynamic) : dynamic) : base;
 }
 
 function tunnelRateLimitMbps(tunnel: any) {
@@ -3096,6 +3101,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
           seed: tunnelSecretSeed(tunnel),
           generation: tunnelDnsGeneration(tunnel),
           mtu: forwardXWireGuardMTU(tunnelNeedsMimic(tunnel)),
+          variant: tunnel.wireguardVariant,
           nodes: Array.from(nodes.values()),
           links: Array.from(links.values()),
         });
@@ -3105,12 +3111,13 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     };
     const getCurrentHostForwardXWireGuardPlan = async (tunnel: any) => {
       if (!isForwardXWireGuardV2(tunnel)) return null;
-      if (!isAgentVersionAtLeast(String((host as any).agentVersion || ""), AGENT_FORWARDX_WIREGUARD_VERSION)) {
+      const minimumVersion = requiredForwardXWireGuardAgentVersion(tunnel.wireguardVariant);
+      if (!isAgentVersionAtLeast(effectiveAgentVersion, minimumVersion)) {
         const logKey = `wireguard-agent-version:${Number(host.id)}:${Number(tunnel?.id || 0)}`;
-        const message = `ForwardX V2 requires Agent v${AGENT_FORWARDX_WIREGUARD_VERSION} or newer`;
+        const message = `ForwardX V2 requires Agent v${minimumVersion} or newer`;
         if (tunnelRouteLogCache.get(logKey) !== message) {
           setBoundedMapValue(tunnelRouteLogCache, logKey, message, AGENT_DYNAMIC_CACHE_MAX);
-          appendPanelLog("warn", `[Tunnel] V2 waiting for Agent upgrade tunnel=${tunnel?.id || 0} host=${host.id} current=${(host as any).agentVersion || "-"} required=${AGENT_FORWARDX_WIREGUARD_VERSION}`);
+          appendPanelLog("warn", `[Tunnel] V2 waiting for Agent upgrade tunnel=${tunnel?.id || 0} host=${host.id} current=${effectiveAgentVersion || "-"} required=${minimumVersion}`);
         }
         return null;
       }

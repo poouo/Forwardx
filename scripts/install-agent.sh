@@ -70,7 +70,7 @@ configure_proxy() {
   esac
   export FORWARDX_INSTALL_MIMIC
   case "${FORWARDX_INSTALL_NGINX:-}" in
-    '') if [ "$ACTION" = install ]; then FORWARDX_INSTALL_NGINX=yes; else FORWARDX_INSTALL_NGINX=''; fi ;;
+    '') if [ "$ACTION" = install ]; then FORWARDX_INSTALL_NGINX=ask; else FORWARDX_INSTALL_NGINX=''; fi ;;
     1|true|TRUE|yes|YES|y|Y|on|ON) FORWARDX_INSTALL_NGINX=yes ;;
     0|false|FALSE|no|NO|n|N|off|OFF) FORWARDX_INSTALL_NGINX=no ;;
     ask) ;;
@@ -128,12 +128,12 @@ show_help() {
   --proxy URL        安装/运行/升级使用代理，例如 socks5h://127.0.0.1:1080
   --no-proxy         保存为直连；升级默认保留配置中的 proxyUrl
   --mimic y|n|ask    安装时自动安装/跳过 Mimic，ask 表示交互询问（默认）
-  --nginx y|n|ask    安装或跳过 Nginx (stream)，首次安装默认 y，升级沿用已保存的选择
+  --nginx y|n|ask    安装时自动安装/跳过 Nginx (stream)，ask 表示交互询问（默认）
 
 说明:
-  未指定 --mimic 时会询问是否安装 mimic UDP 混淆环境，默认 n，输入 Y 才会安装。
-  兼容 FORWARDX_INSTALL_MIMIC 环境变量，命令行参数优先；也支持 --mimic=y。
-  Nginx 也支持 FORWARDX_INSTALL_NGINX、--nginx=n。升级可用 --mimic y 补装。
+  安装时分别询问是否安装 Nginx 和 Mimic，回车或无交互终端时跳过。
+  支持 --nginx=y、--mimic=y。命令行参数优先于对应的 FORWARDX_INSTALL_NGINX、FORWARDX_INSTALL_MIMIC 环境变量。
+  已安装 Agent 可以用 fwxm agent tools install nginx 补装 Nginx。
 EOF
 }
 

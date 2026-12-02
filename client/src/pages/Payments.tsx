@@ -422,7 +422,7 @@ export default function Payments() {
       <div className="space-y-6">
         <div className="pearl-page-header flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">{translateText("支付对接")}</h1>
+            <h1 className="text-2xl font-bold tracking-tight">{translateText("支付对接")}</h1>
           </div>
           <Button onClick={save} disabled={updateConfig.isPending || isLoading}>
             {updateConfig.isPending ? <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}{translateText("保存配置")}</Button>

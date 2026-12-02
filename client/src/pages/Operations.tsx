@@ -76,7 +76,7 @@ export default function OperationsPage() {
     { title: t("当前在线主机"), value: `${online}/${hostCount}`, icon: Server, hint: t("实时状态，不随日期范围变化") },
   ];
   return <DashboardLayout><div className="w-full min-w-0 space-y-6">
-    <div className="pearl-page-header"><div><h1 className="text-xl font-semibold sm:text-2xl">{t("运维看板")}</h1><OperationsPeriodSummary {...dates} /><p className="mt-1 text-xs text-muted-foreground">{t("流量与财务汇总约每分钟更新")}</p></div>
+    <div className="pearl-page-header"><div><h1 className="text-2xl font-bold tracking-tight">{t("运维看板")}</h1><OperationsPeriodSummary {...dates} /><p className="mt-1 text-xs text-muted-foreground">{t("流量与财务汇总约每分钟更新")}</p></div>
       <div className="pearl-toolbar flex flex-wrap items-center gap-2">
         <OperationsRefreshSelect seconds={autoRefresh.seconds} onChange={autoRefresh.onChange} />
         <OperationsSettingsDialog />

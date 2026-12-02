@@ -36,6 +36,7 @@ import {
 } from "./userRepository";
 import { sqlBool } from "./repositoryUtils";
 import { pushAgentRefresh } from "../agentEvents";
+import { normalizeDynamicRateLimit, parseDynamicRateLimit } from "../../shared/dynamicRateLimit";
 import { getUserUsableTrafficBillingResourceIds } from "./trafficBillingRepository";
 import { getSetting, setSetting } from "./settingsRepository";
 import { pageResult, pageWindowForTotal, type PageRequest } from "../../shared/pagination";
@@ -43,7 +44,7 @@ import { withKeyedTaskLock, withTrafficBillingUserLock } from "../keyedTaskLock"
 import { normalizePlanTrafficMode, rulePlanTrafficMode, type PlanTrafficMode, type PlanTrafficEntitlement } from "../../shared/planTraffic";
 import { trafficAddonPurchaseTotals, validateTrafficAddonQuantity } from "../../shared/trafficAddonPurchase";
 import { MAX_PLAN_PURCHASE_AMOUNT_CENTS, planBillingCycles, planCyclePurchaseTotals, type RenewalPrice } from "../../shared/planPurchase";
-import { CHECK_IN_MB_BYTES, CHECK_IN_WEIGHT_TOTAL, DEFAULT_TRAFFIC_CHECK_IN_SETTINGS, trafficCheckInSettingsSchema, type TrafficCheckInSettings } from "../../shared/trafficCheckIn";
+import { CHECK_IN_MB_BYTES, DEFAULT_TRAFFIC_CHECK_IN_SETTINGS, trafficCheckInSettingsSchema, type TrafficCheckInSettings } from "../../shared/trafficCheckIn";
 import { TRPCError } from "@trpc/server";
 import {
   getUserForwardRuleIdsDisabledByAccess,
@@ -362,6 +363,7 @@ function buildPlanSnapshot(plan: any, customTerms?: SubscriptionTerms) {
     trafficLimit: customTerms?.trafficLimit ?? Number(plan?.trafficLimit || 0),
     trafficMode: normalizePlanTrafficMode(plan?.trafficMode),
     rateLimitMbps: Number(plan?.rateLimitMbps || 0),
+    dynamicRateLimit: parseDynamicRateLimit(plan?.dynamicRateLimit),
     maxRules: Number(plan?.maxRules ?? 20),
     maxConnections: Number(plan?.maxConnections ?? 2000),
     maxIPs: Number(plan?.maxIPs ?? 10),
@@ -383,6 +385,7 @@ function parsePlanSnapshot(value: unknown) {
       trafficLimit: Number(parsed.trafficLimit || 0),
       trafficMode: normalizePlanTrafficMode(parsed.trafficMode),
       rateLimitMbps: Number(parsed.rateLimitMbps || 0),
+      dynamicRateLimit: normalizeDynamicRateLimit(parsed.dynamicRateLimit),
       maxRules: Number(parsed.maxRules ?? 20),
       maxConnections: Number(parsed.maxConnections ?? 2000),
       maxIPs: Number(parsed.maxIPs ?? 10),
@@ -450,6 +453,7 @@ async function attachSubscriptionSnapshots<T extends { planId: number; planSnaps
       renewalPrices: snapshot?.customTerms?.renewalPrices ?? [],
       trafficMode: snapshot?.trafficMode ?? normalizePlanTrafficMode(subscription.trafficMode),
       rateLimitMbps: snapshot?.rateLimitMbps ?? subscription.rateLimitMbps,
+      dynamicRateLimit: snapshot?.dynamicRateLimit ?? normalizeDynamicRateLimit(subscription.dynamicRateLimit),
       maxRules: snapshot?.maxRules ?? subscription.maxRules,
       maxConnections: snapshot?.maxConnections ?? subscription.maxConnections,
       maxIPs: snapshot?.maxIPs ?? subscription.maxIPs,
@@ -1073,6 +1077,7 @@ export async function getActiveUserSubscriptions(userId?: number) {
         trafficLimit: subscriptionPlans.trafficLimit,
         trafficMode: subscriptionPlans.trafficMode,
         rateLimitMbps: subscriptionPlans.rateLimitMbps,
+        dynamicRateLimit: subscriptionPlans.dynamicRateLimit,
         maxRules: subscriptionPlans.maxRules,
         maxConnections: subscriptionPlans.maxConnections,
         maxIPs: subscriptionPlans.maxIPs,
@@ -2946,7 +2951,8 @@ export async function claimTrafficCheckIn(userId: number) {
     const eligible = await eligibleTrafficCheckInSubscriptions(userId, settings.planIds, now);
     if (!eligible.length) throw new TRPCError({ code: "FORBIDDEN", message: "没有符合签到条件的有效流量套餐" });
     const targets = settings.scope === "random" ? [eligible[crypto.randomInt(eligible.length)]] : eligible;
-    let roll = crypto.randomInt(CHECK_IN_WEIGHT_TOTAL);
+    const totalWeight = settings.tiers.reduce((total, tier) => total + tier.weight, 0);
+    let roll = crypto.randomInt(totalWeight);
     const tier = settings.tiers.find(tier => (roll -= tier.weight) < 0)!;
     const trafficBytes = crypto.randomInt(tier.minMb, tier.maxMb + 1) * CHECK_IN_MB_BYTES;
     const fixedExpiry = settings.validity.kind === "months" ? billingAddMonthsClamped(now, settings.validity.months) : null;
@@ -3906,7 +3912,20 @@ export async function releaseDiscountCode(id: number) {
   return rawAffectedRows(result) === 1;
 }
 
-export async function listPaymentOrders(limit = 100, userId?: number, selectedIds?: number[]) {
+function visiblePaymentOrderConditions(userId?: number, pendingOnly = false) {
+  const conditions = [isNull(paymentOrders.adminDismissedAt)];
+  if (userId !== undefined) conditions.push(eq(paymentOrders.userId, userId));
+  if (pendingOnly) {
+    conditions.push(eq(paymentOrders.status, "pending"));
+    conditions.push(sql`(${paymentOrders.expiresAt} IS NULL OR ${paymentOrders.expiresAt} > ${Math.floor(Date.now() / 1000)})`);
+  }
+  return conditions;
+}
+
+export async function listPaymentOrders(limit = 100, userId?: number, selectedIds?: number[], options?: {
+  pendingOnly?: boolean;
+  offset: number;
+}) {
   const db = await getDb();
   if (!db || selectedIds?.length === 0) return [];
   const base = db
@@ -3941,10 +3960,44 @@ export async function listPaymentOrders(limit = 100, userId?: number, selectedId
     })
     .from(paymentOrders)
     .leftJoin(users, eq(paymentOrders.userId, users.id));
-  const conditions = [isNull(paymentOrders.adminDismissedAt)];
-  if (userId !== undefined) conditions.push(eq(paymentOrders.userId, userId));
+  const conditions = visiblePaymentOrderConditions(userId, options?.pendingOnly);
   if (selectedIds) conditions.push(inArray(paymentOrders.id, selectedIds));
-  return base.where(and(...conditions)).orderBy(desc(paymentOrders.createdAt), desc(paymentOrders.id)).limit(limit);
+  const orders = base.where(and(...conditions)).orderBy(desc(paymentOrders.createdAt), desc(paymentOrders.id)).limit(limit);
+  return options ? orders.offset(options.offset) : orders;
+}
+
+async function countVisiblePaymentOrders(userId: number, pendingOnly?: boolean) {
+  const db = await getDb();
+  if (!db) return 0;
+  const [row] = await db.select({ count: sql<number>`COUNT(*)` }).from(paymentOrders)
+    .where(and(...visiblePaymentOrderConditions(userId, pendingOnly)));
+  return Number(row?.count || 0);
+}
+
+export function countUserPendingPaymentOrders(userId: number) {
+  return countVisiblePaymentOrders(userId, true);
+}
+
+type UserPaymentOrder = {
+  id: number;
+  outTradeNo: string;
+  amountCents: number;
+  currency: string;
+  status: string;
+  orderType: string;
+  paymentType: string;
+  provider: string;
+  payUrl: string | null;
+  qrCode: string | null;
+  expiresAt: Date | null;
+  createdAt: Date | null;
+};
+
+export async function listUserPaymentOrdersPage(userId: number, input: PageRequest & { pendingOnly?: boolean }) {
+  const total = await countVisiblePaymentOrders(userId, input.pendingOnly);
+  const window = pageWindowForTotal(input, total);
+  const items: UserPaymentOrder[] = await listPaymentOrders(window.pageSize, userId, undefined, { offset: window.offset, pendingOnly: input.pendingOnly });
+  return pageResult(items, total, window);
 }
 
 export async function updatePaymentOrder(outTradeNo: string, data: Partial<InsertPaymentOrder>) {
@@ -4087,6 +4140,19 @@ export async function listPaymentOrdersForMaintenance(statuses: string[], limit 
     .where(inArray(paymentOrders.status, statuses as any))
     .orderBy(sql`COALESCE(${paymentOrders.lastPaymentCheckAt}, 0)`, asc(paymentOrders.updatedAt))
     .limit(Math.max(1, Math.min(10000, limit)));
+}
+
+export async function listExpiredPendingPaymentOrders(now: number, userId?: number) {
+  const db = await getDb();
+  if (!db) return [];
+  return db.select({ outTradeNo: paymentOrders.outTradeNo }).from(paymentOrders)
+    .where(and(
+      eq(paymentOrders.status, "pending"),
+      sql`${paymentOrders.expiresAt} <= ${Math.floor(now / 1000)}`,
+      userId === undefined ? undefined : eq(paymentOrders.userId, userId),
+    ))
+    .orderBy(asc(paymentOrders.expiresAt), asc(paymentOrders.id))
+    .limit(10000);
 }
 
 /** Bounded, fair reconciliation; old/unsupported orders must not starve new payments. */

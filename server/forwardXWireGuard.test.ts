@@ -16,6 +16,7 @@ import {
   forwardXWireGuardMTU,
   isForwardXForwardxV3,
   isForwardXWireGuardV2,
+  requiredForwardXWireGuardAgentVersion,
 } from "./forwardXWireGuard";
 
 test("derives stable, valid X25519 WireGuard keys", () => {
@@ -67,6 +68,26 @@ test("keeps a private endpoint in the WireGuard peer plan", () => {
     links: [{ fromHostId: 3, toHostId: 2, endpointHost: "10.23.0.8", endpointPort: 61561 }],
   });
   assert.equal(plans.get(3)?.peers.find((peer) => peer.hostId === 2)?.endpointHost, "10.23.0.8");
+});
+
+test("only ForwardxWG plans carry the same four packet header bases on every node", () => {
+  const input = {
+    tunnelId: 21,
+    seed: "forwardxwg-test",
+    nodes: [{ hostId: 1 }, { hostId: 2, listenPort: 31000 }],
+    links: [{ fromHostId: 1, toHostId: 2, endpointHost: "192.0.2.10", endpointPort: 31000 }],
+  };
+  const standard = buildForwardXWireGuardPlans(input).get(1)!;
+  const forwardx = buildForwardXWireGuardPlans({ ...input, variant: "forwardxwg" });
+  const headers = forwardx.get(1)?.forwardxWGHeaders;
+  assert.ok(headers?.every((header) => header > 4 && (header & 0xffff) === 0));
+  assert.equal(new Set(headers).size, 4);
+  assert.deepEqual(headers, forwardx.get(2)?.forwardxWGHeaders);
+  assert.deepEqual(forwardx.get(1), { ...standard, forwardxWGHeaders: headers });
+  assert.equal(standard.forwardxWGHeaders, undefined);
+  assert.notDeepEqual(headers, buildForwardXWireGuardPlans({ ...input, tunnelId: 22, variant: "forwardxwg" }).get(1)?.forwardxWGHeaders);
+  assert.equal(requiredForwardXWireGuardAgentVersion(undefined), "2.2.154");
+  assert.equal(requiredForwardXWireGuardAgentVersion("forwardxwg"), "2.2.217");
 });
 
 test("keeps a private endpoint in the Mimic remote filter", () => {

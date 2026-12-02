@@ -6625,7 +6625,7 @@ function RulesContent() {
     <div className="space-y-6">
       <div className="pearl-page-header flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold sm:text-2xl">{translateText("转发规则")}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{translateText("转发规则")}</h1>
         </div>
         <div className="responsive-actions pearl-toolbar grid min-w-0 w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:justify-end">
           <Badge variant="outline" className="justify-center gap-1.5 px-3 py-1.5 text-xs">

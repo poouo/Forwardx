@@ -102,9 +102,11 @@ import {
   TUNNEL_PROTOCOLS,
   normalizeForwardXVersion,
   normalizeForwardProtocolSettings,
+  normalizeWireGuardVariant,
   type ForwardProtocolKey,
   type ForwardType,
   type TunnelProtocol,
+  type WireGuardVariant,
 } from "@shared/forwardTypes";
 import {
   trafficMultiplierFromInput,
@@ -156,6 +158,7 @@ type TunnelForm = {
   mode: TunnelProtocol;
   relayMode: TunnelRelayMode;
   forwardxVersion: "v1" | "v2" | "v3";
+  wireguardVariant: WireGuardVariant;
   connectionDirection: "forward" | "reverse";
   reverseConnectHost: string;
   reverseListenPort: number;
@@ -323,6 +326,7 @@ const defaultForm: TunnelForm = {
   mode: "forwardx",
   relayMode: "chain",
   forwardxVersion: "v1",
+  wireguardVariant: "standard",
   connectionDirection: "forward",
   reverseConnectHost: "",
   reverseListenPort: 0,
@@ -2784,6 +2788,7 @@ function TunnelsContent() {
       mode,
       relayMode: tunnelRelayFailoverSupported(mode) ? normalizeTunnelRelayMode(tunnel.relayMode) : "chain",
       forwardxVersion: normalizeForwardXVersion(tunnel.forwardxVersion),
+      wireguardVariant: normalizeWireGuardVariant(tunnel.wireguardVariant),
       connectionDirection: isReverseTunnel(tunnel) ? "reverse" : "forward",
       reverseConnectHost: String(tunnel.reverseConnectHost || ""),
       reverseListenPort: Number(tunnel.reverseListenPort || 0),
@@ -3182,6 +3187,7 @@ function TunnelsContent() {
         ? submitForm.relayMode
         : "chain",
       forwardxVersion,
+      wireguardVariant: forwardxVersion === "v2" ? submitForm.wireguardVariant : "standard" as const,
       ...forwardXV3Fields,
       certDomain: isNginxTunnelModeValue(submitForm.mode) ? certDomain || null : null,
       certPem: isNginxTunnelModeValue(submitForm.mode) ? certPem || null : null,
@@ -3516,32 +3522,58 @@ function TunnelsContent() {
   };
   const renderTunnelDirection = () => {
     if (user?.role !== "admin" || !supportsReverseTunnel(form.mode, form.forwardxVersion)) return null;
+    const v2 = form.mode === "forwardx" && form.forwardxVersion === "v2";
     const incompatibleTopology = !!(form.entryGroupId || form.exitGroupId || form.hopHostIds.length > 2 || form.loadBalanceEnabled);
     const reverse = isReverseTunnel(form);
     const entry = hosts?.find((host: any) => Number(host.id) === Number(form.entryHostId));
     return (
       <div className="space-y-2">
-        <Label>{translateText("连接方向")}</Label>
-        <Select value={form.connectionDirection} onValueChange={(value: "forward" | "reverse") => {
-          setForm((prev) => ({
-            ...prev,
-            connectionDirection: value,
-            udpOverTcp: value === "reverse" ? false : prev.udpOverTcp,
-          }));
-        }}>
-        <SelectTrigger>
-          <SelectValue>
-            <span className="block truncate sm:hidden">{reverse ? translateText("反向") : translateText("正向")}</span>
-            <span className="hidden truncate sm:block">
-              {reverse ? translateText("反向 · 出口主动连接入口") : translateText("正向 · 入口主动连接出口")}
-            </span>
-          </SelectValue>
-        </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="forward">{translateText("正向 · 入口主动连接出口")}</SelectItem>
-            <SelectItem value="reverse" disabled={incompatibleTopology}>{translateText("反向 · 出口主动连接入口")}</SelectItem>
-          </SelectContent>
-        </Select>
+        <div className={v2 ? "grid grid-cols-2 gap-3" : undefined}>
+          <div className="min-w-0 space-y-2">
+            <Label htmlFor="tunnel-direction">{translateText("连接方向")}</Label>
+            <Select value={form.connectionDirection} onValueChange={(value: "forward" | "reverse") => {
+              setForm((prev) => ({
+                ...prev,
+                connectionDirection: value,
+                udpOverTcp: value === "reverse" ? false : prev.udpOverTcp,
+              }));
+            }}>
+              <SelectTrigger id="tunnel-direction">
+                <SelectValue>
+                  <span className="block truncate sm:hidden">{reverse ? translateText("反向") : translateText("正向")}</span>
+                  <span className="hidden truncate sm:block">
+                    {reverse ? translateText("反向 · 出口主动连接入口") : translateText("正向 · 入口主动连接出口")}
+                  </span>
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="forward">{translateText("正向 · 入口主动连接出口")}</SelectItem>
+                <SelectItem value="reverse" disabled={incompatibleTopology}>{translateText("反向 · 出口主动连接入口")}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          {v2 && (
+            <div className="min-w-0 space-y-2">
+              <Label htmlFor="tunnel-wireguard-variant">{translateText("WireGuard 版本")}</Label>
+              <Select value={form.wireguardVariant} onValueChange={(value: WireGuardVariant) => {
+                setForm((prev) => ({ ...prev, wireguardVariant: value }));
+              }}>
+                <SelectTrigger id="tunnel-wireguard-variant">
+                  <SelectValue>
+                    {form.wireguardVariant === "forwardxwg" ? "ForwardxWG" : translateText("WireGuard 原版")}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="standard">{translateText("WireGuard 原版")}</SelectItem>
+                  <SelectItem value="forwardxwg">{translateText("ForwardxWG 混淆版")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+        </div>
+        {v2 && form.wireguardVariant === "forwardxwg" && (
+          <p className="text-xs text-muted-foreground">{translateText("ForwardxWG 需要链路内所有节点运行 Agent 2.2.217 或更高版本")}</p>
+        )}
         {incompatibleTopology && <p className="text-xs text-muted-foreground">{translateText("反向隧道仅支持单入口和单出口")}</p>}
         {reverse && (
           <>
@@ -4033,7 +4065,7 @@ function TunnelsContent() {
     <div className="space-y-6">
       <div className="pearl-page-header flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">{translateText("链路管理")}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{translateText("链路管理")}</h1>
         </div>
         <div className="responsive-actions grid min-w-0 w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:justify-end">
           <Badge variant="outline" className="justify-center gap-1.5 px-3 py-1.5 text-xs">

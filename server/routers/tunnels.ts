@@ -25,11 +25,11 @@ import {
   type HostPortReservation,
 } from "../portReservations";
 import { withKeyedTaskLock } from "../keyedTaskLock";
-import { normalizeForwardXVersion } from "../../shared/forwardTypes";
+import { normalizeForwardXVersion, normalizeWireGuardVariant, WIREGUARD_VARIANTS, type WireGuardVariant } from "../../shared/forwardTypes";
 import { AGENT_REVERSE_GOST_VERSION, isReverseTunnel, supportsReverseTunnel } from "../../shared/tunnelDirection";
 import { reverseGostCertificate } from "../reverseGostTunnel";
 import { clearReverseTunnelConnection, getReverseTunnelConnectionStatus } from "../reverseTunnelStatus";
-import { AGENT_FORWARDX_WIREGUARD_VERSION, isForwardXWireGuardV2 } from "../forwardXWireGuard";
+import { isForwardXWireGuardV2, requiredForwardXWireGuardAgentVersion } from "../forwardXWireGuard";
 import { normalizeForwardXV3Transport } from "../forwardXTransport";
 import { isAgentVersionAtLeast } from "../agentRouteUtils";
 import {
@@ -178,15 +178,17 @@ export function isExplicitListenPortRequest(
     && (explicitHint === true || (explicitHint === undefined && requestedPort !== currentPort));
 }
 
-async function requireForwardXWireGuardAgentVersions(hostIds: number[]) {
+async function requireForwardXWireGuardAgentVersions(hostIds: number[], variant: WireGuardVariant) {
+  const minimumVersion = requiredForwardXWireGuardAgentVersion(variant);
   const ids = Array.from(new Set(hostIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0)));
   const hosts = await Promise.all(ids.map(async (id) => ({ id, host: await db.getHostById(id) as any })));
   const unsupported = hosts.filter(({ host }) => (
-    !host || !isAgentVersionAtLeast(String(host.agentVersion || ""), AGENT_FORWARDX_WIREGUARD_VERSION)
+    !host || !isAgentVersionAtLeast(String(host.agentVersion || ""), minimumVersion)
   ));
   if (unsupported.length === 0) return;
   const labels = unsupported.map(({ id, host }) => host?.name || host?.ip || `主机 ${id}`).slice(0, 5);
-  throw new Error(`ForwardX V2 需要链路内所有 Agent 升级到 v${AGENT_FORWARDX_WIREGUARD_VERSION} 或更高版本：${labels.join("、")}`);
+  const protocol = variant === "forwardxwg" ? "ForwardxWG" : "ForwardX V2";
+  throw new Error(`${protocol} 需要链路内所有 Agent 升级到 v${minimumVersion} 或更高版本：${labels.join("、")}`);
 }
 
 async function requireMimicEnvironmentForHosts(hostIds: number[]) {
@@ -1020,6 +1022,7 @@ export const tunnelsRouter = router({
         mode: tunnelModeSchema.default("forwardx"),
         relayMode: tunnelRelayModeSchema.optional().default("chain"),
         forwardxVersion: forwardXVersionSchema.optional().default("v1"),
+        wireguardVariant: z.enum(WIREGUARD_VARIANTS).optional(),
         ...tunnelDirectionInputFields,
         ...forwardXV3InputFields,
         listenPort: z.number().int().min(0).max(65535).optional().default(0),
@@ -1054,6 +1057,7 @@ export const tunnelsRouter = router({
         try {
         const normalizedMode = normalizeTunnelMode(input.mode);
         const forwardxVersion = normalizedMode === "forwardx" ? normalizeForwardXVersion(input.forwardxVersion) : "v1";
+        const wireguardVariant = normalizeWireGuardVariant(forwardxVersion === "v2" ? input.wireguardVariant : undefined);
         const forwardXV3Options = normalizeForwardXV3Options(input, normalizedMode, forwardxVersion);
         const certDomain = normalizedMode === "nginx_stream" ? normalizeCertDomain((input as any).certDomain) : null;
         const nginxCert = normalizeNginxCertInput(input as any, normalizedMode === "nginx_stream");
@@ -1159,7 +1163,7 @@ export const tunnelsRouter = router({
             ...(hopHostIds || []),
             exitHostId,
             ...extraExitNodes.map((node) => node.hostId),
-          ]);
+          ], wireguardVariant);
         }
         if (relayMode === "failover" && normalizedMode === "forwardx") {
           const entryHostIds = await getTunnelEntryTestHostIds({
@@ -1208,6 +1212,7 @@ export const tunnelsRouter = router({
           mode: normalizedMode,
           relayMode,
           forwardxVersion,
+          wireguardVariant,
           ...reverseOptions,
           certDomain,
           certPem: nginxCert.certPem,
@@ -1286,6 +1291,7 @@ export const tunnelsRouter = router({
         mode: tunnelModeSchema.optional(),
         relayMode: tunnelRelayModeSchema.optional(),
         forwardxVersion: forwardXVersionSchema.optional(),
+        wireguardVariant: z.enum(WIREGUARD_VARIANTS).optional(),
         ...forwardXV3InputFields,
         listenPort: z.number().int().min(0).max(65535).optional(),
         ...tunnelDirectionInputFields,
@@ -1334,6 +1340,9 @@ export const tunnelsRouter = router({
         const nextForwardXVersion = nextModeForRuntime === "forwardx"
           ? normalizeForwardXVersion((input as any).forwardxVersion ?? (tunnel as any).forwardxVersion)
           : "v1";
+        const wireguardVariant = normalizeWireGuardVariant(nextForwardXVersion === "v2"
+          ? input.wireguardVariant ?? tunnel.wireguardVariant
+          : undefined);
         const referencedRules = await db.getForwardRulesByTunnel(input.id);
         const activeReferencedRuleCount = (referencedRules as any[]).filter((rule) => !dbBool(rule?.pendingDelete)).length;
         const primaryManagedTunnelRuleId = (referencedRules as any[])
@@ -1407,6 +1416,7 @@ export const tunnelsRouter = router({
           (data as any).forwardxVersion = nextForwardXVersion;
         }
         (data as any).relayMode = nextRelayMode;
+        (data as any).wireguardVariant = wireguardVariant;
         // V3 options are stored on the tunnel row and read by every entry rule
         // of that tunnel. Merge the persisted values for partial updates, and
         // clear them when the tunnel stops being a v3 ForwardX tunnel. An
@@ -1668,7 +1678,7 @@ export const tunnelsRouter = router({
             ...normalizedRequestedHopIds,
             exitHostId,
             ...extraExitNodes.map((node) => node.hostId),
-          ]);
+          ], wireguardVariant);
         }
         if (nextRelayMode === "failover" && nextModeForRuntime === "forwardx" && nextTunnelEnabled) {
           const entryHostIds = await getTunnelEntryTestHostIds({
@@ -1730,7 +1740,7 @@ export const tunnelsRouter = router({
           .some((key) => (data as any)[key] !== undefined && (data as any)[key] !== (tunnel as any)[key])
           || hopChanged
           || loadBalanceChanged;
-        let keyChanged = ["entryGroupId", "exitGroupId", "entryHostId", "exitHostId", "mode", "relayMode", "forwardxVersion", "certDomain", "certPem", "certKeyPem", "listenPort", "mimicPort", "rateLimitMbps", "isEnabled", "portRangeStart", "portRangeEnd", "networkType", "connectHost", ...reverseRuntimeKeys, ...tunnelRuntimeKeys, ...FORWARDX_V3_OPTION_KEYS].some((key) => (data as any)[key] !== undefined && (data as any)[key] !== (tunnel as any)[key]) || hopChanged || loadBalanceChanged;
+        let keyChanged = ["entryGroupId", "exitGroupId", "entryHostId", "exitHostId", "mode", "relayMode", "forwardxVersion", "wireguardVariant", "certDomain", "certPem", "certKeyPem", "listenPort", "mimicPort", "rateLimitMbps", "isEnabled", "portRangeStart", "portRangeEnd", "networkType", "connectHost", ...reverseRuntimeKeys, ...tunnelRuntimeKeys, ...FORWARDX_V3_OPTION_KEYS].some((key) => (data as any)[key] !== undefined && (data as any)[key] !== (tunnel as any)[key]) || hopChanged || loadBalanceChanged;
         const enabledChanged = (data as any).isEnabled !== undefined
           && dbBool((data as any).isEnabled) !== dbBool((tunnel as any).isEnabled);
         if (keyChanged) (data as any).isRunning = false;

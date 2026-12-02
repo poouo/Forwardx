@@ -193,16 +193,27 @@ test("long forwarding editors reserve header and footer height and scroll only t
   assert.match(users, /<DialogHeader>/);
 });
 
-test("metered resource editor keeps both switches inside its own scroll body", () => {
+test("purchase and renewal dialogs keep the discount row at its full content height", () => {
+  for (const [path, start] of [
+    ["pages/Store.tsx", "<Dialog open={!!selectedPlan}"],
+    ["pages/Subscriptions.tsx", "<Dialog open={!!renewingSub}"],
+  ]) {
+    const checkout = section(path, start, "<DialogFooter");
+    assert.match(checkout, /className="dialog-scroll-area[^\"]*\bauto-rows-max\b[^\"]*\boverflow-y-auto\b/, path);
+    assert.match(checkout, /折扣码（可选）[\s\S]*余额支付/, path);
+  }
+});
+
+test("metered resource editor keeps its switches inside its own scroll body", () => {
   const billing = section("components/TrafficBillingConfigManager.tsx", '<Dialog open={dialogOpen}', '</Dialog>');
   assert.match(billing, /<DialogContent[^\n]*grid-rows-\[auto_minmax\(0,1fr\)_auto\] overflow-hidden/);
   assert.match(billing, /grid min-h-0 min-w-0 touch-pan-y[^\"]*overflow-y-auto overscroll-contain pb-2/);
   const footer = billing.indexOf('<DialogFooter>');
-  for (const field of ['启用计费资源', '需要额外计费权限']) {
+  for (const field of ['启用计费资源', '需要额外计费权限', '动态限速']) {
     assert.ok(billing.indexOf(field) > 0 && billing.indexOf(field) < footer);
   }
   assert.equal((billing.match(/col-span-2 flex min-w-0 items-center justify-between gap-3 rounded-lg/g) || []).length, 2);
-  assert.equal((billing.match(/text-xs leading-5 text-muted-foreground/g) || []).length, 2);
+  assert.equal((billing.match(/text-xs leading-5 text-muted-foreground/g) || []).length, 3);
 });
 
 test("mobile dashboard pairs inbound/outbound cards and lays out personal consumption as two by two", () => {

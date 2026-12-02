@@ -55,7 +55,7 @@ export default function CustomSidebarPage({ pageId }: { pageId: string }) {
                 )}
               </div>
               <div className="min-w-0">
-                <h1 className="truncate text-xl font-bold tracking-tight sm:text-2xl">{page.name}</h1>
+                <h1 className="truncate text-2xl font-bold tracking-tight">{page.name}</h1>
                 <p className="mt-1 truncate text-xs text-muted-foreground" title={page.url}>{page.url}</p>
               </div>
             </div>

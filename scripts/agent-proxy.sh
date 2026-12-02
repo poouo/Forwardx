@@ -67,7 +67,7 @@ fwx_agent_proxy_args() {
   esac
   export FORWARDX_INSTALL_MIMIC
   case "${FORWARDX_INSTALL_NGINX:-}" in
-    '') if [ "$ACTION" = install ]; then FORWARDX_INSTALL_NGINX=yes; else FORWARDX_INSTALL_NGINX=''; fi ;;
+    '') if [ "$ACTION" = install ]; then FORWARDX_INSTALL_NGINX=ask; else FORWARDX_INSTALL_NGINX=''; fi ;;
     1|true|TRUE|yes|YES|y|Y|on|ON) FORWARDX_INSTALL_NGINX=yes ;;
     0|false|FALSE|no|NO|n|N|off|OFF) FORWARDX_INSTALL_NGINX=no ;;
     ask) ;;

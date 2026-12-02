@@ -10,10 +10,24 @@ import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { toast } from "@/lib/localizedToast";
 import { trpc } from "@/lib/trpc";
-import { CHECK_IN_WEIGHT_TOTAL, MAX_CHECK_IN_MONTHS, MAX_CHECK_IN_TIERS, MAX_CHECK_IN_TIER_MB, trafficCheckInSettingsSchema, type TrafficCheckInSettings } from "@shared/trafficCheckIn";
+import {
+  CHECK_IN_WEIGHT_SCALE,
+  DEFAULT_TRAFFIC_CHECK_IN_SETTINGS,
+  MAX_CHECK_IN_MONTHS,
+  MAX_CHECK_IN_TIERS,
+  MAX_CHECK_IN_TIER_MB,
+  MAX_CHECK_IN_TIER_WEIGHT,
+  trafficCheckInSettingsSchema,
+  trafficCheckInTierSchema,
+  type TrafficCheckInSettings,
+} from "@shared/trafficCheckIn";
 
 type PlanOption = { id: number; name: string };
-type TierDraft = { id: number; minMb: string; maxMb: string; percent: string };
+type TierDraft = { id: number; minMb: string; maxMb: string; weight: string };
+
+function toTierDraft(tier: TrafficCheckInSettings["tiers"][number], id: number): TierDraft {
+  return { id, minMb: String(tier.minMb), maxMb: String(tier.maxMb), weight: String(tier.weight / CHECK_IN_WEIGHT_SCALE) };
+}
 
 function TrafficCheckInSettingsForm({ settings, plans, onClose, onSave, pending }: {
   settings: TrafficCheckInSettings;
@@ -27,16 +41,13 @@ function TrafficCheckInSettingsForm({ settings, plans, onClose, onSave, pending 
   const [planIds, setPlanIds] = useState(() => settings.planIds.filter(id => plans.some(plan => plan.id === id)));
   const [validity, setValidity] = useState(settings.validity.kind);
   const [months, setMonths] = useState(String(settings.validity.kind === "months" ? settings.validity.months : 1));
-  const [tiers, setTiers] = useState<TierDraft[]>(() => settings.tiers.map((tier, id) => ({
-    id, minMb: String(tier.minMb), maxMb: String(tier.maxMb), percent: String(tier.weight / 100),
-  })));
+  const [tiers, setTiers] = useState(() => settings.tiers.map(toTierDraft));
   const nextTierId = useRef(tiers.length);
   const updateTier = (id: number, patch: Partial<TierDraft>) => setTiers(current => current.map(tier => tier.id === id ? { ...tier, ...patch } : tier));
   const tierValues = tiers.map(tier => ({
     minMb: Number(tier.minMb), maxMb: Number(tier.maxMb),
-    weight: /^\d+(?:\.\d{1,2})?$/.test(tier.percent) ? Math.round(Number(tier.percent) * 100) : 0,
+    weight: /^\d+(?:\.\d{1,2})?$/.test(tier.weight) ? Math.round(Number(tier.weight) * CHECK_IN_WEIGHT_SCALE) : 0,
   }));
-  const totalWeight = tierValues.reduce((total, tier) => total + tier.weight, 0);
   const parsed = trafficCheckInSettingsSchema.safeParse({
     enabled, scope, planIds, tiers: tierValues,
     validity: validity === "months" ? { kind: "months", months: Number(months) } : { kind: "cycle" },
@@ -88,8 +99,9 @@ function TrafficCheckInSettingsForm({ settings, plans, onClose, onSave, pending 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Label>{t("签到奖励档位")}</Label>
             <Button type="button" size="sm" variant="outline" disabled={tiers.length >= MAX_CHECK_IN_TIERS} onClick={() => {
-              const id = nextTierId.current++;
-              setTiers(current => [...current, { id, minMb: "", maxMb: "", percent: "" }]);
+              const firstTier = trafficCheckInTierSchema.safeParse(tierValues[0]);
+              const draft = toTierDraft(firstTier.success ? firstTier.data : DEFAULT_TRAFFIC_CHECK_IN_SETTINGS.tiers[0], nextTierId.current++);
+              setTiers(current => [...current, draft]);
             }}><Plus className="mr-1.5 h-4 w-4" />{t("添加档位")}</Button>
           </div>
           {tiers.map((tier, index) => <div key={tier.id} className="grid grid-cols-[repeat(3,minmax(0,1fr))_auto] items-end gap-2">
@@ -102,15 +114,15 @@ function TrafficCheckInSettingsForm({ settings, plans, onClose, onSave, pending 
               <Input id={`check-in-tier-${tier.id}-max`} type="number" min={1} max={MAX_CHECK_IN_TIER_MB} step={1} required value={tier.maxMb} onChange={event => updateTier(tier.id, { maxMb: event.target.value })} />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs" htmlFor={`check-in-tier-${tier.id}-percent`}>{t("概率 (%)")}</Label>
-              <Input id={`check-in-tier-${tier.id}-percent`} type="number" min={0.01} max={100} step={0.01} required value={tier.percent} onChange={event => updateTier(tier.id, { percent: event.target.value })} />
+              <Label className="text-xs" htmlFor={`check-in-tier-${tier.id}-weight`}>{t("权重")}</Label>
+              <Input id={`check-in-tier-${tier.id}-weight`} type="number" min={1 / CHECK_IN_WEIGHT_SCALE} max={MAX_CHECK_IN_TIER_WEIGHT} step={1 / CHECK_IN_WEIGHT_SCALE} required value={tier.weight} onChange={event => updateTier(tier.id, { weight: event.target.value })} />
             </div>
             <Button type="button" size="icon" variant="ghost" aria-label={t("删除第 {0} 档", [index + 1])} disabled={tiers.length === 1} onClick={() => setTiers(current => current.filter(row => row.id !== tier.id))}>
               <Trash2 className="h-4 w-4" />
             </Button>
           </div>)}
-          <p className={`text-xs ${totalWeight === CHECK_IN_WEIGHT_TOTAL ? "text-muted-foreground" : "text-destructive"}`}>
-            {t("档位概率合计 {0}%，须为 100%。", [totalWeight / 100])}
+          <p className="text-xs text-muted-foreground">
+            {t("先按权重抽取档位，再在该档位内随机抽取流量。权重相同的档位抽中概率相同。")}
           </p>
         </div>
         <div className="space-y-2">
@@ -127,7 +139,6 @@ function TrafficCheckInSettingsForm({ settings, plans, onClose, onSave, pending 
           </div>
         </div>
       </fieldset>
-      {!parsed.success && <p className="text-xs text-destructive">{t(parsed.error.issues[0].message)}</p>}
       <DialogFooter>
         <Button type="button" variant="outline" disabled={pending} onClick={onClose}>{t("取消")}</Button>
         <Button type="submit" disabled={!parsed.success || pending}>{t(pending ? "保存中..." : "保存")}</Button>

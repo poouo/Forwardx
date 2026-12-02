@@ -276,15 +276,17 @@ export function LinkSpeedTestButton({
       status?.download?.mbps || 0,
     ),
   );
+  const lastUploadSampleMs = samples.reduce(
+    (elapsed, sample) => sample.direction === "upload" ? sample.elapsedMs : elapsed,
+    0,
+  );
+  const downloadOffsetMs = Math.max(
+    lastUploadSampleMs,
+    status?.upload?.durationMs ?? phaseSeconds * 1000,
+  );
   const chart = samples.map((sample) => ({
     second: Number(
-      (
-        (sample.elapsedMs +
-          (sample.direction === "download"
-            ? (status?.duration || 10) * 1000
-            : 0)) /
-        1000
-      ).toFixed(2),
+      ((sample.elapsedMs + (sample.direction === "download" ? downloadOffsetMs : 0)) / 1000).toFixed(2),
     ),
     [sample.direction]: sample.mbps,
   }));
@@ -437,9 +439,16 @@ export function LinkSpeedTestButton({
             </div>
           </div>
           {status?.error && (
-            <p role="alert" className="text-sm text-destructive">
-              {t(status.error)}
-            </p>
+            <div className="space-y-1">
+              <p role="alert" className="text-sm text-destructive">
+                {t(status.error)}
+              </p>
+              {status.protocol === "tcp" && status.route.some((node) => node.transport === "ForwardX v2") && (
+                <p className="text-xs text-muted-foreground">
+                  {t("ForwardX V2 支持 TCP 和 UDP 测速，两种测速均通过 WireGuard 的 UDP 承载。")}
+                </p>
+              )}
+            </div>
           )}
           {query.error && (
             <p role="alert" className="text-sm text-destructive">

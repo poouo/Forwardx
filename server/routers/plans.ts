@@ -9,7 +9,8 @@ import { PLAN_DESCRIPTION_MAX_LENGTH } from "../../shared/planDescription";
 import { MAX_PRODUCT_STOCK } from "../../shared/productStock";
 import { PLAN_TRAFFIC_MODES } from "../../shared/planTraffic";
 import { trafficCheckInSettingsSchema } from "../../shared/trafficCheckIn";
-import { MAX_PLAN_PURCHASE_AMOUNT_CENTS, PLAN_BILLING_CYCLE_DAYS, planBillingCycles, readPlanCyclePrices, type PlanCyclePriceRule } from "../../shared/planPurchase";
+import { MAX_PLAN_ORDER_TIMEOUT_MINUTES, MAX_PLAN_PURCHASE_AMOUNT_CENTS, PLAN_BILLING_CYCLE_DAYS, planBillingCycles, readPlanCyclePrices, type PlanCyclePriceRule } from "../../shared/planPurchase";
+import { DEFAULT_DYNAMIC_RATE_LIMIT, normalizeDynamicRateLimit, parseDynamicRateLimit, validateDynamicRateLimit } from "../../shared/dynamicRateLimit";
 
 const cycleDays = z.number().refine(days => PLAN_BILLING_CYCLE_DAYS.some(cycle => cycle === days));
 
@@ -22,6 +23,7 @@ const planInput = z.object({
     z.object({ durationDays: cycleDays, kind: z.literal("percent"), pricePercent: z.number().min(1).max(100) }).strict(),
   ])).max(PLAN_BILLING_CYCLE_DAYS.length).optional(),
   stockLimit: z.number().int().min(0).max(MAX_PRODUCT_STOCK).optional(),
+  orderTimeoutMinutes: z.number().int().min(0).max(MAX_PLAN_ORDER_TIMEOUT_MINUTES).optional(),
   currency: z.string().trim().min(3).max(8).default("CNY"),
   durationDays: z.union([
     z.literal(30),
@@ -34,6 +36,13 @@ const planInput = z.object({
   trafficLimit: z.number().int().min(0).default(0),
   trafficMode: z.enum(PLAN_TRAFFIC_MODES).default("both"),
   rateLimitMbps: z.number().int().min(0).max(1_000_000).default(0),
+  dynamicRateLimit: z.object({
+    enabled: z.boolean().default(false),
+    triggerWindowMinutes: z.number().int().min(1).max(60).default(DEFAULT_DYNAMIC_RATE_LIMIT.triggerWindowMinutes),
+    triggerMbps: z.number().int().min(0).max(1_000_000).default(0),
+    limitMbps: z.number().int().min(1).max(1_000_000).default(DEFAULT_DYNAMIC_RATE_LIMIT.limitMbps),
+    releaseWindowMinutes: z.number().int().min(1).max(60).default(DEFAULT_DYNAMIC_RATE_LIMIT.releaseWindowMinutes),
+  }).optional(),
   maxRules: z.number().int().min(0).default(20),
   maxConnections: z.number().int().min(0).max(1_000_000).default(2000),
   maxIPs: z.number().int().min(0).max(100_000).default(10),
@@ -66,12 +75,20 @@ function serializeCyclePrices(durationDays: number, priceCents: number, cyclePri
 }
 
 async function updatePlan(input: z.infer<typeof planInput> & { id: number; syncExistingSubscribers: boolean }, actorId: number) {
-  const { id, hostIds, tunnelIds, forwardGroupIds, trafficAddons, syncExistingSubscribers, cyclePrices, ...data } = input;
+  const { id, hostIds, tunnelIds, forwardGroupIds, trafficAddons, syncExistingSubscribers, cyclePrices, orderTimeoutMinutes, dynamicRateLimit: inputDynamicRateLimit, ...data } = input;
+  const existingPlan = await db.getSubscriptionPlanById(id);
   const rules = cyclePrices ?? (data.durationDays === 30 ? readPlanCyclePrices((await db.getSubscriptionPlanById(id))?.cyclePrices) : []);
   const pricing = serializeCyclePrices(data.durationDays, data.priceCents, rules);
+  const dynamicRateLimit = inputDynamicRateLimit
+    ? normalizeDynamicRateLimit(inputDynamicRateLimit)
+    : parseDynamicRateLimit((existingPlan as any)?.dynamicRateLimit);
+  validateDynamicRateLimit(dynamicRateLimit, Number(data.rateLimitMbps) || 200);
   if (hostIds.length === 0 && tunnelIds.length === 0 && forwardGroupIds.length === 0) throw new Error("套餐至少需要绑定一个端口转发、隧道、转发链或转发组");
   if (!syncExistingSubscribers) await db.freezePlanSubscriberSnapshots(id);
-  const result = await db.updateSubscriptionPlan(id, { ...data, ...pricing, description: data.description || null, currency: data.currency.toUpperCase() } as any, hostIds, tunnelIds, forwardGroupIds, trafficAddons);
+  const result = await db.updateSubscriptionPlan(id, {
+    ...data, dynamicRateLimit: JSON.stringify(dynamicRateLimit), ...pricing, ...(orderTimeoutMinutes === undefined ? {} : { orderTimeoutMinutes }),
+    description: data.description || null, currency: data.currency.toUpperCase(),
+  } as any, hostIds, tunnelIds, forwardGroupIds, trafficAddons);
   if (syncExistingSubscribers) {
     const userIds = await db.syncPlanSubscribers(id);
     for (const userId of userIds) await refreshUserForwardEndpoints(userId, "plan-updated");
@@ -140,8 +157,11 @@ export const plansRouter = router({
       if (hostIds.length === 0 && tunnelIds.length === 0 && forwardGroupIds.length === 0) {
         throw new Error("套餐至少需要绑定一个端口转发、隧道、转发链或转发组");
       }
+      const dynamicRateLimit = normalizeDynamicRateLimit(data.dynamicRateLimit);
+      validateDynamicRateLimit(dynamicRateLimit, Number(data.rateLimitMbps) || 200);
       return db.createSubscriptionPlan({
         ...data,
+        dynamicRateLimit: JSON.stringify(dynamicRateLimit),
         ...serializeCyclePrices(data.durationDays, data.priceCents, cyclePrices),
         description: data.description || null,
         currency: data.currency.toUpperCase(),
@@ -160,6 +180,7 @@ export const plansRouter = router({
       if (!existing) throw new Error("套餐不存在");
       const current = Object.fromEntries(Object.keys(planInput.shape).filter(key => existing[key] !== undefined && existing[key] !== null).map(key => [key, existing[key]]));
       current.cyclePrices = Number(input.durationDays ?? existing.durationDays) === 30 ? readPlanCyclePrices(existing.cyclePrices) : [];
+      current.dynamicRateLimit = parseDynamicRateLimit(existing.dynamicRateLimit);
       const merged = planInput.parse({ ...current, ...input });
       return updatePlan({ ...merged, id: input.id, syncExistingSubscribers: input.syncExistingSubscribers }, ctx.user.id);
     })),

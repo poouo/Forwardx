@@ -376,7 +376,7 @@ function TrafficPieSection({
                 </PieChart>
               </ResponsiveContainer>
             </div>
-            <div className={cn("max-h-44 min-w-0 overflow-y-auto text-xs", wide && "sm:max-h-56")}>
+            <div className={cn("max-h-44 min-w-0 overflow-y-auto pe-2 text-xs [scrollbar-gutter:stable]", wide && "sm:max-h-56")}>
               {chartData.map((item, index) => (
                 <div
                   key={item.id}
@@ -673,7 +673,7 @@ function DashboardContent() {
     <div className="space-y-6">
       <div className="pearl-page-header">
         <div>
-          <h1 className="text-xl font-semibold sm:text-2xl">{translateText("仪表盘")}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{translateText("仪表盘")}</h1>
           <p className="mt-1 text-xs text-muted-foreground" title={stats?.summaryUpdatedAt ? translateText("上次更新：{0}", [new Date(stats.summaryUpdatedAt).toLocaleString(getFormatLocale())]) : undefined}>{translateText("统计约每分钟更新，余额与额度实时校验")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">

@@ -7,8 +7,10 @@ import DataSectionLoading from "@/components/DataSectionLoading";
 import BillingExportButton from "@/components/BillingExportButton";
 import PaymentCheckoutDialog from "@/components/PaymentCheckoutDialog";
 import PaymentFeeBreakdown from "@/components/PaymentFeeBreakdown";
-import type { CheckoutOrder } from "@/lib/paymentCheckout";
+import { PersistentPagination, usePersistentPageRequest, useServerPagination } from "@/components/PersistentPagination";
+import { paymentRemainingSeconds, type CheckoutOrder } from "@/lib/paymentCheckout";
 import { paymentStatusText } from "@/lib/paymentStatus";
+import { pollingInterval } from "@/lib/polling";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -78,7 +80,14 @@ export default function Wallet() {
   const { data: wallet, isLoading: walletLoading } = trpc.billing.me.useQuery(undefined, { placeholderData: (previousData) => previousData });
   const { data: ledger = [], isLoading: ledgerLoading } = trpc.billing.ledger.useQuery({ limit: 150 }, { placeholderData: (previousData) => previousData });
   const { data: billingFeatures } = trpc.billing.featureStatus.useQuery(undefined, { placeholderData: (previousData) => previousData });
-  const { data: paymentOrders = [], isLoading: paymentOrdersLoading } = trpc.payment.myOrders.useQuery({ limit: 50 }, { placeholderData: (previousData: any) => previousData });
+  const [pendingOnly, setPendingOnly] = useState(false);
+  const paymentPageRequest = usePersistentPageRequest("forwardx.wallet.payments.page");
+  const paymentPage = trpc.payment.myOrdersPage.useQuery({ page: paymentPageRequest.page, pageSize: 20, pendingOnly }, {
+    refetchInterval: pollingInterval("slow"),
+  });
+  const paymentPagination = useServerPagination(paymentPage.data?.items || [], paymentPage.data?.totalItems || 0, paymentPageRequest, {
+    pageSize: 20, isReady: !!paymentPage.data,
+  });
   const { data: paymentMethods = [] } = trpc.payment.availableMethods.useQuery(undefined, { placeholderData: (previousData) => previousData });
   const [rechargeOpen, setRechargeOpen] = useState(false);
   const [checkoutOrder, setCheckoutOrder] = useState<CheckoutOrder | null>(null);
@@ -92,12 +101,20 @@ export default function Wallet() {
       toast.success(translateText("充值订单已创建"));
       setRechargeOpen(false);
       utils.payment.myOrders.invalidate();
+      utils.payment.myOrdersPage.invalidate();
       utils.billing.ledger.invalidate();
       utils.billing.ledgerPage.invalidate();
       utils.billing.listTransactionsPage.invalidate();
       setCheckoutOrder(order || null);
     },
     onError: (error) => toast.error(error.message || translateText("创建订单失败")),
+  });
+  const resumeOrder = trpc.payment.resumeOrder.useMutation({
+    onSuccess: setCheckoutOrder,
+    onError: error => {
+      toast.error(translateText(error.message));
+      void utils.payment.myOrdersPage.invalidate();
+    },
   });
 
   const redeem = trpc.billing.redeem.useMutation({
@@ -124,7 +141,7 @@ export default function Wallet() {
       <div className="space-y-6">
         <div className="pearl-page-header flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">{translateText("账单中心")}</h1>
+            <h1 className="text-2xl font-bold tracking-tight">{translateText("账单中心")}</h1>
           </div>
           <Button onClick={openRecharge}>
             <CreditCard className="mr-2 h-4 w-4" />{translateText("自助充值")}</Button>
@@ -273,12 +290,24 @@ export default function Wallet() {
         </Card>
 
         <Card>
-          <CardHeader>
+          <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
             <CardTitle className="flex items-center gap-2">
               <CreditCard className="h-5 w-5" />{translateText("支付流水")}</CardTitle>
+            <Select value={pendingOnly ? "pending" : "all"} onValueChange={value => {
+              setPendingOnly(value === "pending");
+              paymentPageRequest.setPage(1);
+            }}>
+              <SelectTrigger className="w-auto min-w-28" aria-label={translateText("订单状态")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{translateText("全部订单")}</SelectItem>
+                <SelectItem value="pending">{translateText("待支付")}</SelectItem>
+              </SelectContent>
+            </Select>
           </CardHeader>
           <CardContent className="overflow-x-auto">
-            {paymentOrdersLoading ? (
+            {paymentPage.isPending ? (
               <DataSectionLoading label={translateText("正在加载支付流水")} />
             ) : (
             <Table>
@@ -293,7 +322,7 @@ export default function Wallet() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {paymentOrders.map((order: any) => (
+                {paymentPagination.items.map(order => (
                   <TableRow key={order.id}>
                     <TableCell className="font-mono text-xs">{order.outTradeNo}</TableCell>
                     <TableCell>
@@ -305,21 +334,23 @@ export default function Wallet() {
                       <Badge variant={order.status === "completed" || order.status === "paid" ? "default" : "secondary"}>
                         {paymentStatusText(order.status)}
                       </Badge>
-                      {order.status === "pending" && (order.payUrl || order.qrCode) && (!order.expiresAt || new Date(order.expiresAt).getTime() > Date.now()) && (
-                        <Button size="sm" variant="link" onClick={() => setCheckoutOrder(order)}>{translateText("继续支付")}</Button>
+                      {order.status === "pending" && (order.payUrl || order.qrCode) && paymentRemainingSeconds(order.expiresAt) !== 0 && (
+                        <Button size="sm" variant="link" disabled={resumeOrder.isPending}
+                          onClick={() => resumeOrder.mutate({ outTradeNo: order.outTradeNo })}>{translateText("继续支付")}</Button>
                       )}
                     </TableCell>
                     <TableCell>{dateText(order.createdAt)}</TableCell>
                   </TableRow>
                 ))}
-                {paymentOrders.length === 0 && (
+                {paymentPagination.items.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">{translateText("暂无支付流水")}</TableCell>
+                    <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">{translateText(pendingOnly ? "暂无待支付订单" : "暂无支付流水")}</TableCell>
                   </TableRow>
                 )}
               </TableBody>
             </Table>
             )}
+            <PersistentPagination pagination={paymentPagination} itemName={translateText("条记录")} />
           </CardContent>
         </Card>
 

@@ -368,7 +368,7 @@ function ProfileContent() {
     <div className="space-y-6">
       <div className="pearl-page-header flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <h1 className="text-xl font-bold tracking-tight sm:text-2xl">{translateText("个人资料")}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{translateText("个人资料")}</h1>
         </div>
         <Badge variant="outline" className="w-fit gap-1.5 px-3 py-1.5">
           <UserRound className="h-3.5 w-3.5" />

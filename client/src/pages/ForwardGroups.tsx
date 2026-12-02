@@ -1774,7 +1774,7 @@ export function ForwardGroupsContent({
           {embedded ? (
             <h2 className="text-lg font-semibold tracking-tight sm:text-xl">{pageTitle}</h2>
           ) : (
-            <h1 className="text-xl font-bold tracking-tight sm:text-2xl">{pageTitle}</h1>
+            <h1 className="text-2xl font-bold tracking-tight">{pageTitle}</h1>
           )}
           <p className="mt-1 text-xs text-muted-foreground sm:text-sm">
             {pageDescription}

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,7 +21,6 @@ import (
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
-	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
 const (
@@ -54,14 +54,15 @@ type wireGuardPeerSpec struct {
 }
 
 type wireGuardSpec struct {
-	TunnelID   int                 `json:"tunnelId"`
-	Generation int                 `json:"generation,omitempty"`
-	PrivateKey string              `json:"privateKey,omitempty"`
-	PublicKey  string              `json:"publicKey,omitempty"`
-	Address    string              `json:"address,omitempty"`
-	ListenPort int                 `json:"listenPort,omitempty"`
-	MTU        int                 `json:"mtu,omitempty"`
-	Peers      []wireGuardPeerSpec `json:"peers,omitempty"`
+	TunnelID          int                 `json:"tunnelId"`
+	Generation        int                 `json:"generation,omitempty"`
+	PrivateKey        string              `json:"privateKey,omitempty"`
+	PublicKey         string              `json:"publicKey,omitempty"`
+	Address           string              `json:"address,omitempty"`
+	ListenPort        int                 `json:"listenPort,omitempty"`
+	MTU               int                 `json:"mtu,omitempty"`
+	ForwardXWGHeaders []uint32            `json:"forwardxWGHeaders,omitempty"`
+	Peers             []wireGuardPeerSpec `json:"peers,omitempty"`
 }
 
 type wireGuardOutboundProxy struct {
@@ -165,7 +166,7 @@ type wireGuardRuntime struct {
 	spec              wireGuardSpec
 	signature         string
 	tunDevice         tun.Device
-	netstack          *netstack.Net
+	netstack          *wireGuardNetstack
 	device            *device.Device
 	peers             map[string]wireGuardPeerSpec
 	outbound          map[string]*wireGuardOutboundProxy
@@ -222,6 +223,9 @@ func normalizeWireGuardSpec(spec wireGuardSpec) (wireGuardSpec, error) {
 	if spec.MTU < 1200 || spec.MTU > 1420 {
 		return spec, fmt.Errorf("wireguard mtu %d is invalid", spec.MTU)
 	}
+	if err := validateForwardXWGHeaders(spec.ForwardXWGHeaders); err != nil {
+		return spec, err
+	}
 	seen := map[string]bool{}
 	peers := make([]wireGuardPeerSpec, 0, len(spec.Peers))
 	for _, peer := range spec.Peers {
@@ -267,6 +271,11 @@ func decodeWireGuardKey(value string) ([]byte, error) {
 func wireGuardSpecSignature(spec wireGuardSpec) string {
 	raw, _ := json.Marshal(spec)
 	return string(raw)
+}
+
+func wireGuardRuntimeIdentityChanged(previous, next wireGuardSpec) bool {
+	return previous.PrivateKey != next.PrivateKey || previous.Address != next.Address ||
+		previous.MTU != next.MTU || !slices.Equal(previous.ForwardXWGHeaders, next.ForwardXWGHeaders)
 }
 
 func wireGuardPeerMapByPublicKey(spec wireGuardSpec) map[string]wireGuardPeerSpec {
@@ -419,9 +428,13 @@ func newWireGuardRuntime(spec wireGuardSpec) (*wireGuardRuntime, error) {
 		return nil, err
 	}
 	address := netip.MustParseAddr(normalized.Address)
-	tunDevice, tnet, err := netstack.CreateNetTUN([]netip.Addr{address}, nil, normalized.MTU)
+	tnet, err := newWireGuardNetstack(address, normalized.MTU)
 	if err != nil {
 		return nil, fmt.Errorf("create wireguard netstack: %w", err)
+	}
+	bind := conn.NewDefaultBind()
+	if len(normalized.ForwardXWGHeaders) > 0 {
+		bind = &forwardXWGBind{Bind: bind, headers: [4]uint32(normalized.ForwardXWGHeaders)}
 	}
 	logger := &device.Logger{
 		Verbosef: device.DiscardLogf,
@@ -429,7 +442,7 @@ func newWireGuardRuntime(spec wireGuardSpec) (*wireGuardRuntime, error) {
 			logf("wireguard tunnel=%d "+format, append([]any{normalized.TunnelID}, args...)...)
 		},
 	}
-	dev := device.NewDevice(tunDevice, conn.NewDefaultBind(), logger)
+	dev := device.NewDevice(tnet, bind, logger)
 	if err := dev.IpcSet(wireGuardDeviceConfig(deviceSpec, true, nil)); err != nil {
 		dev.Close()
 		return nil, fmt.Errorf("configure wireguard: %w", err)
@@ -441,7 +454,7 @@ func newWireGuardRuntime(spec wireGuardSpec) (*wireGuardRuntime, error) {
 	runtime := &wireGuardRuntime{
 		spec:         normalized,
 		signature:    wireGuardSpecSignature(normalized),
-		tunDevice:    tunDevice,
+		tunDevice:    tnet,
 		netstack:     tnet,
 		device:       dev,
 		peers:        map[string]wireGuardPeerSpec{},
@@ -470,7 +483,7 @@ func (runtime *wireGuardRuntime) update(spec wireGuardSpec) error {
 	if runtime.closed {
 		return net.ErrClosed
 	}
-	if runtime.spec.PrivateKey != normalized.PrivateKey || runtime.spec.Address != normalized.Address || runtime.spec.MTU != normalized.MTU {
+	if wireGuardRuntimeIdentityChanged(runtime.spec, normalized) {
 		return errors.New("wireguard runtime identity changed")
 	}
 	signature := wireGuardSpecSignature(normalized)
@@ -667,8 +680,7 @@ func wireGuardRuntimeIdentityReplacementRequired(tunnelID int, expected *wireGua
 		return false
 	}
 	runtime.mu.RLock()
-	required := !runtime.closed &&
-		(runtime.spec.PrivateKey != normalized.PrivateKey || runtime.spec.Address != normalized.Address || runtime.spec.MTU != normalized.MTU)
+	required := !runtime.closed && wireGuardRuntimeIdentityChanged(runtime.spec, normalized)
 	runtime.mu.RUnlock()
 	wireGuardRuntimesMu.RUnlock()
 	return required
@@ -1076,20 +1088,20 @@ func stopWireGuardRuntimeInstanceIfUnused(tunnelID int, expected *wireGuardRunti
 	return claimed
 }
 
-func (runtime *wireGuardRuntime) peerAddress(peerID string) (net.IP, error) {
+func (runtime *wireGuardRuntime) peerAddress(peerID string) (netip.Addr, error) {
 	runtime.mu.RLock()
 	peer, ok := runtime.peers[strings.TrimSpace(peerID)]
 	closed := runtime.closed
 	runtime.mu.RUnlock()
 	if closed {
-		return nil, net.ErrClosed
+		return netip.Addr{}, net.ErrClosed
 	}
 	if !ok {
-		return nil, fmt.Errorf("wireguard peer %q is not configured", peerID)
+		return netip.Addr{}, fmt.Errorf("wireguard peer %q is not configured", peerID)
 	}
-	ip := net.ParseIP(peer.Address)
-	if ip == nil {
-		return nil, fmt.Errorf("wireguard peer %q address is invalid", peerID)
+	ip, err := netip.ParseAddr(peer.Address)
+	if err != nil || !ip.Is4() {
+		return netip.Addr{}, fmt.Errorf("wireguard peer %q address is invalid", peerID)
 	}
 	return ip, nil
 }
@@ -1099,7 +1111,7 @@ func (runtime *wireGuardRuntime) dialPeerTCP(ctx context.Context, peerID string,
 	if err != nil {
 		return nil, err
 	}
-	return runtime.netstack.DialContextTCP(ctx, &net.TCPAddr{IP: ip, Port: port})
+	return runtime.netstack.dialTCP(ctx, ip, port)
 }
 
 func (runtime *wireGuardRuntime) dialPeerUDP(peerID string, port int) (net.Conn, error) {
@@ -1107,7 +1119,7 @@ func (runtime *wireGuardRuntime) dialPeerUDP(peerID string, port int) (net.Conn,
 	if err != nil {
 		return nil, err
 	}
-	return runtime.netstack.DialUDP(nil, &net.UDPAddr{IP: ip, Port: port})
+	return runtime.netstack.dialUDP(ip, port)
 }
 
 func tuneWireGuardUDPConn(conn *net.UDPConn, bufferBytes int) {
@@ -1461,13 +1473,12 @@ func (runtime *wireGuardRuntime) ensureInboundProxy(refID string, tcpPort, udpPo
 		runtime.mu.Unlock()
 		return nil
 	}
-	localIP := net.ParseIP(runtime.spec.Address)
-	tcpLn, err := runtime.netstack.ListenTCP(&net.TCPAddr{IP: localIP, Port: tcpPort})
+	tcpLn, err := runtime.netstack.listenTCP(tcpPort)
 	if err != nil {
 		runtime.mu.Unlock()
 		return fmt.Errorf("wireguard tcp inbound listen %d: %w", tcpPort, err)
 	}
-	udpConn, err := runtime.netstack.ListenUDP(&net.UDPAddr{IP: localIP, Port: udpPort})
+	udpConn, err := runtime.netstack.listenUDP(udpPort)
 	if err != nil {
 		_ = tcpLn.Close()
 		runtime.mu.Unlock()

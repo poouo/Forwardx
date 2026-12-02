@@ -38,6 +38,7 @@ export function tunnelProbeTopologyKey(tunnel: any, hops: any[] = [], exitNodes:
     text(tunnel?.mode),
     normalizeTunnelRelayMode(tunnel?.relayMode),
     text(tunnel?.forwardxVersion),
+    ...(tunnel?.wireguardVariant === "forwardxwg" ? ["forwardxwg"] : []),
     Number(tunnel?.entryHostId || 0),
     Number(tunnel?.exitHostId || 0),
     Number(tunnel?.entryGroupId || 0),

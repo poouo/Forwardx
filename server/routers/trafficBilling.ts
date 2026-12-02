@@ -6,6 +6,7 @@ import { reconcileTrafficBillingAuthorization } from "../trafficBillingAuthoriza
 import { reorderProducts } from "../repositories/productOrder";
 import { PLAN_DESCRIPTION_MAX_LENGTH } from "../../shared/planDescription";
 import { MAX_PRODUCT_STOCK } from "../../shared/productStock";
+import { DEFAULT_DYNAMIC_RATE_LIMIT, normalizeDynamicRateLimit } from "../../shared/dynamicRateLimit";
 
 const resourceTypeSchema = z.enum(["host", "tunnel", "forward_group"]);
 
@@ -72,9 +73,19 @@ export const trafficBillingRouter = router({
       pricePerGbCents: z.number().int().min(0).max(100_000_000).optional(),
       pricePerGbMilliCents: z.number().int().min(0).max(100_000_000_000).optional(),
       multiplier: z.number().int().min(1).max(5000).optional(),
+      dynamicRateLimit: z.object({
+        enabled: z.boolean().default(false),
+        triggerWindowMinutes: z.number().int().min(1).max(60).default(DEFAULT_DYNAMIC_RATE_LIMIT.triggerWindowMinutes),
+        triggerMbps: z.number().int().min(0).max(1_000_000).default(0),
+        limitMbps: z.number().int().min(1).max(1_000_000).default(DEFAULT_DYNAMIC_RATE_LIMIT.limitMbps),
+        releaseWindowMinutes: z.number().int().min(1).max(60).default(DEFAULT_DYNAMIC_RATE_LIMIT.releaseWindowMinutes),
+      }).optional(),
     }))
     .mutation(async ({ input }) => {
-      const config = await db.upsertTrafficBillingConfig(input as any);
+      const config = await db.upsertTrafficBillingConfig({
+        ...input,
+        ...(input.dynamicRateLimit === undefined ? {} : { dynamicRateLimit: JSON.stringify(normalizeDynamicRateLimit(input.dynamicRateLimit)) }),
+      } as any);
       const reconciliation = await reconcileTrafficBillingAuthorization(
         `traffic-billing-config-saved-${input.resourceType}-${input.resourceId}`,
       );

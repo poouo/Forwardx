@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import express from "express";
 import { AGENT_VERSION } from "../shared/versions";
+import { AGENT_FORWARDX_WG_VARIANT_VERSION } from "./forwardXWireGuard";
 
 const directory = mkdtempSync(join(tmpdir(), "forwardx-reverse-test-"));
 process.env.DATABASE_TYPE = "sqlite";
@@ -86,9 +87,12 @@ async function agentPost(hostId: number, path: string, payload: unknown) {
   return result;
 }
 
-const heartbeat = (id: number, services: any[] = []) => agentPost(id, "heartbeat", {
-  agentVersion: AGENT_VERSION, forceReconcile: true, localState: { rules: [], tunnels: [], services },
+const heartbeat = (id: number, services: any[] = [], agentVersion = AGENT_VERSION) => agentPost(id, "heartbeat", {
+  agentVersion, forceReconcile: true, localState: { rules: [], tunnels: [], services },
 });
+
+const wireGuardPlan = (body: any) => [...(body.desiredState?.actions || []), ...(body.actions || [])]
+  .find((action) => Number(action.wireGuard?.tunnelId) === v2TunnelId)?.wireGuard;
 
 test("reverse allocation uses the entry's policy and keeps exit listeners private", async () => {
   const admin = tunnels.createCaller(context(1, "admin"));
@@ -118,10 +122,8 @@ test("reverse allocation uses the entry's policy and keeps exit listeners privat
 test("reverse V2 heartbeat assigns the public endpoint and keepalive to the exit peer", async () => {
   const entry = await heartbeat(11);
   const exit = await heartbeat(22);
-  const payload = (body: any) => [...(body.desiredState?.actions || []), ...(body.actions || [])]
-    .find((action) => Number(action.wireGuard?.tunnelId) === v2TunnelId)?.wireGuard;
-  const entryPlan = payload(entry);
-  const exitPlan = payload(exit);
+  const entryPlan = wireGuardPlan(entry);
+  const exitPlan = wireGuardPlan(exit);
   assert.ok(entryPlan && exitPlan);
   assert.ok(entryPlan.listenPort > 0);
   assert.equal(entryPlan.peers[0].endpointHost, undefined);
@@ -146,6 +148,30 @@ test("reverse V2 heartbeat assigns the public endpoint and keepalive to the exit
   assert.equal(state(tunnel), "reconnecting");
   await report(11, { latencyMs: 10 });
   assert.equal(state(tunnel), "connected");
+});
+
+test("an existing V2 tunnel switches packet formats after every Agent supports ForwardxWG", async () => {
+  const admin = tunnels.createCaller(context(1, "admin"));
+  const initial = await db.getTunnelById(v2TunnelId);
+  assert.equal(initial?.wireguardVariant, "standard");
+  await heartbeat(11, [], AGENT_FORWARDX_WG_VARIANT_VERSION);
+  await heartbeat(22, [], "2.2.216");
+  await assert.rejects(() => admin.update({ id: v2TunnelId, wireguardVariant: "forwardxwg" }), /ForwardxWG.*2\.2\.217.*host-22/);
+  assert.equal((await db.getTunnelById(v2TunnelId))?.wireguardVariant, "standard");
+
+  await heartbeat(22, [], AGENT_FORWARDX_WG_VARIANT_VERSION);
+  await admin.update({ id: v2TunnelId, wireguardVariant: "forwardxwg" });
+  assert.equal((await db.getTunnelById(v2TunnelId))?.wireguardVariant, "forwardxwg");
+  const entryPlan = wireGuardPlan(await heartbeat(11, [], AGENT_FORWARDX_WG_VARIANT_VERSION));
+  const exitPlan = wireGuardPlan(await heartbeat(22, [], AGENT_FORWARDX_WG_VARIANT_VERSION));
+  assert.equal(entryPlan.forwardxWGHeaders.length, 4);
+  assert.deepEqual(exitPlan.forwardxWGHeaders, entryPlan.forwardxWGHeaders);
+  assert.equal(entryPlan.listenPort, initial?.reverseListenPort);
+  assert.equal(wireGuardPlan(await heartbeat(22, [], "2.2.216")), undefined);
+
+  await admin.update({ id: v2TunnelId, wireguardVariant: "standard" });
+  assert.equal(wireGuardPlan(await heartbeat(11)).forwardxWGHeaders, undefined);
+  await heartbeat(22);
 });
 
 test("GOST reverse delivers only the public certificate and makes no exit port allocation", async (t) => {

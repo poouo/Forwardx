@@ -1221,7 +1221,7 @@ export default function AffiliatesPage({ admin = false }: { admin?: boolean }) {
       <div className="w-full min-w-0 space-y-6">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h1 className="text-2xl font-semibold tracking-tight">
+            <h1 className="text-2xl font-bold tracking-tight">
               {t(admin ? "推广管理" : "推广返佣")}
             </h1>
             <p className="mt-2 text-sm text-muted-foreground">

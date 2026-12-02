@@ -105,8 +105,8 @@ agent_install() {
   if [ "$#" -eq 0 ]; then
     read_agent_value '面板地址: ' panel || return 0
     read_agent_value 'Agent Token（隐藏输入）: ' token secret || return 0
-    read_agent_value '安装 Nginx (stream)？[Y/n]: ' choice || return 0
-    case "$choice" in '') choice=y ;; esac
+    read_agent_value '安装 Nginx (stream)？[y/N]: ' choice || return 0
+    case "$choice" in '') choice=n ;; esac
     args+=(--nginx "$choice")
     read_agent_value '安装 Mimic？[y/N]: ' choice || return 0
     case "$choice" in '') choice=n ;; esac
