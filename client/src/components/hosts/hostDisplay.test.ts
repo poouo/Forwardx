@@ -50,7 +50,7 @@ test("offline cards retain their metric layout with and without a last server sa
       const snapshot = render(compact, [{
         recordedAt, cpuUsage: 23, memoryUsage: 0, networkIn: 4096, networkSpeedIn: 1000, uptime: 86400,
       }]);
-      assert.ok(empty.includes(t("暂无监控数据")));
+      assert.doesNotMatch(empty, /暂无监控数据|No monitoring data/);
       assert.match(empty, />--<\/span>/);
       assert.doesNotMatch(empty, />0%<\/span>/);
       assert.equal((empty.match(/role="progressbar"/g) || []).length, 4);

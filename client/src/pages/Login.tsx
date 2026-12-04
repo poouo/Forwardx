@@ -150,12 +150,18 @@ function rememberLoginWelcome(user: any) {
 export default function Login() {
   const themeLogin = useThemeDefinition()?.manifest.views?.login;
   const themeCopy = (value: ThemeText | undefined, fallback: string) => themeText(value, getLanguage(), fallback);
-  const [location] = useLocation();
+  const [location, navigate] = useLocation();
   const search = useSearch();
   const [referralCode, setReferralCode] = useState("");
   useEffect(() => { captureAffiliateReferral(search); setReferralCode(getAffiliateReferral() || ""); }, [search]);
-  const initialMode = new URLSearchParams(location.split("?")[1] || "").get("mode") === "register" ? "register" : "login";
-  const [mode, setMode] = useState<Mode>(initialMode);
+  const mode: Mode = new URLSearchParams(search).get("mode") === "register" ? "register" : "login";
+  const setMode = (next: Mode) => {
+    const params = new URLSearchParams(search);
+    if (next === "register") params.set("mode", "register");
+    else params.delete("mode");
+    const query = params.toString();
+    navigate(query ? `${location}?${query}` : location, { replace: true });
+  };
   const [username, setUsername] = useState(() => mobileAuth.getUsername());
   const [password, setPassword] = useState(() => mobileAuth.getPassword());
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -193,11 +199,6 @@ export default function Login() {
     window.sessionStorage.removeItem(LOGIN_NOTICE_TOAST_KEY);
     toast.error(message);
   }, []);
-
-  useEffect(() => {
-    const nextMode = new URLSearchParams(location.split("?")[1] || "").get("mode") === "register" ? "register" : "login";
-    setMode(nextMode);
-  }, [location]);
 
   const utils = trpc.useUtils();
   const googleResultHandled = useRef(false);
@@ -324,6 +325,20 @@ export default function Login() {
     captchaAutoRequestKeyRef.current = key;
     requestCaptcha(captchaPurpose);
   }, [captchaChallenge, captchaCooldownUntil, captchaPurpose, captchaVisible, captchaResetKey, panelCaptchaUrl, hasMobilePanelUrl, requestCaptcha]);
+
+  useEffect(() => {
+    if (captchaPurpose !== "register" || !captchaVisible) return;
+    const refreshRestoredPage = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      ++captchaRequestIdRef.current;
+      captchaRequestPendingRef.current = false;
+      setCaptchaChallenge(null);
+      setCaptchaAnswer("");
+      setCaptchaResetKey(value => value + 1);
+    };
+    window.addEventListener("pageshow", refreshRestoredPage);
+    return () => window.removeEventListener("pageshow", refreshRestoredPage);
+  }, [captchaPurpose, captchaVisible]);
 
   useEffect(() => {
     if (!captchaChallenge || !captchaVisible) return;
@@ -577,7 +592,7 @@ export default function Login() {
         setShowPanelSettings(true);
         return;
       }
-      toast.error(msg === "CAPTCHA_INVALID" ? translateText("验证码错误或已过期，请重新输入") : msg || translateText("注册失败"));
+      toast.error(translateText(msg === "CAPTCHA_INVALID" ? "验证码错误或已过期，请重新输入" : msg || "注册失败"));
       setCaptchaAnswer("");
       setCaptchaChallenge(null);
       setCaptchaResetKey((value) => value + 1);

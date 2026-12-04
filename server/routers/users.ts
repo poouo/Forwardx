@@ -19,6 +19,7 @@ import { createAuthSession } from "../repositories/sessionRepository";
 import { isDevPanelMode } from "../devPanel";
 import { randomUUID } from "node:crypto";
 import { IMPERSONATION_TTL_SECONDS } from "../../shared/userImpersonation";
+import { deleteAccountWithRecords } from "../userDeletion";
 
 const DISPLAY_NAME_MAX_LENGTH = 24;
 
@@ -190,12 +191,10 @@ export const usersRouter = router({
         return db.getUserAvatarQuota(userId);
       }),
     delete: adminProcedure
-      .input(z.object({ userId: z.number() }))
+      .input(z.object({ userId: z.number().int().positive() }))
       .mutation(async ({ input, ctx }) => {
         if (input.userId === ctx.user.id) throw new Error("不能删除当前登录账户");
-        await db.deleteUserPermissions(input.userId);
-        clearLinkAccessScopeCache();
-        await db.deleteUser(input.userId);
+        await deleteAccountWithRecords(input.userId);
         console.info(`[Users] Deleted user userId=${input.userId} ${actorLabel(ctx)}`);
         return { success: true };
       }),

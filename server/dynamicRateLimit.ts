@@ -7,25 +7,23 @@ import {
   users,
 } from "../drizzle/schema";
 import {
-  DEFAULT_DYNAMIC_RATE_LIMIT,
   dynamicRateLimitTransition,
   parseDynamicRateLimit,
+  resolveDynamicRateLimitReleaseMbps,
+  resolveDynamicRateLimitTriggerMbps,
   type DynamicRateLimitConfig,
-  type DynamicRateLimitPolicy,
 } from "../shared/dynamicRateLimit";
 import * as db from "./db";
 import { getDb, queryRaw } from "./dbRuntime";
 import { quoteIdentifier } from "./dbCompat";
 import { pushAgentRefresh } from "./agentEvents";
 
-type Policy = DynamicRateLimitPolicy;
-
-function addPolicy(policies: Map<number, Policy>, userId: number, config: DynamicRateLimitConfig, fallbackMbps: number) {
+function addPolicy(policies: Map<number, DynamicRateLimitConfig>, userId: number, config: DynamicRateLimitConfig, fallbackMbps: number) {
   if (!config.enabled || userId <= 0) return;
-  const triggerMbps = config.triggerMbps || fallbackMbps || DEFAULT_DYNAMIC_RATE_LIMIT.triggerMbps;
+  const triggerMbps = resolveDynamicRateLimitTriggerMbps(config, fallbackMbps);
   if (config.limitMbps >= triggerMbps) return;
   const existing = policies.get(userId);
-  const releaseMbps = fallbackMbps || triggerMbps;
+  const releaseMbps = resolveDynamicRateLimitReleaseMbps(config);
   if (!existing) {
     policies.set(userId, { ...config, triggerMbps, releaseMbps });
     return;
@@ -40,11 +38,11 @@ function addPolicy(policies: Map<number, Policy>, userId: number, config: Dynami
   });
 }
 
-async function getDynamicRateLimitPolicies() {
+async function getDynamicRateLimitPolicies(now: number) {
   const connection = await getDb();
-  if (!connection) return new Map<number, Policy>();
-  const nowSec = Math.floor(Date.now() / 1000);
-  const policies = new Map<number, Policy>();
+  if (!connection) return new Map<number, DynamicRateLimitConfig>();
+  const nowSec = Math.floor(now / 1000);
+  const policies = new Map<number, DynamicRateLimitConfig>();
   const subscriptions = await connection.select({
     userId: userSubscriptions.userId,
     planSnapshot: userSubscriptions.planSnapshot,
@@ -127,10 +125,10 @@ async function refreshUserRules(userId: number) {
   for (const hostId of hostIds) if (hostId > 0) pushAgentRefresh(hostId, "dynamic-rate-limit", { urgent: true });
 }
 
-export async function reconcileDynamicRateLimits() {
+export async function reconcileDynamicRateLimits(now = Date.now()) {
   const connection = await getDb();
   if (!connection) return 0;
-  const policies = await getDynamicRateLimitPolicies();
+  const policies = await getDynamicRateLimitPolicies(now);
   const activeRows = await connection.select({ id: users.id }).from(users).where(eq(users.dynamicRateLimitActive, true));
   const userIds = Array.from(new Set([...policies.keys(), ...(activeRows as any[]).map((row: any) => Number(row.id))]));
   if (!userIds.length) return 0;
@@ -145,37 +143,43 @@ export async function reconcileDynamicRateLimits() {
   const changedAtByUser = new Map<number, number>((counters as any[]).map((row: any) => [Number(row.userId), row.dynamicRateLimitChangedAt ? new Date(row.dynamicRateLimitChangedAt).getTime() : 0]));
   const byWindow = new Map<number, number[]>();
   for (const [userId, policy] of policies) {
-    for (const windowMinutes of [policy.triggerWindowMinutes, policy.releaseWindowMinutes]) {
+    for (const windowMinutes of new Set([policy.triggerWindowMinutes, policy.releaseWindowMinutes])) {
       const ids = byWindow.get(windowMinutes) || [];
       ids.push(userId);
       byWindow.set(windowMinutes, ids);
     }
   }
   const averages = new Map<string, number>();
-  const now = Date.now();
   for (const [windowMinutes, ids] of byWindow) {
     const since = Math.floor((now - windowMinutes * 60_000) / 1000);
     const q = quoteIdentifier;
     const samples = await queryRaw<any>(
       `SELECT r.${q("userId")} AS ${q("userId")}, COALESCE(SUM(s.${q("bytesIn")} + s.${q("bytesOut")}), 0) AS ${q("bytes")}
          FROM ${q("traffic_stats")} s INNER JOIN ${q("forward_rules")} r ON r.${q("id")} = s.${q("ruleId")}
-        WHERE r.${q("userId")} IN (${ids.map(() => "?").join(",")}) AND s.${q("recordedAt")} >= ? GROUP BY r.${q("userId")}`,
-      [...ids, since],
-    ).catch(() => []);
+        WHERE r.${q("userId")} IN (${ids.map(() => "?").join(",")})
+          AND s.${q("recordedAt")} BETWEEN ? AND ? GROUP BY r.${q("userId")}`,
+      [...ids, since, Math.floor(now / 1000)],
+    );
     for (const row of samples) averages.set(`${windowMinutes}:${Number(row.userId)}`, (Number(row.bytes) || 0) * 8 / (windowMinutes * 60) / 1_000_000);
   }
   let changed = 0;
   for (const userId of userIds) {
     const policy = policies.get(userId);
     const wasActive = activeByUser.get(userId) === true;
-    const measurementWindow = wasActive ? policy?.releaseWindowMinutes : policy?.triggerWindowMinutes;
-    const rearmedAt = changedAtByUser.get(userId) || 0;
-    const triggerWindowReady = wasActive || !rearmedAt || !policy
-      || now - rearmedAt >= policy.triggerWindowMinutes * 60_000;
-    const nextActive = policy
-      ? dynamicRateLimitTransition({ active: wasActive, averageMbps: averages.get(`${measurementWindow}:${userId}`) || 0, policy, triggerWindowReady })
-      : false;
-    const nextLimit = nextActive ? policy!.limitMbps : 0;
+    let nextActive = false;
+    let nextLimit = 0;
+    if (policy) {
+      const measurementWindow = wasActive ? policy.releaseWindowMinutes : policy.triggerWindowMinutes;
+      const changedAt = changedAtByUser.get(userId) || 0;
+      nextActive = dynamicRateLimitTransition({
+        active: wasActive,
+        averageMbps: averages.get(`${measurementWindow}:${userId}`) || 0,
+        policy,
+        windowReady: (!wasActive || existingLimitByUser.get(userId) === policy.limitMbps)
+          && (!changedAt || now - changedAt >= measurementWindow * 60_000),
+      });
+      if (nextActive) nextLimit = policy.limitMbps;
+    }
     if (nextActive === wasActive && nextLimit === existingLimitByUser.get(userId)) continue;
     await db.updateUserTrafficSettings(userId, { dynamicRateLimitActive: nextActive, dynamicRateLimitMbps: nextLimit, dynamicRateLimitChangedAt: new Date(now) } as any);
     await refreshUserRules(userId);

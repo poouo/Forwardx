@@ -599,15 +599,13 @@ export default function HostCard({
         )}
 
         <div className="border-t border-border/30 pt-2">
-          {lastMetricDate ? (
+          {lastMetricDate && (
             <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 text-[11px] text-muted-foreground">
               <span>{translateText("最后上报")}</span>
               <time dateTime={lastMetricDate.toISOString()} className="tabular-nums">
                 {lastMetricDate.toLocaleString(getFormatLocale(), { hour12: false })}
               </time>
             </div>
-          ) : !latestMetric && (
-            <p className="mb-2 text-[11px] text-muted-foreground">{translateText("暂无监控数据")}</p>
           )}
           {compact ? (
             <div className="space-y-2">

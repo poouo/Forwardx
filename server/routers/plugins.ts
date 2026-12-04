@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { adminProcedure, publicProcedure, router } from "../_core/trpc";
+import { adminProcedure, protectedProcedure, publicProcedure, router } from "../_core/trpc";
 import * as pluginRepo from "../repositories/pluginRepository";
 
 const githubInstallSchema = z.object({
@@ -10,6 +10,8 @@ const githubInstallSchema = z.object({
 });
 
 export const pluginsRouter = router({
+  crispSupport: protectedProcedure.query(() => pluginRepo.getCrispSupportConfig()),
+
   live2dWidget: publicProcedure.query(async ({ ctx }) => {
     return pluginRepo.getLive2dWidgetRuntimeConfig(ctx.user?.role || null);
   }),

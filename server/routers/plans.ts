@@ -39,8 +39,9 @@ const planInput = z.object({
   dynamicRateLimit: z.object({
     enabled: z.boolean().default(false),
     triggerWindowMinutes: z.number().int().min(1).max(60).default(DEFAULT_DYNAMIC_RATE_LIMIT.triggerWindowMinutes),
-    triggerMbps: z.number().int().min(0).max(1_000_000).default(0),
+    triggerMbps: z.number().int().min(0).max(1_000_000).optional(),
     limitMbps: z.number().int().min(1).max(1_000_000).default(DEFAULT_DYNAMIC_RATE_LIMIT.limitMbps),
+    releaseMbps: z.number().int().min(0).max(1_000_000).optional(),
     releaseWindowMinutes: z.number().int().min(1).max(60).default(DEFAULT_DYNAMIC_RATE_LIMIT.releaseWindowMinutes),
   }).optional(),
   maxRules: z.number().int().min(0).default(20),
@@ -48,7 +49,8 @@ const planInput = z.object({
   maxIPs: z.number().int().min(0).max(100_000).default(10),
   isActive: z.boolean().default(true),
   isStoreVisible: z.boolean().default(true),
-  sortOrder: z.number().int().min(0).max(9999).default(0),
+  allowNewPurchase: z.boolean().optional(),
+  sortOrder: z.number().int().min(0).max(9999).optional(),
   hostIds: z.array(z.number().int().positive()).default([]),
   tunnelIds: z.array(z.number().int().positive()).default([]),
   forwardGroupIds: z.array(z.number().int().positive()).default([]),
@@ -79,9 +81,10 @@ async function updatePlan(input: z.infer<typeof planInput> & { id: number; syncE
   const existingPlan = await db.getSubscriptionPlanById(id);
   const rules = cyclePrices ?? (data.durationDays === 30 ? readPlanCyclePrices((await db.getSubscriptionPlanById(id))?.cyclePrices) : []);
   const pricing = serializeCyclePrices(data.durationDays, data.priceCents, rules);
-  const dynamicRateLimit = inputDynamicRateLimit
-    ? normalizeDynamicRateLimit(inputDynamicRateLimit)
-    : parseDynamicRateLimit((existingPlan as any)?.dynamicRateLimit);
+  const dynamicRateLimit = normalizeDynamicRateLimit({
+    ...parseDynamicRateLimit(existingPlan?.dynamicRateLimit),
+    ...inputDynamicRateLimit,
+  });
   validateDynamicRateLimit(dynamicRateLimit, Number(data.rateLimitMbps) || 200);
   if (hostIds.length === 0 && tunnelIds.length === 0 && forwardGroupIds.length === 0) throw new Error("套餐至少需要绑定一个端口转发、隧道、转发链或转发组");
   if (!syncExistingSubscribers) await db.freezePlanSubscriberSnapshots(id);
@@ -142,11 +145,15 @@ export const plansRouter = router({
     }),
   storeList: protectedProcedure.query(async ({ ctx }) => {
     if ((await db.getSetting("storeEnabled")) !== "true") return [];
-    const [plans, subscriptions] = await Promise.all([
-      db.listSubscriptionPlans(false), db.listStoreRenewalSubscriptions(ctx.user.id),
-    ]);
+    const subscriptions = await db.listStoreRenewalSubscriptions(ctx.user.id);
+    const byPlan = new Map<number, typeof subscriptions[number]>();
+    for (const subscription of subscriptions) {
+      const planId = Number(subscription.planId);
+      if (!byPlan.has(planId)) byPlan.set(planId, subscription);
+    }
+    const plans = await db.listSubscriptionPlans(false, [...byPlan.keys()]);
     return plans.map(plan => {
-      const subscription = subscriptions.find(sub => Number(sub.planId) === Number(plan.id));
+      const subscription = byPlan.get(Number(plan.id));
       return { ...db.planWithSubscriptionTerms(plan, subscription), renewalSubscriptionId: subscription?.id ?? null };
     });
   }),
@@ -178,7 +185,7 @@ export const plansRouter = router({
     .mutation(async ({ input, ctx }) => withKeyedTaskLock(`subscription-plan:${input.id}`, async () => {
       const existing = await db.getSubscriptionPlanById(input.id) as any;
       if (!existing) throw new Error("套餐不存在");
-      const current = Object.fromEntries(Object.keys(planInput.shape).filter(key => existing[key] !== undefined && existing[key] !== null).map(key => [key, existing[key]]));
+      const current = Object.fromEntries(Object.keys(planInput.shape).filter(key => key !== "sortOrder" && existing[key] !== undefined && existing[key] !== null).map(key => [key, existing[key]]));
       current.cyclePrices = Number(input.durationDays ?? existing.durationDays) === 30 ? readPlanCyclePrices(existing.cyclePrices) : [];
       current.dynamicRateLimit = parseDynamicRateLimit(existing.dynamicRateLimit);
       const merged = planInput.parse({ ...current, ...input });
@@ -235,7 +242,7 @@ export const plansRouter = router({
       if (!subscription?.planId) return null;
 
       // This list already checks ownership, visibility and the admin opt-in.
-      const adminSelfRenewal = subscription.source === "admin";
+      const adminSelfRenewal = subscription.source === "admin" && Boolean(subscription.allowSelfRenew);
       if (!adminSelfRenewal && (await db.getSetting("storeEnabled")) !== "true") return null;
       const plan = await db.getSubscriptionPlanById(Number(subscription.planId));
       if (!plan?.isActive || (!adminSelfRenewal && !plan.isStoreVisible)) return null;

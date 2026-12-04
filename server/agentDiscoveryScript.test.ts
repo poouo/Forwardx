@@ -60,10 +60,11 @@ test("bootstrap retries preserve identity, cache independent credentials and reu
   const shellPath = (value: string) => value.replace(/\\/g, "/");
   const key = "a".repeat(64), token = "b".repeat(64);
   const stateFile = path.join(config, "discovery.json");
-  const run = (mode = "", args: string[] = []) => spawnSync(bash!, ["-s", "--", key, ...args], {
+  const run = (mode = "", args: string[] = [], localInstaller = "") => spawnSync(bash!, ["-s", "--", key, ...args], {
     input: harness, encoding: "utf8", timeout: 15000,
     env: { ...env, PANEL_URL: "https://panel.example.test", TEST_DIR: shellPath(directory),
       TEST_MODE: mode, TEST_KEY: key, TEST_TOKEN: token, FORWARDX_AGENT_PROXY: "", FORWARDX_INSTALL_MIMIC: "ask",
+      FORWARDX_LOCAL_AGENT_INSTALLER: shellPath(localInstaller),
       FORWARDX_DISCOVERY_CONFIG_DIR: shellPath(config), FORWARDX_DISCOVERY_LEGACY_CONFIG_DIR: shellPath(path.join(directory, "legacy")) },
   });
   try {
@@ -100,5 +101,17 @@ test("bootstrap retries preserve identity, cache independent credentials and reu
     assert.match(fs.readFileSync(path.join(directory, "installed"), "utf8"), /install\|original-legacy-token\|/);
     assert.equal(fs.readFileSync(path.join(directory, "requests"), "utf8").trim().split(/\r?\n/).length, 3);
     if (process.platform !== "win32") assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600);
+
+    const localInstaller = path.join(directory, "bundled installer.sh");
+    fs.writeFileSync(localInstaller, 'printf "%s|%s\\n" "$1" "$2" >> "$TEST_DIR/bundled"\n');
+    const localRecovery = run("download-failure", [], localInstaller);
+    assert.equal(localRecovery.status, 0, localRecovery.stderr);
+    fs.rmSync(path.join(config, "config.json"));
+    fs.rmSync(stateFile);
+    const localEnrollment = run("download-failure", [], localInstaller);
+    assert.equal(localEnrollment.status, 0, localEnrollment.stderr);
+    assert.deepEqual(fs.readFileSync(path.join(directory, "bundled"), "utf8").trim().split(/\r?\n/), [
+      "upgrade|original-legacy-token", `install|${token}`,
+    ]);
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });

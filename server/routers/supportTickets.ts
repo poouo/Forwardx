@@ -48,22 +48,22 @@ export const supportTicketsRouter = router({
     return {
       enabled: settings.supportTicketsEnabled === "true",
       notificationsEnabled: settings.supportTicketNotificationsEnabled !== "false",
+      attachmentsEnabled: settings.supportTicketAttachmentsEnabled !== "false",
     };
   }),
   saveSettings: adminProcedure
-    .input(z.object({ enabled: z.boolean().optional(), notificationsEnabled: z.boolean().optional() })
-      .refine(input => input.enabled !== undefined || input.notificationsEnabled !== undefined))
+    .input(z.object({ enabled: z.boolean().optional(), notificationsEnabled: z.boolean().optional(), attachmentsEnabled: z.boolean().optional() })
+      .refine(input => input.enabled !== undefined || input.notificationsEnabled !== undefined || input.attachmentsEnabled !== undefined))
     .mutation(async ({ ctx, input }) => {
       await withDatabaseTransaction(async () => {
         if (input.enabled !== undefined) await setSetting("supportTicketsEnabled", String(input.enabled));
         if (input.notificationsEnabled !== undefined) await setSetting("supportTicketNotificationsEnabled", String(input.notificationsEnabled));
+        if (input.attachmentsEnabled !== undefined) await setSetting("supportTicketAttachmentsEnabled", String(input.attachmentsEnabled));
       });
-      appendPanelLog("info", `[Support] settings updated operator=${ctx.user.id} enabled=${input.enabled ?? "unchanged"} notificationsEnabled=${input.notificationsEnabled ?? "unchanged"}`);
+      appendPanelLog("info", `[Support] settings updated operator=${ctx.user.id} enabled=${input.enabled ?? "unchanged"} notificationsEnabled=${input.notificationsEnabled ?? "unchanged"} attachmentsEnabled=${input.attachmentsEnabled ?? "unchanged"}`);
       return { success: true };
     }),
-  status: protectedProcedure.query(async () => ({
-    enabled: await tickets.supportTicketsEnabled(),
-  })),
+  status: protectedProcedure.query(() => tickets.supportTicketStatus()),
   summary: procedure.query(({ ctx }) => tickets.supportTicketSummary(ctx.user)),
   services: procedure
     .input(

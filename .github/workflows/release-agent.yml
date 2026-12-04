@@ -35,6 +35,10 @@ jobs:
         with:
           node-version: "22"
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.1
+
       - name: Resolve release version
         id: release
         shell: bash
@@ -60,6 +64,21 @@ jobs:
       - name: Build Linux Agent binaries
         run: bash scripts/build-agent-release.sh
 
+      - name: Package portable Linux Agent installers
+        run: |
+          pnpm install --frozen-lockfile
+          bash scripts/package-agent-bundles.sh
+          test_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$test_dir"' EXIT
+          tar -xzf dist/agent/forwardx-agent-bundle-linux-amd64.tar.gz -C "$test_dir"
+          bundle="$test_dir/forwardx-agent-bundle-linux-amd64"
+          bash "$bundle/install.sh" --check
+          "$bundle/tools/jq" --version
+          "$bundle/bin/realm" --version
+          "$bundle/bin/forwardx-runtime-linux-amd64" -V
+          printf '\n' >> "$bundle/ARCH"
+          if bash "$bundle/install.sh" --check; then exit 1; fi
+
       - name: Upload Agent binaries to GitHub Release
         shell: bash
         env:
@@ -75,6 +94,9 @@ jobs:
             dist/agent/forwardx-fxp-linux-arm64
             dist/agent/forwardx-runtime-linux-amd64
             dist/agent/forwardx-runtime-linux-arm64
+            dist/agent/forwardx-agent-bundle-linux-amd64.tar.gz
+            dist/agent/forwardx-agent-bundle-linux-arm64.tar.gz
+            dist/agent/SHA256SUMS.agent-bundles
             dist/agent/SHA256SUMS
             dist/agent/THIRD_PARTY_NOTICES.md
             dist/agent/RUNTIME_LICENSE.txt

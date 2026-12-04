@@ -41,6 +41,7 @@ test("support conversations escape content and filenames and expose real downloa
   assert.match(html, /Customer &lt;&amp;&gt;/);
   assert.match(html, /&lt;unsafe&gt;\.log/);
   assert.doesNotMatch(html, /<script|<iframe|dangerouslySetInnerHTML/);
+  assert.match(html, /href="https:\/\/example\.com\/" target="_blank" rel="noopener noreferrer"/);
   assert.match(html, /overflow-wrap:anywhere/);
   assert.match(html, /<button[^>]*disabled=""/);
   const internal = renderToStaticMarkup(
@@ -51,6 +52,17 @@ test("support conversations escape content and filenames and expose real downloa
   );
   assert.match(internal, /内部备注/);
   assert.match(internal, /border-amber-500/);
+});
+
+test("ticket image links support query strings and surrounding punctuation without loading external images", () => {
+  const html = renderToStaticMarkup(<SupportTicketMessage
+    message={{ ...message, content: "截图（https://images.example.test/x(1).png?size=2&v=3）。 [图片](https://images.example.test/asset) data:image/png;base64,z javascript:alert(1) https://user:pass@hidden.example.test/img.png" }}
+    onDownload={() => {}}
+  />);
+  assert.match(html, /href="https:\/\/images\.example\.test\/x\(1\)\.png\?size=2&amp;v=3"/);
+  assert.match(html, /href="https:\/\/images\.example\.test\/asset"/);
+  assert.equal((html.match(/<a /g) || []).length, 2);
+  assert.doesNotMatch(html, /<img|href="(?:javascript|data):/);
 });
 test("support statuses, event timelines and staff-only labels translate into English", async () => {
   const previous = getLanguagePreference();

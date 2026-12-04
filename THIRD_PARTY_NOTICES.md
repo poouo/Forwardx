@@ -1,5 +1,10 @@
 # Third-Party Notices
 
+## Agent installation bundles
+
+- Realm 2.9.4, MIT. Bundles include the upstream Linux musl binary and `REALM_LICENSE.txt`. Source: <https://github.com/zhboner/realm/tree/v2.9.4>.
+- jq 1.8.2, MIT. Bundles include the upstream Linux binary and `JQ_LICENSE.txt`. Source: <https://github.com/jqlang/jq/tree/jq-1.8.2>.
+
 ## ForwardX runtime / GOST
 
 - Upstream: <https://github.com/go-gost/gost>, version 3.2.6.

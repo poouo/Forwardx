@@ -209,11 +209,11 @@ test("metered resource editor keeps its switches inside its own scroll body", ()
   assert.match(billing, /<DialogContent[^\n]*grid-rows-\[auto_minmax\(0,1fr\)_auto\] overflow-hidden/);
   assert.match(billing, /grid min-h-0 min-w-0 touch-pan-y[^\"]*overflow-y-auto overscroll-contain pb-2/);
   const footer = billing.indexOf('<DialogFooter>');
-  for (const field of ['启用计费资源', '需要额外计费权限', '动态限速']) {
+  for (const field of ['启用计费资源', '需要额外计费权限', '<DynamicRateLimitFields']) {
     assert.ok(billing.indexOf(field) > 0 && billing.indexOf(field) < footer);
   }
   assert.equal((billing.match(/col-span-2 flex min-w-0 items-center justify-between gap-3 rounded-lg/g) || []).length, 2);
-  assert.equal((billing.match(/text-xs leading-5 text-muted-foreground/g) || []).length, 3);
+  assert.equal((billing.match(/text-xs leading-5 text-muted-foreground/g) || []).length, 2);
 });
 
 test("mobile dashboard pairs inbound/outbound cards and lays out personal consumption as two by two", () => {

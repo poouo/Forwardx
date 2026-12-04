@@ -27,7 +27,7 @@ test("zero ports display as unlimited, not a zero-sized or null-null range, in b
 
 test("plan form accepts zero without clamping to one and removes the old 1024 cap", () => {
   const source = readFileSync("client/src/pages/Plans.tsx", "utf8");
-  assert.match(source, /连续端口数（0 为不限）/);
+  assert.match(source, /htmlFor="plan-port-count"[^\n]*连续端口数[^\n]*\n\s*<PlanFieldHint text=\{translateText\("0 为不限"\)\}/);
   assert.match(source, /min=\{0\} max=\{65535\} value=\{form.portCount\}/);
   assert.match(source, /portCount: Math.max\(0, Math.floor\(Number\(form.portCount \|\| 0\)\)\)/);
   for (const file of ["Users", "Subscriptions", "Billing"]) {

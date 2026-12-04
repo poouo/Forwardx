@@ -1,4 +1,4 @@
-import { APP_VERSION } from "./_core/systemRouter";
+import { APP_VERSION } from "../shared/versions";
 import { managementAsset } from "./managementAssets";
 import { FORWARDX_RUNTIME_VERSION } from "../shared/runtimeBuild";
 
@@ -12,6 +12,7 @@ function getPreviousReleaseVersion(version: string) {
 }
 
 type AgentInstallScriptOptions = {
+  localBundle?: boolean;
   githubAcceleratorEnabled?: boolean;
   githubAcceleratorUrl?: string | null;
   preferPanelInstall?: boolean;
@@ -60,6 +61,9 @@ export function generateInstallScript(defaultPanelUrl: string, options: AgentIns
     `PANEL_URL_DEFAULT=${shellQuote(defaultPanelUrl)}`,
     'PANEL_URL="${PANEL_URL:-$PANEL_URL_DEFAULT}"',
     `RELEASE_VERSION="\${FORWARDX_AGENT_RELEASE_VERSION:-${APP_VERSION}}"`,
+    options.localBundle
+      ? 'LOCAL_BUNDLE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"'
+      : 'LOCAL_BUNDLE_DIR=""',
     fallbackReleaseLine,
     `GITHUB_ACCELERATOR_DEFAULT_ENABLED="${defaultGithubAcceleratorEnabled ? "true" : "false"}"`,
     `GITHUB_ACCELERATOR_DEFAULT_URL=${shellQuote(defaultGithubAcceleratorUrl)}`,
@@ -762,6 +766,12 @@ export function generateInstallScript(defaultPanelUrl: string, options: AgentIns
     '  local ASSET="$1" DST="$2" LABEL="$3" ALLOW_FALLBACK="${4:-0}"',
     '  local CURRENT_RC=1 URL',
     '  DOWNLOADED_RELEASE_VERSION=""',
+    '  if [ -n "$LOCAL_BUNDLE_DIR" ]; then',
+    '    elf_binary_healthy "$LOCAL_BUNDLE_DIR/bin/$ASSET" || return 1',
+    '    install_bundle_binary "$LOCAL_BUNDLE_DIR/bin/$ASSET" "$DST" || return 1',
+    '    DOWNLOADED_RELEASE_VERSION="$RELEASE_VERSION"',
+    '    return 0',
+    '  fi',
     '  if download_current_release_binary "$ASSET" "$DST" "$LABEL"; then',
     '    return 0',
     '  else',
@@ -922,6 +932,16 @@ export function generateInstallScript(defaultPanelUrl: string, options: AgentIns
     '',
     '# ============ 安装依赖 ============',
     '',
+    'install_bundle_binary() {',
+    '  local SOURCE="$1" DEST="$2" STAGED',
+    '  mkdir -p "$(dirname "$DEST")" || return 1',
+    '  STAGED="$(mktemp "${DEST}.bundle.XXXXXX")" || return 1',
+    '  if install -m 0755 "$SOURCE" "$STAGED" && mv -f "$STAGED" "$DEST"; then return 0; fi',
+    '  rm -f "$STAGED"',
+    '  echo "[错误] 无法安装包内文件: $DEST" >&2',
+    '  return 1',
+    '}',
+    '',
     'install_conntrack_optional() {',
     '  if command -v conntrack >/dev/null 2>&1 && command -v sysctl >/dev/null 2>&1; then return 0; fi',
     '  echo "[信息] 安装来源流量采集依赖 conntrack / sysctl..."',
@@ -986,6 +1006,13 @@ export function generateInstallScript(defaultPanelUrl: string, options: AgentIns
     '',
     'install_deps() {',
     '  local -x NEEDRESTART_MODE=l',
+    '  if [ -n "$LOCAL_BUNDLE_DIR" ]; then',
+    '    if [ "$(command -v jq)" = "$LOCAL_BUNDLE_DIR/tools/jq" ]; then',
+    '      install_bundle_binary "$LOCAL_BUNDLE_DIR/tools/jq" /usr/local/bin/jq || return 1',
+    '    fi',
+    '    echo "[信息] 使用本机系统依赖和安装包内程序"',
+    '    return 0',
+    '  fi',
     '  echo "[步骤 1/6] 安装系统依赖..."',
     '  if command -v apt-get >/dev/null 2>&1; then',
     '    export DEBIAN_FRONTEND=noninteractive',
@@ -1041,6 +1068,13 @@ export function generateInstallScript(defaultPanelUrl: string, options: AgentIns
     '}',
     '',
     'install_realm() {',
+    '  if [ -n "$LOCAL_BUNDLE_DIR" ]; then',
+    '    local REALM_PATH=/usr/local/bin/realm',
+    '    if realm_binary_healthy "$REALM_PATH"; then return 0; fi',
+    '    realm_binary_healthy "$LOCAL_BUNDLE_DIR/bin/realm" || return 1',
+    '    install_bundle_binary "$LOCAL_BUNDLE_DIR/bin/realm" "$REALM_PATH"',
+    '    return',
+    '  fi',
     '  REALM_VERSION="$(resolve_realm_version)"',
     '  if is_musl_system; then',
     '    REALM_LIBC="musl"',
@@ -1295,6 +1329,12 @@ export function generateInstallScript(defaultPanelUrl: string, options: AgentIns
     "    fi",
     "    echo \"[警告] 已有 runtime 构建不匹配或不可用，正在重新安装: $RUNTIME_BIN（失败时保留旧文件）\"",
     "  fi",
+    '  if [ -n "$LOCAL_BUNDLE_DIR" ]; then',
+    '    local SOURCE="$LOCAL_BUNDLE_DIR/bin/forwardx-runtime-linux-$(detect_arch)"',
+    '    runtime_self_check "$SOURCE" || return 1',
+    '    install_bundle_binary "$SOURCE" "$RUNTIME_BIN"',
+    '    return',
+    '  fi',
     '  # Install only the pinned ForwardX source build. Do not silently reuse an upstream gost binary.',
     "  if is_enabled_value \"${FORWARDX_AGENT_PANEL_FIRST:-}\"; then",
     "    if install_runtime_from_panel; then",
@@ -1333,8 +1373,10 @@ export function generateInstallScript(defaultPanelUrl: string, options: AgentIns
     '',
     '  echo "[步骤 4/6] 安装 ForwardX Tunnel Runtime..."',
     '  FXP_RELEASE_VERSION="${DOWNLOADED_RELEASE_VERSION:-$RELEASE_VERSION}"',
-    '  RELEASE_VERSION="$FXP_RELEASE_VERSION" download_release_binary "forwardx-fxp-linux-${GO_ARCH}" "$FXP_BIN" "ForwardX FXP" "0" || \\',
+    '  if ! RELEASE_VERSION="$FXP_RELEASE_VERSION" download_release_binary "forwardx-fxp-linux-${GO_ARCH}" "$FXP_BIN" "ForwardX FXP" "0"; then',
+    '    [ -z "$LOCAL_BUNDLE_DIR" ] || return 1',
     '    echo "[警告] FXP 安装失败，加密隧道功能将不可用（iptables/realm/socat/gost 转发不受影响）"',
+    '  fi',
     '',
     '',
     '  return 0',
@@ -1636,11 +1678,13 @@ export function generateInstallScript(defaultPanelUrl: string, options: AgentIns
     '  if download_release_binary "forwardx-agent-linux-${GO_ARCH}" "$GO_AGENT_BIN" "Go Agent" "0"; then',
     '    FXP_RELEASE_VERSION="${DOWNLOADED_RELEASE_VERSION:-$RELEASE_VERSION}"',
     '    if ! RELEASE_VERSION="$FXP_RELEASE_VERSION" download_release_binary "forwardx-fxp-linux-${GO_ARCH}" "$FXP_BIN" "ForwardX FXP" "0"; then',
+    '      [ -z "$LOCAL_BUNDLE_DIR" ] || return 1',
     '      echo "[警告] FXP 资产下载失败，保留现有 runtime；本次升级不会删除可用的旧 FXP"',
     '    fi',
 
     '    install_deps',
     '    ensure_source_accounting',
+    ...(options.localBundle ? ['    install_realm || true'] : []),
     '    if [ "$FORWARDX_INSTALL_NGINX" = yes ]; then install_selected_nginx; fi',
     '    if [ "$FORWARDX_INSTALL_MIMIC" = yes ]; then prompt_install_mimic; fi',
     '    if ! install_runtime; then',
@@ -1697,6 +1741,10 @@ export function generateInstallScript(defaultPanelUrl: string, options: AgentIns
     '  echo "[INFO] SSH management: fwxm agent"',
     '}',
     'fwx_agent_proxy_args "$@" || exit 1',
+    ...(options.localBundle ? [
+      'case "$ACTION" in install) FORWARDX_INSTALL_NGINX=no ;; upgrade) FORWARDX_INSTALL_NGINX="" ;; *) exit 1 ;; esac',
+      'FORWARDX_INSTALL_MIMIC=no',
+    ] : []),
     'case "$ACTION" in',
     '  help) show_help; exit 0 ;;',
     '  install)',

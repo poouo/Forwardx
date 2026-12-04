@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { DynamicRateLimitFields } from "@/components/DynamicRateLimitFields";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -710,21 +711,8 @@ export default function TrafficBillingConfigManager({
             <div className="col-span-2">
               <PlanDescriptionEditor value={configForm.description} onChange={(description) => setConfigForm((current) => ({ ...current, description }))} />
             </div>
-            <div className="col-span-2 space-y-3 rounded-lg border border-border/60 p-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <Label>{translateText("动态限速")}</Label>
-                  <p className="mt-1 text-xs leading-5 text-muted-foreground">{translateText("触发后临时限速，低于原有带宽并持续达到解除窗口后恢复原限速。")}</p>
-                </div>
-                <Switch checked={configForm.dynamicRateLimit.enabled} onCheckedChange={(enabled) => setConfigForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, enabled } }))} />
-              </div>
-              {configForm.dynamicRateLimit.enabled && <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-2"><Label>{translateText("触发窗口（分钟）")}</Label><Input type="number" min={1} max={60} value={configForm.dynamicRateLimit.triggerWindowMinutes} onChange={(event) => setConfigForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, triggerWindowMinutes: Number(event.target.value) } }))} /></div>
-                <div className="space-y-2"><Label>{translateText("触发带宽（Mbps）")}</Label><Input type="number" min={0} max={1000000} value={configForm.dynamicRateLimit.triggerMbps || ""} placeholder="跟随原限速" onChange={(event) => setConfigForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, triggerMbps: Number(event.target.value) || 0 } }))} /></div>
-                <div className="space-y-2"><Label>{translateText("触发后限速（Mbps）")}</Label><Input type="number" min={1} max={1000000} value={configForm.dynamicRateLimit.limitMbps} onChange={(event) => setConfigForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, limitMbps: Number(event.target.value) || 0 } }))} /></div>
-                <div className="space-y-2"><Label>{translateText("解除窗口（分钟）")}</Label><Input type="number" min={1} max={60} value={configForm.dynamicRateLimit.releaseWindowMinutes} onChange={(event) => setConfigForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, releaseWindowMinutes: Number(event.target.value) } }))} /></div>
-              </div>}
-            </div>
+            <DynamicRateLimitFields className="col-span-2" value={configForm.dynamicRateLimit}
+              onChange={(patch) => setConfigForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, ...patch } }))} />
             <div className="col-span-2 flex min-w-0 items-center justify-between gap-3 rounded-lg border border-border/50 bg-muted/20 p-3">
               <div className="min-w-0 flex-1">
                 <Label className="text-sm">{translateText("启用计费资源")}</Label>

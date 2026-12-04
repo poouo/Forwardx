@@ -106,6 +106,45 @@ test("administrators edit an individual subscription and both balance renewal en
   assert.equal(await billing.getUserBalance(2), 525);
 });
 
+test("existing-subscriber plans remain renewable by the assigned account only", async () => {
+  const { plansRouter } = await import("./routers/plans");
+  const { billingRouter } = await import("./routers/billing");
+  const context = (id: number, role: "admin" | "user") => ({ user: { id, role, username: `stock-${id}` }, req: { headers: {}, socket: {} }, res: {} } as any);
+  const admin = plansRouter.createCaller(context(1, "admin"));
+  const owner = plansRouter.createCaller(context(2, "user"));
+  const outsider = plansRouter.createCaller(context(3, "user"));
+  const wallet = billingRouter.createCaller(context(2, "user"));
+  const outsiderWallet = billingRouter.createCaller(context(3, "user"));
+  const plan = await admin.create({ name: "Private subscriber plan", priceCents: 100, portCount: 2, hostIds: [1], allowNewPurchase: false });
+  assert.ok(plan && !plan.allowNewPurchase);
+  const sub = await admin.assign({ userId: 2, planId: plan.id });
+  assert.equal((await owner.storeList()).find(row => row.id === plan.id)?.renewalSubscriptionId, sub.subscriptionId);
+  assert.ok((await owner.renewalPlan({ subscriptionId: sub.subscriptionId }))?.id === plan.id);
+  assert.ok(!(await outsider.storeList()).some(row => row.id === plan.id));
+  assert.equal(await outsider.renewalPlan({ subscriptionId: sub.subscriptionId }), null);
+  await assert.rejects(() => outsiderWallet.purchasePlanWithBalance({ planId: plan.id }), /套餐不可购买/);
+  await assert.rejects(() => outsiderWallet.purchasePlanWithBalance({ planId: plan.id, subscriptionId: sub.subscriptionId }), /无权/);
+  assert.equal((await wallet.purchasePlanWithBalance({ planId: plan.id })).subscriptionId, sub.subscriptionId);
+  assert.equal(await billing.getUserBalance(2), 900);
+  const redeemed = await billing.applySubscriptionToUser(4, plan.id, "redeem");
+  const redeemedOwner = billingRouter.createCaller(context(4, "user"));
+  assert.equal((await redeemedOwner.purchasePlanWithBalance({ planId: plan.id })).subscriptionId, redeemed.subscriptionId);
+  await billing.cancelUserSubscription(sub.subscriptionId);
+  assert.ok(!(await owner.storeList()).some(row => row.id === plan.id));
+  await assert.rejects(() => wallet.purchasePlanWithBalance({ planId: plan.id }), /套餐不可购买/);
+});
+
+test("creating the same normalized discount code returns a friendly conflict", async () => {
+  try {
+    await billing.createDiscountCode({ code: "DUPE-DISCOUNT", discountType: "amount", discountValue: 25 });
+    await assert.rejects(() => billing.createDiscountCode({ code: " dupe-discount ", discountType: "amount", discountValue: 50 }),
+      { code: "CONFLICT", message: "该折扣码已存在，请更换折扣码" });
+    assert.equal((await billing.getDiscountCodeByCode("DUPE-DISCOUNT"))?.discountValue, 25);
+  } finally {
+    await runtime.executeRaw("DELETE FROM discount_codes WHERE code = ?", ["DUPE-DISCOUNT"]);
+  }
+});
+
 test("multi-period first balance purchase and renewal charge the total but allocate one entitlement", async () => {
   const cyclePrices = [{ durationDays: 90, kind: "fixed", priceCents: 160 }] as const;
   await runtime.executeRaw("UPDATE subscription_plans SET stockLimit = 1, cyclePrices = ?, trafficLimit = 1000000 WHERE id = 1", [JSON.stringify(cyclePrices)]);

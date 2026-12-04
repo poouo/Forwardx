@@ -14,6 +14,7 @@ import MotionPolicy from "./components/MotionPolicy";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import PersonalizationLayer from "./components/PersonalizationLayer";
 import Live2DWidgetHost from "./components/plugins/Live2DWidgetHost";
+import CrispSupportWidget from "./components/plugins/CrispSupportWidget";
 import DashboardLayout from "./components/DashboardLayout";
 import RoutePage, { RoutePagePlaceholder } from "./components/RoutePage";
 import { resolveClientRoute, type ClientPage } from "@shared/clientRoutes";
@@ -213,6 +214,7 @@ function App() {
                 <SeamlessMigrationGate>
                   <PersonalizationLayer />
                   <Live2DWidgetHost />
+                  <CrispSupportWidget />
                   <Toaster />
                   <RuleTaskNotifications />
                   <SetupGate />

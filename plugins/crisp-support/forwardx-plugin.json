@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "id": "crisp-support",
+  "name": "Crisp 在线客服",
+  "version": "1.0.0",
+  "description": "在 ForwardX 面板中添加随主题变化的在线客服浮窗。",
+  "detailsMarkdown": "启用插件并填写 Crisp Website ID 后，已登录用户可点击在线客服入口。浮窗外壳跟随面板的明暗主题，聊天内容由对应 Crisp 工作区提供。",
+  "author": "ForwardX",
+  "license": "AGPL-3.0-only",
+  "repository": "https://github.com/poouo/Forwardx",
+  "homepage": "https://crisp.chat/",
+  "tags": [
+    "support",
+    "chat",
+    "crisp"
+  ],
+  "permissions": [
+    "ui:widget",
+    "ui:settings"
+  ],
+  "extensionPoints": [
+    "ui.widget",
+    "settings.panel"
+  ],
+  "settingsSchema": [
+    {
+      "key": "websiteid",
+      "label": "Crisp Website ID",
+      "type": "text",
+      "required": true,
+      "description": "在 Crisp 的工作区设置中复制 Website ID。填写 ID 即可。"
+    },
+    {
+      "key": "dock",
+      "label": "停靠位置",
+      "type": "select",
+      "defaultValue": "right",
+      "options": [
+        {
+          "value": "left",
+          "label": "左侧"
+        },
+        {
+          "value": "right",
+          "label": "右侧"
+        }
+      ]
+    }
+  ],
+  "logo": "data:image/webp;base64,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"
+}

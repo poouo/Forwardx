@@ -954,6 +954,9 @@ async function finalizePaidOrder(outTradeNo: string) {
 
   try {
     await withTrafficBillingUserLock(order.userId, () => db.withDatabaseTransaction(async () => {
+      if (order.orderType !== "test" && !await db.getUserById(order.userId)) {
+        throw new Error("paid order owner no longer exists; administrator reconciliation required");
+      }
       if (order.orderType === "plan" && !order.planId) throw new Error("paid plan no longer exists; administrator reconciliation required");
       if (order.planId) {
         const existingSubscription = await db.getUserSubscriptionByPaymentOrderNo(outTradeNo);

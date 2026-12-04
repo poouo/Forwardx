@@ -23,7 +23,7 @@ export function PlanTrafficModeBadge({ mode }: { mode?: unknown }) {
 export function PlanTrafficModeField({ value, onChange }: { value: PlanTrafficMode; onChange: (value: PlanTrafficMode) => void }) {
   const description = usage[value];
   return <div className="space-y-2">
-    <Label htmlFor="plan-traffic-mode">{t("流量计算方式")}</Label>
+    <Label htmlFor="plan-traffic-mode" className="flex min-h-5 items-center">{t("流量计算方式")}</Label>
     <Select value={value} onValueChange={value => onChange(normalizePlanTrafficMode(value))}>
       <SelectTrigger id="plan-traffic-mode" className="w-full" aria-describedby={description ? "plan-traffic-mode-help" : undefined}><SelectValue /></SelectTrigger>
       <SelectContent>

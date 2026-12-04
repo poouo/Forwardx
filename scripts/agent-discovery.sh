@@ -30,11 +30,16 @@ cleanup() { rm -f "$WORK/auth" "$WORK/payload" "$WORK/response" "$WORK/state" "$
 trap cleanup EXIT
 STATE="$CONFIG_DIR/discovery.json"
 AGENT_TOKEN=''
+INSTALL_ACTION=install
+INSTALLER="$WORK/install.sh"
 # An already configured machine must keep its original identity and rules.
 for file in "$CONFIG_DIR/config.json" "$LEGACY_CONFIG_DIR/config.json"; do
   if [ -f "$file" ] && [ "$(jq -r '.panelUrl // empty' "$file")" = "$PANEL_URL" ]; then
     AGENT_TOKEN="$(jq -r '.token // empty' "$file")"
-    [ -z "$AGENT_TOKEN" ] || break
+    if [ -n "$AGENT_TOKEN" ]; then
+      [ -z "${FORWARDX_LOCAL_AGENT_INSTALLER:-}" ] || INSTALL_ACTION=upgrade
+      break
+    fi
   fi
 done
 if [ -z "$AGENT_TOKEN" ] && [ -f "$STATE" ] && [ "$(jq -r '.panelUrl // empty' "$STATE")" = "$PANEL_URL" ]; then
@@ -42,9 +47,13 @@ if [ -z "$AGENT_TOKEN" ] && [ -f "$STATE" ] && [ "$(jq -r '.panelUrl // empty' "
 fi
 # Fetch the installer before reserving credentials. Failed downloads leave the
 # running Agent/configuration untouched.
-curl -fsSL --connect-timeout 15 --max-time 120 "$PANEL_URL/api/agent/install.sh" -o "$WORK/install.sh"
-[ -s "$WORK/install.sh" ] || exit 1
-bash -n "$WORK/install.sh"
+if [ -n "${FORWARDX_LOCAL_AGENT_INSTALLER:-}" ]; then
+  INSTALLER="$FORWARDX_LOCAL_AGENT_INSTALLER"
+else
+  curl -fsSL --connect-timeout 15 --max-time 120 "$PANEL_URL/api/agent/install.sh" -o "$INSTALLER"
+fi
+[ -s "$INSTALLER" ] || exit 1
+bash -n "$INSTALLER"
 if [ -z "$AGENT_TOKEN" ]; then
   REGISTRATION_ID=''
   if [ -f "$STATE" ] && [ "$(jq -r '.panelUrl // empty' "$STATE")" = "$PANEL_URL" ]; then
@@ -76,4 +85,4 @@ else
   echo '[信息] 使用本机已有 Agent 凭据恢复安装。'
 fi
 # Keep the enrollment lock in this shell, never in the installed service.
-PANEL_URL="$PANEL_URL" bash "$WORK/install.sh" install "$AGENT_TOKEN" 9>&-
+PANEL_URL="$PANEL_URL" bash "$INSTALLER" "$INSTALL_ACTION" "$AGENT_TOKEN" 9>&-

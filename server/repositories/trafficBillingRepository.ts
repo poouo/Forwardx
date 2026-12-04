@@ -18,7 +18,7 @@ import {
 import { executeRaw, getDatabaseKind, getDb, insertAndGetId, nowDate, queryRaw, quoteDbIdentifier, withDatabaseTransaction } from "../dbRuntime";
 import { getSetting, setSetting } from "./settingsRepository";
 import { formatTrafficMultiplier, normalizeTrafficMultiplier } from "../../shared/trafficMultiplier";
-import { normalizeDynamicRateLimit, validateDynamicRateLimit } from "../../shared/dynamicRateLimit";
+import { normalizeDynamicRateLimit, parseDynamicRateLimit, validateDynamicRateLimit, type DynamicRateLimitConfig } from "../../shared/dynamicRateLimit";
 
 const GB_BYTES = 1024 ** 3;
 const MILLI_CENTS_PER_CENT = 1000;
@@ -616,7 +616,7 @@ export async function checkUserTrafficBillingPermission(userId: number, resource
   return rows.length > 0;
 }
 
-export async function upsertTrafficBillingConfig(data: InsertTrafficBillingConfig) {
+export async function upsertTrafficBillingConfig(data: Omit<InsertTrafficBillingConfig, "dynamicRateLimit"> & { dynamicRateLimit?: Partial<DynamicRateLimitConfig> }) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   const resourceType = String((data as any).resourceType || "") as TrafficBillingResourceType;
@@ -636,7 +636,10 @@ export async function upsertTrafficBillingConfig(data: InsertTrafficBillingConfi
   const pricePerGbMilliCents = normalizePriceMilliCents(
     Number((data as any).pricePerGbMilliCents || 0) || normalizePrice(Number((data as any).pricePerGbCents || 0)) * MILLI_CENTS_PER_CENT,
   );
-  const dynamicRateLimit = normalizeDynamicRateLimit((data as any).dynamicRateLimit ?? (previousConfig as any)?.dynamicRateLimit);
+  const dynamicRateLimit = normalizeDynamicRateLimit({
+    ...parseDynamicRateLimit(previousConfig?.dynamicRateLimit),
+    ...data.dynamicRateLimit,
+  });
   let fallbackRateLimit = 200;
   if (resourceType === "tunnel") {
     const resource = await db.select({ rateLimitMbps: tunnels.rateLimitMbps }).from(tunnels).where(eq(tunnels.id, resourceId)).limit(1);
@@ -958,7 +961,7 @@ export async function listTrafficBillingRecords(options?: { userId?: number; lim
       createdAt: trafficBillingRecords.createdAt,
     })
     .from(trafficBillingRecords)
-    .leftJoin(users, eq(trafficBillingRecords.userId, users.id))
+    .innerJoin(users, eq(trafficBillingRecords.userId, users.id))
     .leftJoin(forwardRules, eq(trafficBillingRecords.ruleId, forwardRules.id));
   if (options?.userId) {
     return base.where(eq(trafficBillingRecords.userId, options.userId)).orderBy(desc(trafficBillingRecords.createdAt)).limit(limit);

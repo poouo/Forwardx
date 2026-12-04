@@ -934,6 +934,7 @@ export default function Plugins({ sidebarPluginId }: { sidebarPluginId?: string 
     await Promise.all([
       utils.plugins.list.invalidate(),
       utils.plugins.sidebarPages.invalidate(),
+      utils.plugins.crispSupport.invalidate(),
       utils.plugins.store.invalidate(),
       utils.plugins.storeSources.invalidate(),
       hasUsageView && selectedPlugin?.pluginId

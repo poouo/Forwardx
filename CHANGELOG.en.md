@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+- GitHub Releases include Linux amd64 and arm64 Agent bundles for interactive setup, recovery, and upgrades using bundled binaries.
+- Registration feedback directs users to sign in or reset their password. After email verification, the panel confirms when the address is already registered.
+- Added the Crisp live support plugin with a floating window that follows the panel theme and docks on either side.
+- Ticket settings can disable new attachments while keeping existing downloads available. Image links in messages are clickable.
+
 ## [2.3.307] - 2026-12-02
 
 - ForwardX V2 adds optional ForwardxWG, which requires Agent `2.2.217` on every node in the tunnel. This release also improves bidirectional TCP forwarding and speed tests on high-latency routes. V2 supports both TCP and UDP link speed tests.

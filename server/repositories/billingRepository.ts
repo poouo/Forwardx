@@ -111,7 +111,7 @@ export async function createPaymentOrder(order: InsertPaymentOrder) {
       // update holds one stable database row until this transaction commits.
       await setSetting(SUBSCRIPTION_PLAN_PAYMENT_MARKER, "1");
       const plan = await db
-        .select({ id: subscriptionPlans.id, priceCents: subscriptionPlans.priceCents, durationDays: subscriptionPlans.durationDays, cyclePrices: subscriptionPlans.cyclePrices })
+        .select({ id: subscriptionPlans.id, priceCents: subscriptionPlans.priceCents, durationDays: subscriptionPlans.durationDays, cyclePrices: subscriptionPlans.cyclePrices, allowNewPurchase: subscriptionPlans.allowNewPurchase })
         .from(subscriptionPlans)
         .where(eq(subscriptionPlans.id, Number(order.planId)))
         .limit(1);
@@ -131,6 +131,7 @@ export async function createPaymentOrder(order: InsertPaymentOrder) {
         if (target?.adminDismissedAt != null) throw new Error("该订阅已删除");
       }
       if (!order.subscriptionId) {
+        if (!plan[0].allowNewPurchase) throw new Error("套餐不可购买");
         await reservePlanStock(Number(order.planId));
         order = { ...order, stockReserved: true };
       }
@@ -555,12 +556,15 @@ async function attachPlanResources<T extends { id: number }>(plans: T[]) {
   });
 }
 
-export async function listSubscriptionPlans(includeHidden = true) {
+export async function listSubscriptionPlans(includeHidden = true, renewablePlanIds: number[] = []) {
   const db = await getDb();
   if (!db) return [];
   const rows = includeHidden
     ? await db.select().from(subscriptionPlans).orderBy(asc(subscriptionPlans.sortOrder), desc(subscriptionPlans.createdAt), desc(subscriptionPlans.id))
-    : await db.select().from(subscriptionPlans).where(and(eq(subscriptionPlans.isActive, true), eq(subscriptionPlans.isStoreVisible, true))).orderBy(asc(subscriptionPlans.sortOrder), desc(subscriptionPlans.createdAt), desc(subscriptionPlans.id));
+    : await db.select().from(subscriptionPlans).where(and(
+      eq(subscriptionPlans.isActive, true), eq(subscriptionPlans.isStoreVisible, true),
+      or(eq(subscriptionPlans.allowNewPurchase, true), ...(renewablePlanIds.length ? [inArray(subscriptionPlans.id, renewablePlanIds)] : [])),
+    )).orderBy(asc(subscriptionPlans.sortOrder), desc(subscriptionPlans.createdAt), desc(subscriptionPlans.id));
   return attachPlanResources(rows as SubscriptionPlan[]);
 }
 
@@ -845,6 +849,7 @@ function userSubscriptionsListQuery(db: any, includeRemark = false) {
       currency: subscriptionPlans.currency,
       durationDays: subscriptionPlans.durationDays,
       cyclePrices: subscriptionPlans.cyclePrices,
+      planAcceptsSubscriberRenewal: sql<boolean>`CASE WHEN ${subscriptionPlans.isActive} = ${sqlBool(true)} AND ${subscriptionPlans.isStoreVisible} = ${sqlBool(true)} AND ${subscriptionPlans.allowNewPurchase} = ${sqlBool(false)} THEN ${sqlBool(true)} ELSE ${sqlBool(false)} END`,
       portCount: subscriptionPlans.portCount,
       trafficLimit: subscriptionPlans.trafficLimit,
       trafficMode: subscriptionPlans.trafficMode,
@@ -2605,10 +2610,14 @@ export async function findAvailableSubscriptionPortBlock(portCount: number, host
 
 export type SubscriptionSource = "admin" | "payment" | "redeem" | "balance";
 
-/** Store purchases may be renewed by the owner; admin grants opt in per
- * subscription, while redemption grants still require administrator action. */
-export function isUserRenewableSubscriptionSource(source: unknown, allowSelfRenew = false) {
-  return source === "payment" || source === "balance" || (source === "admin" && allowSelfRenew === true);
+/** Subscriber-only plans allow their holders to renew through the store. */
+export function isUserRenewableSubscriptionSource(source: unknown, allowSelfRenew = false, subscribersOnly = false) {
+  return source === "payment" || source === "balance" || (source === "admin" && allowSelfRenew)
+    || (subscribersOnly && (source === "admin" || source === "redeem"));
+}
+
+function planAllowsSubscriberRenewal(plan: { isStoreVisible: boolean | null; allowNewPurchase: boolean | null }) {
+  return Boolean(plan.isStoreVisible) && plan.allowNewPurchase != null && !Boolean(plan.allowNewPurchase);
 }
 
 /** Prefer a live subscription, then the most recently created eligible record.
@@ -2616,6 +2625,7 @@ export function isUserRenewableSubscriptionSource(source: unknown, allowSelfRene
 type StoreRenewalSubscription = {
   id: number; planId: number | null; source: string; allowSelfRenew: boolean | number;
   status: string; expiresAt: Date | null; planSnapshot: string | null;
+  allowNewPurchase: boolean | null; isStoreVisible: boolean | null;
 };
 
 export async function listStoreRenewalSubscriptions(userId: number): Promise<StoreRenewalSubscription[]> {
@@ -2625,7 +2635,8 @@ export async function listStoreRenewalSubscriptions(userId: number): Promise<Sto
     id: userSubscriptions.id, planId: userSubscriptions.planId,
     source: userSubscriptions.source, allowSelfRenew: userSubscriptions.allowSelfRenew,
     status: userSubscriptions.status, expiresAt: userSubscriptions.expiresAt, planSnapshot: userSubscriptions.planSnapshot,
-  }).from(userSubscriptions).where(and(
+    allowNewPurchase: subscriptionPlans.allowNewPurchase, isStoreVisible: subscriptionPlans.isStoreVisible,
+  }).from(userSubscriptions).leftJoin(subscriptionPlans, eq(userSubscriptions.planId, subscriptionPlans.id)).where(and(
     eq(userSubscriptions.userId, userId),
     inArray(userSubscriptions.status, ["active", "expired"]),
     isNull(userSubscriptions.userDismissedAt), isNull(userSubscriptions.adminDismissedAt),
@@ -2633,7 +2644,7 @@ export async function listStoreRenewalSubscriptions(userId: number): Promise<Sto
   const now = Date.now();
   const live = (row: typeof rows[number]) => row.status === "active"
     && (!row.expiresAt || new Date(row.expiresAt).getTime() > now);
-  return rows.filter(row => isUserRenewableSubscriptionSource(row.source, Boolean(row.allowSelfRenew)))
+  return rows.filter(row => isUserRenewableSubscriptionSource(row.source, Boolean(row.allowSelfRenew), planAllowsSubscriberRenewal(row)))
     .sort((a, b) => Number(live(b)) - Number(live(a)) || Number(b.id) - Number(a.id));
 }
 
@@ -2648,14 +2659,14 @@ export async function getSubscriptionCheckoutPlan(userId: number, planId: number
     if (!target || !("userId" in target) || Number(target.userId) !== userId) throw new Error("订阅不存在或无权操作");
     if (Number(target.planId) !== planId) throw new Error("续费套餐与目标订阅不一致");
     if (target.status === "cancelled") throw new Error("已取消的订阅不能续费");
-    if (target.adminDismissedAt) throw new Error("该订阅已删除");
-    if (!isUserRenewableSubscriptionSource(target.source, Boolean(target.allowSelfRenew))) {
-      throw new Error("管理员分配的套餐不能自行续费，请联系管理员处理");
-    }
+    if (target.adminDismissedAt || target.userDismissedAt) throw new Error("该订阅已删除");
   }
-  const adminSelfRenewal = !!subscriptionId && target?.source === "admin";
+  const adminSelfRenewal = !!subscriptionId && target?.source === "admin" && Boolean(target.allowSelfRenew);
   const plan = await getSubscriptionPlanById(planId);
-  if (!plan?.isActive || (!adminSelfRenewal && !plan.isStoreVisible)) throw new Error("套餐不可购买");
+  if (!plan?.isActive || (!adminSelfRenewal && !plan.isStoreVisible) || (!plan.allowNewPurchase && !target)) throw new Error("套餐不可购买");
+  if (target && !isUserRenewableSubscriptionSource(target.source, Boolean(target.allowSelfRenew), planAllowsSubscriberRenewal(plan))) {
+    throw new Error("管理员分配的套餐不能自行续费，请联系管理员处理");
+  }
   return { plan: planWithSubscriptionTerms(plan, target), subscriptionId: target?.id ?? null, adminSelfRenewal };
 }
 
@@ -2720,7 +2731,9 @@ async function applySubscriptionToUserUnlocked(
       throw new Error("已取消的订阅不能续费");
     }
     if (sameActiveSubscription.adminDismissedAt) throw new Error("该订阅已删除");
-    if (!isUserRenewableSubscriptionSource(sameActiveSubscription.source, sameActiveSubscription.allowSelfRenew === true || sameActiveSubscription.allowSelfRenew === 1)) {
+    const acceptedRenewal = paymentOrder?.planDurationDays != null
+      && Number(paymentOrder.subscriptionId) === Number(sameActiveSubscription.id);
+    if (!acceptedRenewal && !isUserRenewableSubscriptionSource(sameActiveSubscription.source, Boolean(sameActiveSubscription.allowSelfRenew), planAllowsSubscriberRenewal(plan))) {
       throw new Error("管理员分配的套餐不能自行续费，请联系管理员处理");
     }
     if (!isUserRenewableSubscriptionSource(source)) {
@@ -3248,7 +3261,7 @@ export async function listBalanceTransactions(userId?: number, limit = 100, sele
       createdAt: balanceTransactions.createdAt,
     })
     .from(balanceTransactions)
-    .leftJoin(users, eq(balanceTransactions.userId, users.id));
+    .innerJoin(users, eq(balanceTransactions.userId, users.id));
   const conditions = [];
   if (userId !== undefined) conditions.push(eq(balanceTransactions.userId, userId));
   if (selectedIds) conditions.push(inArray(balanceTransactions.id, selectedIds));
@@ -3263,10 +3276,12 @@ export async function listBalanceTransactionsPage(input: PageRequest & { userId?
   const db = await getDb();
   if (!db) return pageResult([], 0, input, 20);
   const condition = input.userId === undefined ? undefined : eq(balanceTransactions.userId, input.userId);
-  const [count] = await db.select({ count: sql<number>`COUNT(*)` }).from(balanceTransactions).where(condition);
+  const [count] = await db.select({ count: sql<number>`COUNT(*)` }).from(balanceTransactions)
+    .innerJoin(users, eq(balanceTransactions.userId, users.id)).where(condition);
   const total = Number(count?.count || 0);
   const window = pageWindowForTotal(input, total, 20);
-  const selected = await db.select({ id: balanceTransactions.id }).from(balanceTransactions).where(condition)
+  const selected = await db.select({ id: balanceTransactions.id }).from(balanceTransactions)
+    .innerJoin(users, eq(balanceTransactions.userId, users.id)).where(condition)
     .orderBy(desc(balanceTransactions.createdAt), desc(balanceTransactions.id)).limit(window.pageSize).offset(window.offset);
   const items = await listBalanceTransactions(input.userId, window.pageSize, selected.map((row: any) => Number(row.id)), true);
   return pageResult(items, total, window, 20);
@@ -3473,6 +3488,7 @@ function billingLedgerUnion(input: BillingLedgerOptions, upperIds?: Map<BillingL
     const conditions: string[] = [];
     if (targetUserId !== undefined) { conditions.push(`${q("userId")} = ?`); parameters.push(targetUserId); }
     if (upperIds) { conditions.push(`${q("id")} <= ?`); parameters.push(upperIds.get(kind) ?? 0); }
+    if (kind === "balance") conditions.push(`EXISTS (SELECT 1 FROM ${q("users")} WHERE ${q("users")}.${q("id")} = ${q(table)}.${q("userId")})`);
     if (kind === "payment") conditions.push(`${q("adminDismissedAt")} IS NULL`);
     if (kind === "subscription") {
       conditions.push(`(${q("adminDismissedAt")} IS NULL OR ${q("status")} = 'expired')`);
@@ -3822,7 +3838,16 @@ export async function createDiscountCode(data: InsertDiscountCode, planIds: numb
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   const code = normalizeCode(data.code || generateBillingCode("FXD"));
-  await db.insert(discountCodes).values({ ...data, code } as any);
+  try {
+    await db.insert(discountCodes).values({ ...data, code } as any);
+  } catch (error) {
+    const duplicateCodes = new Set(["SQLITE_CONSTRAINT_UNIQUE", "ER_DUP_ENTRY", "23505"]);
+    const failure = error as { code?: string; cause?: { code?: string } };
+    if (duplicateCodes.has(failure.code ?? "") || duplicateCodes.has(failure.cause?.code ?? "")) {
+      throw new TRPCError({ code: "CONFLICT", message: "该折扣码已存在，请更换折扣码" });
+    }
+    throw error;
+  }
   const created = await getDiscountCodeByCode(code);
   if (created) await setDiscountCodePlans(created.id, planIds);
   return getDiscountCodeByCode(code);
@@ -3863,7 +3888,9 @@ export function discountCodeStatus(code: any) {
 export function calculateDiscountedAmount(amountCents: number, code: any | null | undefined) {
   const amount = Math.max(0, Math.round(amountCents));
   if (!code) return amount;
-  if (discountCodeStatus(code) !== "active") throw new Error("折扣码不可用");
+  const status = discountCodeStatus(code);
+  if (status === "used_up") throw new Error("折扣码使用次数已达上限");
+  if (status !== "active") throw new Error("折扣码不可用");
   if (code.discountType === "percent") {
     const pct = Math.max(0, Math.min(100, Number(code.discountValue || 0)));
     return Math.max(0, Math.round(amount * (100 - pct) / 100));
@@ -4145,7 +4172,10 @@ export async function listPaymentOrdersForMaintenance(statuses: string[], limit 
   return db
     .select()
     .from(paymentOrders)
-    .where(inArray(paymentOrders.status, statuses as any))
+    .where(and(inArray(paymentOrders.status, statuses as any), or(
+      eq(paymentOrders.orderType, "test"),
+      sql`EXISTS (SELECT 1 FROM ${users} WHERE ${users.id} = ${paymentOrders.userId})`,
+    )))
     .orderBy(sql`COALESCE(${paymentOrders.lastPaymentCheckAt}, 0)`, asc(paymentOrders.updatedAt))
     .limit(Math.max(1, Math.min(10000, limit)));
 }

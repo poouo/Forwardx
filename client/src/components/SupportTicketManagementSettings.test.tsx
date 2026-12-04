@@ -5,23 +5,25 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { getLanguagePreference, initializeLanguage, setLanguagePreference } from "@/i18n";
 import { SupportTicketManagementSettings } from "./SupportTicketManagementSettings";
 
-test("ticket feature and notification settings are independent, accessible and bilingual", async () => {
+test("ticket feature, notifications and attachment settings are independent, accessible and bilingual", async () => {
   const previous = getLanguagePreference();
   try {
     for (const language of ["zh-CN", "en"] as const) {
       setLanguagePreference(language);
       await initializeLanguage();
-      for (const feature of [true, false]) for (const notifications of [true, false]) {
+      for (const feature of [true, false]) for (const notifications of [true, false]) for (const attachments of [true, false]) {
         const html = renderToStaticMarkup(<SupportTicketManagementSettings
           feature={{ enabled: feature, unavailable: false, onChange: async () => {} }}
           notifications={{ enabled: notifications, unavailable: false, onChange: async () => {} }}
+          attachments={{ enabled: attachments, unavailable: false, onChange: async () => {} }}
         />);
         const switches = [...html.matchAll(/<button[^>]*role="switch"[^>]*>/g)].map(match => match[0]);
-        assert.equal(switches.length, 2);
+        assert.equal(switches.length, 3);
         assert.ok(switches[0].includes(`aria-checked="${feature}"`));
         assert.ok(switches[1].includes(`aria-checked="${notifications}"`));
-        assert.equal((html.match(/<label[^>]+for=/g) || []).length, 2);
-        assert.equal((html.match(/aria-describedby=/g) || []).length, 2);
+        assert.ok(switches[2].includes(`aria-checked="${attachments}"`));
+        assert.equal((html.match(/<label[^>]+for=/g) || []).length, 3);
+        assert.equal((html.match(/aria-describedby=/g) || []).length, 3);
         assert.match(html, /min-w-0/);
         assert.match(html, /shrink-0/);
         if (language === "en") assert.doesNotMatch(html, /\p{Script=Han}/u);
@@ -37,6 +39,7 @@ test("unavailable ticket settings cannot be changed and do not disable the other
   const html = renderToStaticMarkup(<SupportTicketManagementSettings
     feature={{ enabled: false, unavailable: true, onChange: async () => {} }}
     notifications={{ enabled: true, unavailable: false, onChange: async () => {} }}
+    attachments={{ enabled: true, unavailable: false, onChange: async () => {} }}
   />);
   const switches = [...html.matchAll(/<button[^>]*role="switch"[^>]*>/g)].map(match => match[0]);
   assert.match(switches[0], /disabled=""/);

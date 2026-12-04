@@ -317,10 +317,11 @@ export default function Subscriptions() {
             const checkInAddonBytes = Number(sub.checkInTrafficAddonBytes || 0);
             const validUntil = cycleEnd(sub);
             const allowSelfRenew = sub.allowSelfRenew === true || Number(sub.allowSelfRenew) === 1;
+            const subscriberRenewal = Number(sub.planAcceptsSubscriberRenewal) === 1 && !!storeStatus?.enabled;
             const canRenew = !!sub.planId && sub.status !== "cancelled"
-              && ((!!storeStatus?.enabled && (sub.source === "payment" || sub.source === "balance"))
+              && ((!!storeStatus?.enabled && (sub.source === "payment" || sub.source === "balance" || subscriberRenewal))
                 || (sub.source === "admin" && allowSelfRenew));
-            const requiresAdminRenewal = sub.status !== "cancelled"
+            const requiresAdminRenewal = sub.status !== "cancelled" && !subscriberRenewal
               && (sub.source === "redeem" || (sub.source === "admin" && !allowSelfRenew));
 
             return (

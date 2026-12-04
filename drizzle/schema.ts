@@ -1032,6 +1032,7 @@ export const subscriptionPlans = table("subscription_plans", {
   maxIPs: int("maxIPs").notNull().default(10),
   isActive: boolean("isActive").notNull().default(true),
   isStoreVisible: boolean("isStoreVisible").notNull().default(true),
+  allowNewPurchase: boolean("allowNewPurchase").notNull().default(true),
   sortOrder: int("sortOrder").notNull().default(0),
   createdAt: epoch("createdAt").notNull().default(nowDefault()),
   updatedAt: epoch("updatedAt").notNull().default(nowDefault()),

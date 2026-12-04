@@ -927,15 +927,15 @@ export async function addUserTraffic(userId: number, bytes: number) {
   return rows[0];
 }
 
-/** Called with the accounting users locked; returns only live quota fields. */
+/** Called with the accounting users locked; returns live quota and rate-limit state. */
 export async function addUsersTrafficBatch(entries: Iterable<readonly [number, number]>) {
   const deltas = new Map<number, number>();
   for (const [id, bytes] of entries) {
     if (!Number.isSafeInteger(id) || id <= 0 || !Number.isFinite(bytes) || bytes <= 0) continue;
     deltas.set(id, (deltas.get(id) || 0) + bytes);
   }
-  const selection = { id: users.id, trafficLimit: users.trafficLimit, trafficUsed: users.trafficUsed, expiresAt: users.expiresAt };
-  type QuotaUser = { id: number; trafficLimit: number; trafficUsed: number; expiresAt: Date | null };
+  const selection = { id: users.id, trafficLimit: users.trafficLimit, trafficUsed: users.trafficUsed, expiresAt: users.expiresAt, dynamicRateLimitActive: users.dynamicRateLimitActive };
+  type QuotaUser = Pick<typeof users.$inferSelect, keyof typeof selection>;
   const result: QuotaUser[] = [];
   const values = [...deltas].sort((left, right) => left[0] - right[0]);
   if (!values.length) return result;

@@ -1045,7 +1045,7 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
 
       // 检查用户流量配额
       if (user) {
-        if (Number(user.trafficLimit || 0) > 0) strictTrafficAccounting = true;
+        if (Number(user.trafficLimit || 0) > 0 || user.dynamicRateLimitActive) strictTrafficAccounting = true;
         // 流量超额：自动禁用该用户所有规则
         if (user.trafficLimit > 0 && user.trafficUsed >= user.trafficLimit) {
           console.log(`[Traffic] User ${user.id} traffic exceeded limit, disabling rules`);

@@ -6,4 +6,15 @@ const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLI
 })
 Input.displayName = "Input"
 
-export { Input }
+function InputWithUnit({ unit, className, ...props }: React.ComponentPropsWithoutRef<typeof Input> & { unit: string }) {
+  const unitId = React.useId()
+  const describedBy = [props["aria-describedby"], unitId].filter(Boolean).join(" ")
+  return (
+    <div className="relative min-w-0">
+      <Input {...props} aria-describedby={describedBy} className={cn("pr-14 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none", className)} />
+      <span id={unitId} className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">{unit}</span>
+    </div>
+  )
+}
+
+export { Input, InputWithUnit }

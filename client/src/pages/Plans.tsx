@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+import { Input, InputWithUnit } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
@@ -22,6 +22,7 @@ import DataSectionLoading from "@/components/DataSectionLoading";
 import TrafficBillingConfigManager from "@/components/TrafficBillingConfigManager";
 import { PlanDetails } from "@/components/PlanDetails";
 import { PlanTrafficModeBadge, PlanTrafficModeField } from "@/components/PlanTrafficMode";
+import { DynamicRateLimitFields } from "@/components/DynamicRateLimitFields";
 import { normalizePlanTrafficMode, type PlanTrafficMode } from "@shared/planTraffic";
 import { ProductStockBadge, ProductStockField } from "@/components/ProductStock";
 import { PlanDescriptionEditor } from "@/components/PlanDescriptionEditor";
@@ -60,8 +61,8 @@ type PlanForm = {
   maxIPs: string;
   isActive: boolean;
   isStoreVisible: boolean;
+  allowNewPurchase: boolean;
   syncExistingSubscribers: boolean;
-  sortOrder: string;
   hostIds: number[];
   tunnelIds: number[];
   forwardGroupIds: number[];
@@ -88,8 +89,8 @@ function PlanFieldHint({ text }: { text: string }) {
   return <TooltipProvider delayDuration={200}>
     <Tooltip open={open} onOpenChange={setOpen}>
       <TooltipTrigger asChild>
-        <button type="button" aria-label={text} className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={(event) => { event.preventDefault(); setOpen((current) => !current); }}>
-          <CircleHelp className="h-3.5 w-3.5" aria-hidden="true" />
+        <button type="button" aria-label={text} className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={(event) => { event.preventDefault(); setOpen((current) => !current); }}>
+          <CircleHelp className="h-3 w-3" aria-hidden="true" />
         </button>
       </TooltipTrigger>
       <TooltipContent collisionPadding={12} className="max-w-64 text-xs">{text}</TooltipContent>
@@ -123,8 +124,8 @@ const emptyForm: PlanForm = {
   maxIPs: "10",
   isActive: true,
   isStoreVisible: true,
+  allowNewPurchase: true,
   syncExistingSubscribers: true,
-  sortOrder: "0",
   hostIds: [],
   tunnelIds: [],
   forwardGroupIds: [],
@@ -223,7 +224,9 @@ function PlanStatusQuickToggle({
             : "border-border/60 bg-background/70 text-muted-foreground hover:border-emerald-500/35 hover:text-foreground",
         )}
       >
-        {plan.isActive && plan.isStoreVisible ? translateText("商店展示") : translateText("后台分配")}
+        {plan.isActive && plan.isStoreVisible
+          ? translateText(plan.allowNewPurchase === false ? "仅已有订阅用户" : "商店展示")
+          : translateText("后台分配")}
       </button>
     </div>
   );
@@ -605,8 +608,8 @@ function toForm(plan: any): PlanForm {
     maxIPs: String(plan.maxIPs ?? 10),
     isActive: !!plan.isActive,
     isStoreVisible: !!plan.isStoreVisible,
+    allowNewPurchase: plan.allowNewPurchase !== false,
     syncExistingSubscribers: true,
-    sortOrder: String(plan.sortOrder ?? 0),
     hostIds: plan.hostIds || [],
     tunnelIds: plan.tunnelIds || [],
     forwardGroupIds: plan.forwardGroupIds || [],
@@ -648,7 +651,7 @@ function payload(form: PlanForm) {
     maxIPs: Math.max(0, Math.floor(Number(form.maxIPs || 0))),
     isActive: form.isActive,
     isStoreVisible: form.isActive && form.isStoreVisible,
-    sortOrder: Math.max(0, Math.floor(Number(form.sortOrder || 0))),
+    allowNewPurchase: form.allowNewPurchase,
     hostIds: form.hostIds,
     tunnelIds: form.tunnelIds,
     forwardGroupIds: form.forwardGroupIds,
@@ -1197,20 +1200,20 @@ export default function Plans() {
               <TabsContent value="settings" className="m-0 space-y-4 !animate-none">
                 <div className="grid min-w-0 grid-cols-2 gap-3 md:grid-cols-3 [&>*]:min-w-0">
             <div className="col-span-2 space-y-2 md:col-span-1">
-              <Label>{translateText("套餐名称")}</Label>
-              <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={translateText("例如：基础套餐")} />
+              <Label htmlFor="plan-name" className="flex min-h-5 items-center">{translateText("套餐名称")}</Label>
+              <Input id="plan-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={translateText("例如：基础套餐")} />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="plan-base-price">{translateText(form.durationDays === "30" ? "月付基准价" : "价格")}</Label>
+              <Label htmlFor="plan-base-price" className="flex min-h-5 items-center">{translateText(form.durationDays === "30" ? "月付基准价" : "价格")}</Label>
               <Input id="plan-base-price" type="number" min={0} step="0.01" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
             </div>
             <div className="space-y-2">
-              <div className="flex items-center gap-1">
-                <Label>{translateText("有效期")}</Label>
+              <div className="flex min-h-5 items-center gap-1">
+                <Label htmlFor="plan-duration">{translateText("有效期")}</Label>
                 <PlanFieldHint text={translateText("超过一个月按月重置流量。")} />
               </div>
               <Select value={form.durationDays} onValueChange={(durationDays) => setForm({ ...form, durationDays })}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger id="plan-duration"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {durationOptions.map((item) => (
                     <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
@@ -1261,89 +1264,51 @@ export default function Plans() {
               </details>
             )}
             <div className="col-span-full space-y-2 sm:col-span-1">
-              <div className="flex items-center gap-1">
-                <Label htmlFor="plan-order-timeout">{translateText("订单支付等待时间（分钟）")}</Label>
+              <div className="flex min-h-5 items-center gap-1">
+                <Label htmlFor="plan-order-timeout">{translateText("支付等待时间")}</Label>
                 <PlanFieldHint text={translateText("未付款订单到期后自动关闭，填 0 则不自动关闭。")} />
               </div>
-              <Input id="plan-order-timeout" type="number" inputMode="numeric" min={0} max={MAX_PLAN_ORDER_TIMEOUT_MINUTES} step={1} value={form.orderTimeoutMinutes} onChange={(event) => setForm({ ...form, orderTimeoutMinutes: event.target.value })} />
+              <InputWithUnit id="plan-order-timeout" unit={translateText("分钟")} type="number" inputMode="numeric" min={0} max={MAX_PLAN_ORDER_TIMEOUT_MINUTES} step={1} value={form.orderTimeoutMinutes} onChange={(event) => setForm({ ...form, orderTimeoutMinutes: event.target.value })} />
             </div>
             <div className="space-y-2">
-              <Label>{translateText("连续端口数（0 为不限）")}</Label>
-              <Input type="number" min={0} max={65535} value={form.portCount} onChange={(e) => setForm({ ...form, portCount: e.target.value })} />
+              <div className="flex min-h-5 items-center gap-1">
+                <Label htmlFor="plan-port-count">{translateText("连续端口数")}</Label>
+                <PlanFieldHint text={translateText("0 为不限")} />
+              </div>
+              <Input id="plan-port-count" type="number" min={0} max={65535} value={form.portCount} onChange={(e) => setForm({ ...form, portCount: e.target.value })} />
             </div>
             <div className="space-y-2">
-              <Label>{translateText("总流量（GB，0 为不限）")}</Label>
-              <Input type="number" min={0} value={form.trafficGB} onChange={(e) => setForm({ ...form, trafficGB: e.target.value })} />
+              <div className="flex min-h-5 items-center gap-1">
+                <Label htmlFor="plan-total-traffic">{translateText("总流量")}</Label>
+                <PlanFieldHint text={translateText("0 为不限")} />
+              </div>
+              <InputWithUnit id="plan-total-traffic" unit="GB" type="number" min={0} value={form.trafficGB} onChange={(e) => setForm({ ...form, trafficGB: e.target.value })} />
             </div>
             <PlanTrafficModeField value={form.trafficMode} onChange={trafficMode => setForm({ ...form, trafficMode })} />
             <div className="space-y-2">
-              <Label>{translateText("限速（Mbps，0 为不限）")}</Label>
-              <Input type="number" min={0} max={1000000} step={1} value={form.rateLimitMbps} onChange={(e) => setForm({ ...form, rateLimitMbps: e.target.value })} />
-            </div>
-            <div className="col-span-full space-y-3 rounded-lg border border-border/60 p-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <Label>{translateText("动态限速")}</Label>
-                  <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                    {translateText("达到触发条件后临时限速；低于原套餐带宽并持续达到解除窗口后，恢复套餐限速并重新累计触发窗口。触发带宽默认跟随套餐限速。")}
-                  </p>
-                </div>
-                <Switch
-                  checked={form.dynamicRateLimit.enabled}
-                  onCheckedChange={(enabled) => setForm((current) => ({
-                    ...current,
-                    dynamicRateLimit: { ...current.dynamicRateLimit, enabled },
-                  }))}
-                />
+              <div className="flex min-h-5 items-center gap-1">
+                <Label htmlFor="plan-rate-limit">{translateText("限速")}</Label>
+                <PlanFieldHint text={translateText("0 为不限")} />
               </div>
-              {form.dynamicRateLimit.enabled && (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-2">
-                    <Label>{translateText("触发窗口（分钟）")}</Label>
-                    <Input type="number" min={1} max={60} step={1}
-                      value={form.dynamicRateLimit.triggerWindowMinutes}
-                      onChange={(event) => setForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, triggerWindowMinutes: Number(event.target.value) } }))} />
-                  </div>
-                  <div className="space-y-2">
-                    <Label>{translateText("触发带宽（Mbps）")}</Label>
-                    <Input type="number" min={0} max={1000000} step={1}
-                      placeholder={Number(form.rateLimitMbps) > 0 ? translateText("跟随套餐限速 {0}", [form.rateLimitMbps]) : "200"}
-                      value={form.dynamicRateLimit.triggerMbps || ""}
-                      onChange={(event) => setForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, triggerMbps: Number(event.target.value) || 0 } }))} />
-                  </div>
-                  <div className="space-y-2">
-                    <Label>{translateText("触发后限速（Mbps）")}</Label>
-                    <Input type="number" min={1} max={1000000} step={1}
-                      value={form.dynamicRateLimit.limitMbps}
-                      onChange={(event) => setForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, limitMbps: Number(event.target.value) || 0 } }))} />
-                  </div>
-                  <div className="space-y-2">
-                    <Label>{translateText("解除窗口（分钟）")}</Label>
-                    <Input type="number" min={1} max={60} step={1}
-                      value={form.dynamicRateLimit.releaseWindowMinutes}
-                      onChange={(event) => setForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, releaseWindowMinutes: Number(event.target.value) } }))} />
-                  </div>
-                </div>
-              )}
+              <InputWithUnit id="plan-rate-limit" unit="Mbps" type="number" min={0} max={1000000} step={1} value={form.rateLimitMbps} onChange={(e) => setForm({ ...form, rateLimitMbps: e.target.value })} />
             </div>
             <div className="space-y-2">
-              <Label>{translateText("最大规则数（0 为不限）")}</Label>
-              <Input type="number" min={0} value={form.maxRules} onChange={(e) => setForm({ ...form, maxRules: e.target.value })} />
+              <div className="flex min-h-5 items-center gap-1">
+                <Label htmlFor="plan-max-rules">{translateText("最大规则数")}</Label>
+                <PlanFieldHint text={translateText("0 为不限")} />
+              </div>
+              <Input id="plan-max-rules" type="number" min={0} value={form.maxRules} onChange={(e) => setForm({ ...form, maxRules: e.target.value })} />
             </div>
             <div className="space-y-2">
-              <div className="flex items-center gap-1">
+              <div className="flex min-h-5 items-center gap-1">
                 <Label>{translateText("最大连接数")}</Label>
                 <PlanFieldHint text={translateText("按主机或隧道聚合。")} />
               </div>
               <Input type="number" min={0} value={form.maxConnections} onChange={(e) => setForm({ ...form, maxConnections: e.target.value })} />
             </div>
             <div className="space-y-2">
-              <Label>{translateText("IP 限制")}</Label>
+              <Label className="flex min-h-5 items-center">{translateText("IP 限制")}</Label>
               <Input type="number" min={0} value={form.maxIPs} onChange={(e) => setForm({ ...form, maxIPs: e.target.value })} />
-            </div>
-            <div className="space-y-2">
-              <Label>{translateText("排序")}</Label>
-              <Input type="number" min={0} value={form.sortOrder} onChange={(e) => setForm({ ...form, sortOrder: e.target.value })} />
             </div>
             <ProductStockField value={form.stockLimit} onChange={(stockLimit) => setForm({ ...form, stockLimit })} />
                 </div>
@@ -1367,7 +1332,7 @@ export default function Plans() {
                   <div className={`flex items-center justify-between gap-3 rounded-md bg-muted/20 px-3 py-2 ${form.isActive ? "" : "opacity-60"}`}>
                     <div className="min-w-0">
                       <p className="text-sm font-medium">{translateText("购买入口")}</p>
-                      <p className="text-xs text-muted-foreground">{translateText("开启后普通用户可在商店自助购买。")}</p>
+                      <p className="text-xs text-muted-foreground">{translateText("开启后可在商店自助购买或续费，适用用户由允许新购设置决定。")}</p>
                     </div>
                     <Switch
                       className="shrink-0"
@@ -1375,6 +1340,14 @@ export default function Plans() {
                       disabled={!form.isActive}
                       onCheckedChange={(isStoreVisible) => setForm({ ...form, isStoreVisible })}
                     />
+                  </div>
+                  <div className="flex items-center justify-between gap-3 rounded-md bg-muted/20 px-3 py-2 sm:col-span-2">
+                    <div className="min-w-0">
+                      <Label htmlFor="plan-allow-new-purchase">{translateText("允许新购")}</Label>
+                      <p className="text-xs text-muted-foreground">{translateText("关闭后，仅已有该套餐订阅的用户可在商店看到并续费，包括管理员分配的订阅。")}</p>
+                    </div>
+                    <Switch id="plan-allow-new-purchase" className="shrink-0" checked={form.allowNewPurchase}
+                      onCheckedChange={(allowNewPurchase) => setForm(current => ({ ...current, allowNewPurchase }))} />
                   </div>
                   {form.id && (
                     <div className="flex items-center justify-between gap-3 rounded-md bg-muted/20 px-3 py-2 sm:col-span-2">
@@ -1391,6 +1364,9 @@ export default function Plans() {
                     </div>
                   )}
                 </div>
+
+                <DynamicRateLimitFields value={form.dynamicRateLimit}
+                  onChange={(patch) => setForm((current) => ({ ...current, dynamicRateLimit: { ...current.dynamicRateLimit, ...patch } }))} />
 
                 <PlanDescriptionEditor value={form.description} onChange={(description) => setForm({ ...form, description })} />
               </TabsContent>

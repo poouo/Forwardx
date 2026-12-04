@@ -69,7 +69,7 @@ import {
   type TicketStatus,
 } from "@shared/supportTickets";
 
-const fail = (error: { message: string }) => toast.error(error.message);
+const fail = (error: { message: string }) => toast.error(t(error.message));
 function useDebounced(value: string) {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
@@ -78,21 +78,25 @@ function useDebounced(value: string) {
   }, [value]);
   return debounced;
 }
-function useComposer() {
+function useComposer(attachmentsEnabled: boolean) {
   const [content, setContent] = useState("");
   const [attachments, setAttachments] = useState<TicketAttachmentInput[]>([]);
   const [reading, setReading] = useState(false);
+  useEffect(() => {
+    if (!attachmentsEnabled && attachments.length) setAttachments([]);
+  }, [attachmentsEnabled, attachments]);
   return {
     content,
     setContent,
-    attachments,
+    attachments: attachmentsEnabled ? attachments : [],
     setAttachments,
-    reading,
+    reading: attachmentsEnabled && reading,
     reset: () => {
       setContent("");
       setAttachments([]);
     },
     add: async (files: File[]) => {
+      if (!attachmentsEnabled) return;
       setReading(true);
       try {
         const next = await readSupportTicketFiles(files, attachments.length);
@@ -350,9 +354,11 @@ function ServicePicker({
   );
 }
 function CreateTicket({
+  attachmentsEnabled,
   onClose,
   onCreated,
 }: {
+  attachmentsEnabled: boolean;
   onClose: () => void;
   onCreated: (id: number) => void;
 }) {
@@ -360,7 +366,7 @@ function CreateTicket({
   const [category, setCategory] = useState<TicketCategory>("technical");
   const [priority, setPriority] = useState<TicketPriority>("normal");
   const [service, setService] = useState<TicketService | null>(null);
-  const composer = useComposer();
+  const composer = useComposer(attachmentsEnabled);
   const mutation = trpc.supportTickets.create.useMutation({
     onSuccess: (result) => {
       toast.success(t("工单已提交"));
@@ -455,7 +461,9 @@ function CreateTicket({
               disabled={busy}
             />
           </div>
-          <Attachments composer={composer} disabled={mutation.isPending} />
+          {attachmentsEnabled ? <Attachments composer={composer} disabled={mutation.isPending} /> : (
+            <p className="text-xs text-muted-foreground">{t("工单附件上传已关闭，请填写文字或粘贴图片链接。")}</p>
+          )}
         </form>
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>
@@ -620,10 +628,12 @@ function CannedReplies({ onClose }: { onClose: () => void }) {
 function TicketDetail({
   id,
   admin,
+  attachmentsEnabled,
   onBack,
 }: {
   id: number;
   admin: boolean;
+  attachmentsEnabled: boolean;
   onBack: () => void;
 }) {
   const { user } = useAuth();
@@ -642,7 +652,7 @@ function TicketDetail({
   const canned = trpc.supportTickets.cannedReplies.useQuery(undefined, {
     enabled: admin,
   });
-  const composer = useComposer();
+  const composer = useComposer(attachmentsEnabled);
   const [internal, setInternal] = useState(false);
   const [replyStatus, setReplyStatus] = useState<TicketStatus>("waiting_user");
   const [rating, setRating] = useState(5);
@@ -1035,7 +1045,9 @@ function TicketDetail({
                 disabled={busy}
                 required={!composer.attachments.length}
               />
-              <Attachments composer={composer} disabled={busy} />
+              {attachmentsEnabled ? <Attachments composer={composer} disabled={busy} /> : (
+                <p className="text-xs text-muted-foreground">{t("工单附件上传已关闭，请填写文字或粘贴图片链接。")}</p>
+              )}
               <div className="flex flex-wrap items-center justify-end gap-3">
                 {admin && !internal && (
                   <div className="w-full sm:w-48">
@@ -1169,9 +1181,14 @@ function TicketSettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCha
   const utils = trpc.useUtils();
   const query = trpc.supportTickets.settings.useQuery(undefined, { enabled: open });
   const mutationOptions = {
-    onSuccess: (_: unknown, saved: { enabled?: boolean; notificationsEnabled?: boolean }) => {
+    onSuccess: (_: unknown, saved: { enabled?: boolean; notificationsEnabled?: boolean; attachmentsEnabled?: boolean }) => {
       utils.supportTickets.settings.setData(undefined, old => old ? { ...old, ...saved } : old);
-      if (saved.enabled !== undefined) utils.supportTickets.status.setData(undefined, { enabled: saved.enabled });
+      if (saved.enabled !== undefined || saved.attachmentsEnabled !== undefined) {
+        utils.supportTickets.status.setData(undefined, old => old ? {
+          enabled: saved.enabled ?? old.enabled,
+          attachmentsEnabled: saved.attachmentsEnabled ?? old.attachmentsEnabled,
+        } : old);
+      }
       void utils.supportTickets.invalidate();
       void utils.auth.notificationPreferences.invalidate();
       void utils.system.getSettings.invalidate();
@@ -1181,8 +1198,9 @@ function TicketSettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCha
   };
   const feature = trpc.supportTickets.saveSettings.useMutation(mutationOptions);
   const notifications = trpc.supportTickets.saveSettings.useMutation(mutationOptions);
+  const attachments = trpc.supportTickets.saveSettings.useMutation(mutationOptions);
   return <Dialog open={open} onOpenChange={(next) => {
-    if (!feature.isPending && !notifications.isPending) onOpenChange(next);
+    if (!feature.isPending && !notifications.isPending && !attachments.isPending) onOpenChange(next);
   }}>
     <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
       <DialogHeader>
@@ -1196,8 +1214,9 @@ function TicketSettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCha
       {query.data && !query.error && <SupportTicketManagementSettings
         feature={{ enabled: query.data?.enabled ?? false, unavailable: !query.data || !!query.error || feature.isPending, onChange: enabled => feature.mutateAsync({ enabled }) }}
         notifications={{ enabled: query.data?.notificationsEnabled ?? true, unavailable: !query.data || !!query.error || notifications.isPending, onChange: notificationsEnabled => notifications.mutateAsync({ notificationsEnabled }) }}
+        attachments={{ enabled: query.data?.attachmentsEnabled ?? true, unavailable: !query.data || !!query.error || attachments.isPending, onChange: attachmentsEnabled => attachments.mutateAsync({ attachmentsEnabled }) }}
       />}
-      <DialogFooter><Button variant="outline" disabled={feature.isPending || notifications.isPending} onClick={() => onOpenChange(false)}>{t("关闭")}</Button></DialogFooter>
+      <DialogFooter><Button variant="outline" disabled={feature.isPending || notifications.isPending || attachments.isPending} onClick={() => onOpenChange(false)}>{t("关闭")}</Button></DialogFooter>
     </DialogContent>
   </Dialog>;
 }
@@ -1639,6 +1658,7 @@ export default function SupportTickets() {
               key={ticketId}
               id={ticketId}
               admin={user?.role === "admin"}
+              attachmentsEnabled={status.data.attachmentsEnabled}
               onBack={() => navigate("/tickets")}
             />
           ) : (
@@ -1651,6 +1671,7 @@ export default function SupportTickets() {
           )}
           {creating && user?.role === "user" && (
             <CreateTicket
+              attachmentsEnabled={status.data.attachmentsEnabled}
               onClose={() => setCreating(false)}
               onCreated={(id) => {
                 setCreating(false);

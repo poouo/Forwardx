@@ -34,6 +34,8 @@ curl -fsSL https://panel.example.com/api/agent/discovery.sh | bash -s -- YOUR_DI
 
 命令以面板生成的为准。同一命令可安装多台机器，每台自动分配独立 Token；成功注册后主机自动出现。执行后回到面板确认在线和环境检测正常。已有主机的恢复安装请使用「Agent 管理」中原 Agent 终端按钮内的专属命令，保留主机及规则。详见 [Agent 安装](./agent.md)。
 
+需要自动安装 Nginx（stream）时，在命令末尾加 `--nginx y`。需要跳过时加 `--nginx n`。完整命令和 Mimic 选项见 [可选转发组件](./agent.md#可选转发组件)。
+
 主机需要通过 SOCKS / HTTP 代理访问面板时，下载脚本和执行安装两步都要指定代理，只在管道后加参数不够。完整示例见 [Agent 代理](./agent-proxy-manager.md)。
 
 ## 5. 创建链路资源

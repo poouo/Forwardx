@@ -84,7 +84,7 @@ test("tickets are opt-in and disabling blocks every data endpoint without destro
     normalizeSidebarMenuSettings({ dashboard: false }).tickets,
     false,
   );
-  assert.deepEqual(await caller(user).status(), { enabled: false });
+  assert.deepEqual(await caller(user).status(), { enabled: false, attachmentsEnabled: true });
   await assert.rejects(() => caller(user).create(input()), {
     code: "FORBIDDEN",
   });
@@ -122,16 +122,16 @@ test("ticket settings are admin-only, always reachable, and independent from sid
   await settings.setSetting("sidebarMenu", JSON.stringify({ tickets: false }));
   assert.equal((await caller(user).status()).enabled, true);
   await caller(admin).saveSettings({ enabled: false, notificationsEnabled: false });
-  assert.deepEqual(await caller(admin).settings(), { enabled: false, notificationsEnabled: false });
+  assert.deepEqual(await caller(admin).settings(), { enabled: false, notificationsEnabled: false, attachmentsEnabled: true });
   await settings.setSetting("sidebarMenu", JSON.stringify({ tickets: true }));
   assert.equal((await caller(user).status()).enabled, false);
   await assert.rejects(() => caller(user).settings(), { code: "FORBIDDEN" });
   await assert.rejects(() => caller(user).saveSettings({ enabled: true }), { code: "FORBIDDEN" });
   await assert.rejects(() => caller(null).settings(), { code: "UNAUTHORIZED" });
   await assert.rejects(() => caller(admin).saveSettings({}), { code: "BAD_REQUEST" });
-  assert.deepEqual(await caller(admin).settings(), { enabled: false, notificationsEnabled: false });
+  assert.deepEqual(await caller(admin).settings(), { enabled: false, notificationsEnabled: false, attachmentsEnabled: true });
   await caller(admin).saveSettings({ enabled: true });
-  assert.deepEqual(await caller(admin).settings(), { enabled: true, notificationsEnabled: false });
+  assert.deepEqual(await caller(admin).settings(), { enabled: true, notificationsEnabled: false, attachmentsEnabled: true });
   assert.equal((await caller(user).list({ page: 1 })).total, 1);
   await caller(admin).saveSettings({ notificationsEnabled: true });
   assert.equal(await settings.getSetting("sidebarMenu"), JSON.stringify({ tickets: true }));
@@ -159,7 +159,7 @@ test("saving both ticket switches is atomic", async () => {
   await runtime.executeRaw("CREATE TRIGGER reject_ticket_settings BEFORE UPDATE ON system_settings WHEN NEW.key = 'supportTicketNotificationsEnabled' BEGIN SELECT RAISE(ABORT, 'test setting failure'); END");
   try {
     await assert.rejects(() => caller(admin).saveSettings({ enabled: false, notificationsEnabled: false }));
-    assert.deepEqual(await caller(admin).settings(), { enabled: true, notificationsEnabled: true });
+    assert.deepEqual(await caller(admin).settings(), { enabled: true, notificationsEnabled: true, attachmentsEnabled: true });
   } finally {
     await runtime.executeRaw("DROP TRIGGER reject_ticket_settings");
   }
@@ -898,6 +898,33 @@ test("backup import remaps ticket, author, message and read IDs while preserving
   assert.ok(snapshot.tables.support_ticket_attachments?.length);
 });
 
+test("disabling attachments rejects new uploads on creation and reply while keeping old downloads", async () => {
+  const author = { id: 7, role: "user", name: "Attachments", username: "attachments" };
+  await runtime.insertAndGetId("users", { ...author, password: "unused" });
+  const staff = caller(admin);
+  const customer = caller(author);
+  const created = await customer.create(input({ attachments: [textFile] }));
+  const original = (await customer.messages(created)).items[0].attachments[0];
+  const prior = await staff.settings();
+  try {
+    await staff.saveSettings({ attachmentsEnabled: false });
+    assert.deepEqual(await staff.settings(), { ...prior, attachmentsEnabled: false });
+    assert.deepEqual(await customer.status(), { enabled: true, attachmentsEnabled: false });
+    await assert.rejects(() => customer.saveSettings({ attachmentsEnabled: true }), { code: "FORBIDDEN" });
+    await assert.rejects(() => customer.create(input({ attachments: [textFile] })), { code: "BAD_REQUEST" });
+    for (const caller of [customer, staff]) {
+      await assert.rejects(() => caller.reply({ ...created, version: 1, content: "attached", attachments: [textFile] }), { code: "BAD_REQUEST" });
+      assert.equal((await caller.attachment({ id: original.id })).base64, textFile.base64);
+    }
+    const content = "截图 https://images.example.test/screenshot.png";
+    await staff.reply({ ...created, version: 1, content });
+    assert.ok((await customer.messages(created)).items.some(message => message.content === content));
+    assert.ok((await customer.create(input({ content }))).id);
+  } finally {
+    await staff.saveSettings({ attachmentsEnabled: prior.attachmentsEnabled });
+  }
+});
+
 test("legacy backups inherit ticket enablement while modern backups preserve their independent switch", async () => {
   const { importMigrationSnapshot } = await import("./migration");
   const cases = [
@@ -919,7 +946,7 @@ test("legacy backups inherit ticket enablement while modern backups preserve the
     if (item.business !== undefined) rows.push({ key: "supportTicketsEnabled", value: String(item.business) });
     const result = await importMigrationSnapshot({ version: 1, exportedAt: Date.now(), tables: { system_settings: rows } });
     assert.equal(result.partial, false, JSON.stringify(result.warnings));
-    assert.deepEqual(await caller(admin).settings(), { enabled: item.expected, notificationsEnabled: false });
+    assert.deepEqual(await caller(admin).settings(), { enabled: item.expected, notificationsEnabled: false, attachmentsEnabled: true });
     assert.equal(await settings.getSetting("sidebarMenu"), JSON.stringify({ tickets: item.menu }));
   }
 });

@@ -463,7 +463,8 @@ test("plan payment deadlines are saved per order and pending orders can be resum
   assert.equal((await postAli(open.outTradeNo,{total_amount:"2.00"})).status,200);
   const completed = await db.getPaymentOrderByOutTradeNo(open.outTradeNo);
   assert.equal(completed.status,"completed");
-  await plans.updateFields({id:plan.id,syncExistingSubscribers:false,orderTimeoutMinutes:12});
+  await plans.updateFields({id:plan.id,syncExistingSubscribers:false,orderTimeoutMinutes:12,allowNewPurchase:false});
+  await assert.rejects(otherUser.createOrder({amount:2,paymentType:"alipay",planId:plan.id}), /套餐不可购买/);
   const renewal = await admin.createOrder({amount:2,paymentType:"alipay",planId:plan.id,subscriptionId:completed.subscriptionId});
   assert.ok(Math.abs(lifetimeMinutes(renewal) - 12) <= 1/60);
   assert.equal(renewal.subscriptionId,completed.subscriptionId);

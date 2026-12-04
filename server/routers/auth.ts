@@ -43,6 +43,15 @@ const EMAIL_AUTH_STORE_MAX_KEYS = 50_000;
 const TWO_FACTOR_ISSUER = "ForwardX";
 const DISPLAY_NAME_MAX_LENGTH = 24;
 
+function registrationConflict(verifiedEmail: boolean) {
+  return new TRPCError({
+    code: verifiedEmail ? "CONFLICT" : "BAD_REQUEST",
+    message: verifiedEmail
+      ? "该邮箱已注册，请直接登录或找回密码。"
+      : "无法完成注册。如果该邮箱已注册，请直接登录或找回密码。",
+  });
+}
+
 type LoginFailEntry = { count: number; lastFailAt: number };
 
 function recordPasswordFail(ip: string, username: string) {
@@ -453,18 +462,12 @@ export const authRouter = router({
       }
       const emailConfig = await getEmailConfig();
       const usernameEmail = ensureAllowedEmail(input.username, emailConfig);
-      const existing = await db.getUserByUsername(usernameEmail);
-      if (existing) {
-        console.warn(`[Auth] Register rejected duplicate username=${maskIdentifier(usernameEmail)} ip=${getRequestIp(ctx)}`);
-        // Do not disclose whether a public account identifier is registered.
-        throw new Error("无法完成注册，请检查注册信息");
-      }
       let verifiedEmail = false;
       if (emailConfig.enabled && emailConfig.verifyRegistration) {
         if (!input.email) throw new Error("请填写邮箱地址");
         const inputEmail = ensureAllowedEmail(input.email, emailConfig);
         if (inputEmail !== usernameEmail) throw new Error("验证邮箱必须和用户名邮箱一致");
-        if (!verifyEmailCode(input.email, input.emailCode)) {
+        if (!verifyEmailCode(inputEmail, input.emailCode)) {
           throw new Error("邮箱验证码错误或已过期");
         }
         verifiedEmail = true;
@@ -477,17 +480,33 @@ export const authRouter = router({
         referralCode,
         ...userData
       } = input;
-      const id = await db.withDatabaseTransaction(async () => {
-        const userId = await db.registerUser({
-          ...userData,
-          username: usernameEmail,
-          email: usernameEmail,
-          emailVerified: verifiedEmail,
-          emailVerifiedAt: verifiedEmail ? new Date() : null,
+      const rejectDuplicate = () => {
+        console.warn(`[Auth] Register rejected duplicate username=${maskIdentifier(usernameEmail)} ip=${ip}`);
+        return registrationConflict(verifiedEmail);
+      };
+      let id: number;
+      try {
+        id = await db.withDatabaseTransaction(async () => {
+          if (await db.getUserByUsername(usernameEmail)) throw rejectDuplicate();
+          const userId = await db.registerUser({
+            ...userData,
+            username: usernameEmail,
+            email: usernameEmail,
+            emailVerified: verifiedEmail,
+            emailVerifiedAt: verifiedEmail ? new Date() : null,
+          });
+          await bindAffiliateReferral(userId, referralCode);
+          return userId;
         });
-        await bindAffiliateReferral(userId, referralCode);
-        return userId;
-      });
+      } catch (error) {
+        // A simultaneous insert on another connection can still win the unique constraint.
+        const failure = error as { code?: string; cause?: { code?: string } };
+        const duplicateCodes = ["SQLITE_CONSTRAINT_UNIQUE", "ER_DUP_ENTRY", "23505"];
+        if (duplicateCodes.includes(failure.code ?? "") || duplicateCodes.includes(failure.cause?.code ?? "")) {
+          if (await db.getUserByUsername(usernameEmail)) throw rejectDuplicate();
+        }
+        throw error;
+      }
       console.info(`[Auth] Register success userId=${id} username=${maskIdentifier(usernameEmail)} emailVerified=${verifiedEmail} ip=${getRequestIp(ctx)}`);
       return { id, message: "注册成功，请联系管理员开通权限" };
     }),

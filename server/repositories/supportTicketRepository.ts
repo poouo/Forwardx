@@ -8,7 +8,7 @@ import {
   withDatabaseTransaction,
 } from "../dbRuntime";
 import { boolLiteral, inList, quoteIdentifier as q } from "../dbCompat";
-import { getAllSettings } from "./settingsRepository";
+import { getSetting, getSettings } from "./settingsRepository";
 import {
   canChangeTicketStatus,
   isTicketFinished,
@@ -79,9 +79,15 @@ const forbidden = () =>
 const bad = (message: string) =>
   new TRPCError({ code: "BAD_REQUEST", message });
 
+export async function supportTicketStatus() {
+  const settings = await getSettings(["supportTicketsEnabled", "supportTicketAttachmentsEnabled"]);
+  return {
+    enabled: settings.supportTicketsEnabled === "true",
+    attachmentsEnabled: settings.supportTicketAttachmentsEnabled !== "false",
+  };
+}
 export async function supportTicketsEnabled() {
-  const settings = await getAllSettings();
-  return settings.supportTicketsEnabled === "true";
+  return (await getSetting("supportTicketsEnabled")) === "true";
 }
 export async function requireSupportTicketsEnabled() {
   if (!(await supportTicketsEnabled()))
@@ -415,6 +421,8 @@ async function requireAttachmentBudget(
 ) {
   const incoming = files.reduce((total, file) => total + file.size, 0);
   if (!incoming) return;
+  if ((await getSetting("supportTicketAttachmentsEnabled")) === "false")
+    throw bad("工单附件上传已关闭，请填写文字或粘贴图片链接。");
   const [daily] = await queryRaw<{ size: number }>(
     `SELECT COALESCE(SUM(a.${q("size")}), 0) AS size FROM ${q("support_ticket_attachments")} a INNER JOIN ${q("support_ticket_messages")} m ON m.id = a.${q("messageId")} WHERE m.${q("authorId")} = ? AND m.${q("createdAt")} >= ?`,
     [actor.id, now() - 86400],

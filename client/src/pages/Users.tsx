@@ -496,6 +496,10 @@ function UsersContent() {
       utils.users.list.invalidate();
       utils.users.options.invalidate();
       utils.users.listPage.invalidate();
+      void utils.rules.invalidate();
+      void utils.plans.subscriptionsPage.invalidate();
+      void utils.payment.invalidate();
+      void utils.billing.invalidate();
       toast.success(translateText("用户已删除"));
       setShowDeleteUser(false);
       setDeleteUserId(null);
@@ -1818,7 +1822,9 @@ function UsersContent() {
                           <div className="flex items-center justify-between gap-3 rounded-md border border-border/50 px-3 py-2">
                             <div className="min-w-0">
                               <p className="text-xs font-medium">{translateText("允许用户自行续费")}</p>
-                              <p className="mt-0.5 text-[11px] text-muted-foreground">{translateText("续费按订阅设置或当前套餐价格支付")}</p>
+                              <p className="mt-0.5 text-[11px] text-muted-foreground">{translateText(Number(sub.planAcceptsSubscriberRenewal) === 1
+                                ? "此套餐允许已有订阅用户通过商店续费。打开此开关后，关闭商店时也可从订阅页续费。"
+                                : "续费按订阅设置或当前套餐价格支付")}</p>
                             </div>
                             <Switch
                               className="shrink-0"
@@ -2032,7 +2038,7 @@ function UsersContent() {
       <Dialog open={showDeleteUser} onOpenChange={setShowDeleteUser}>
         <DialogContent className="sm:max-w-md">
           <DialogTitle>{translateText("删除用户")}</DialogTitle>
-          <DialogDescription>{translateText("确认删除用户 \"")}{deleteUserName}{translateText("\"？该操作会移除该用户的权限配置，且不可撤销。")}</DialogDescription>
+          <DialogDescription>{translateText("确认删除用户 \"")}{deleteUserName}{translateText("\"？该操作会同时移除转发规则、订阅、权限和关联记录，且不可撤销。")}</DialogDescription>
           <DialogFooter>
             <Button
               variant="outline"

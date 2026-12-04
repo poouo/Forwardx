@@ -15,13 +15,51 @@ fwxm agent status
 fwxm agent logs
 ```
 
+## 从 GitHub 下载安装包
+
+适合目标主机访问 GitHub 困难的情况。在可访问 GitHub 的机器上打开 [GitHub Releases](https://github.com/poouo/Forwardx/releases)，下载对应架构的安装包并上传到目标 Linux 主机。`uname -m` 显示 `x86_64` 时选 `amd64`，显示 `aarch64` 时选 `arm64`。
+
+以 `amd64` 为例：
+
+```bash
+tar -xzf forwardx-agent-bundle-linux-amd64.tar.gz
+cd forwardx-agent-bundle-linux-amd64
+sudo bash install.sh
+```
+
+菜单支持用「添加主机」的自动发现密钥接入、用「Agent 管理」里的主机专属 Token 恢复，以及沿用本机配置升级。新装时按提示输入面板地址和密钥，密钥输入不回显。升级将使用压缩包内的版本，已有规则和注册身份沿用原配置。
+
+包内含 Agent、FXP、ForwardX GOST runtime、Realm、jq 和 `fwxm` 管理脚本。安装会先校验文件和架构，也可以单独运行 `bash install.sh --check`。`SHA256SUMS.agent-bundles` 可用于上传前验证外层压缩包。
+
+安装不从 GitHub 或系统软件仓库下载程序，Agent 注册和运行仍需连接面板。目标机须已有 Bash、curl、iptables 和常规系统工具。nftables、socat、iperf3、Nginx 和 Mimic 等按发行版、内核与实际功能需求另装。
+
 ## 可选转发组件
 
-安装 Agent 时会分别询问是否安装 Nginx（stream）和 Mimic。输入 `y` 安装，直接回车或没有交互终端时跳过。
+在线安装 Agent 时，可以在从面板复制的完整命令末尾追加参数。保留 `bash -s --` 中的 `--`，将参数放在接入密钥或 Token 后面。
 
-需要自动部署时，在从面板复制的完整命令末尾追加 `--nginx y` 或 `--nginx n`，分别表示安装或跳过。Mimic 对应 `--mimic y` 或 `--mimic n`，可以同时指定。若命令末尾已有 `--`，请保留它并在其后追加选项。
+| Nginx（stream）选项 | 效果 |
+| --- | --- |
+| `--nginx y` 或 `--nginx=y` | 自动尝试安装。 |
+| `--nginx n` 或 `--nginx=n` | 跳过安装。 |
+| `--nginx ask` 或 `--nginx=ask` | 首次安装时交互询问。这是默认行为，直接回车或没有交互终端时跳过。 |
 
-已安装 Agent 的主机可在 `fwxm agent` 菜单中选择「转发环境」补装组件，也可以执行 `fwxm agent tools install nginx`。
+例如用通用接入命令安装 Nginx，并跳过 Mimic：
+
+```bash
+curl -fsSL https://panel.example.com/api/agent/discovery.sh \
+  | bash -s -- YOUR_DISCOVERY_KEY --nginx y --mimic n
+```
+
+用主机专属 Token 恢复已有主机时，也可以显式跳过 Nginx：
+
+```bash
+curl -fsSL https://panel.example.com/api/agent/install.sh \
+  | bash -s -- install YOUR_AGENT_TOKEN --nginx=n
+```
+
+Mimic 可通过 `--mimic y`、`--mimic n` 或 `--mimic ask` 单独配置。`--nginx` 的优先级高于 `FORWARDX_INSTALL_NGINX` [环境变量](./env-vars.md#agent-安装脚本相关变量)。
+
+使用 GitHub 压缩包安装后，可在 `fwxm agent` 的「转发环境」里补装 Nginx，也可以执行 `fwxm agent tools install nginx`。这条命令也适用于通过在线脚本安装的主机。
 
 ## 恢复已有主机
 

@@ -70,6 +70,23 @@ export type SupportMessageView = {
   createdAt: number;
   attachments: { id: number; name: string; size: number; mime: string }[];
 };
+
+function renderTicketText(content: string) {
+  return content.split(/(https?:\/\/[^\s<>"'`，。！？；、）】》]+)/gi).map((part, index) => {
+    if (index % 2 === 0) return part;
+    let link = part.replace(/[.,;!?]+$/, "");
+    const openParens = link.match(/\(/g)?.length ?? 0;
+    const closeParens = link.match(/\)/g)?.length ?? 0;
+    if (closeParens > openParens) link = link.replace(new RegExp(`\\){1,${closeParens - openParens}}$`), "");
+    const url = URL.canParse(link) ? new URL(link) : null;
+    if (!url || url.username || url.password) return part;
+    return <span key={index}>
+      <a className="font-medium text-primary underline underline-offset-2" href={url.href} target="_blank" rel="noopener noreferrer">{link}</a>
+      {part.slice(link.length)}
+    </span>;
+  });
+}
+
 export function SupportTicketMessage({
   message,
   staffNames,
@@ -118,7 +135,7 @@ export function SupportTicketMessage({
         <time className="shrink-0">{ticketDate(message.createdAt)}</time>
       </header>
       <div className="whitespace-pre-wrap text-sm leading-7 [overflow-wrap:anywhere]">
-        {message.content}
+        {renderTicketText(message.content)}
       </div>
       {!!message.attachments.length && (
         <div className="mt-3 flex flex-wrap gap-2">

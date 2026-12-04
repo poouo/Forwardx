@@ -1125,7 +1125,14 @@ export async function createForwardRule(rule: InsertForwardRule & { personalGrou
   if (payload.sortOrder === undefined && !payload.forwardGroupRuleId && !payload.forwardGroupMemberId) {
     payload.sortOrder = await nextForwardRuleSortOrder(Number(payload.userId || 0), await forwardRuleCategoryForPayload(payload));
   }
-  const insert = async () => { await assertRuleStock(payload); return insertAndGetId("forward_rules", payload); };
+  const insert = async () => {
+    // Serialize rule creation with account deletion so a request already in flight cannot leave an orphan.
+    const lock = getDatabaseKind() === "sqlite" ? "" : " FOR UPDATE";
+    const [owner] = await queryRaw(`SELECT ${quoteIdentifier("id")} FROM ${quoteIdentifier("users")} WHERE ${quoteIdentifier("id")} = ?${lock}`, [payload.userId]);
+    if (!owner) throw new Error("用户不存在");
+    await assertRuleStock(payload);
+    return insertAndGetId("forward_rules", payload);
+  };
   const id = personalGroupIds !== undefined && !payload.forwardGroupRuleId && !payload.forwardGroupMemberId
     ? await withPersonalRuleGroupLock(Number(payload.userId), () => withDatabaseTransaction(async () => {
       const id = await insert();

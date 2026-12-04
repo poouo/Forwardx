@@ -2,6 +2,8 @@ import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
 import zlib from "zlib";
+import crispSupportManifest from "../../plugins/crisp-support/forwardx-plugin.json";
+import { CRISP_SUPPORT_PLUGIN_ID, normalizeCrispWebsiteId } from "../../shared/crispSupport";
 import { and, eq } from "drizzle-orm";
 import { hosts, pluginAgentStates, pluginAssets, plugins, pluginStoreSources } from "../../drizzle/schema";
 import {
@@ -114,6 +116,19 @@ const PLUGIN_SYNC_ENCODED_CHUNK_BYTES = 48 * 1024;
 const OFFICIAL_STORE_CACHE_TTL_MS = 10 * 60 * 1000;
 const PLUGIN_WARN_THROTTLE_MS = 5 * 60 * 1000;
 const PLUGIN_SIDEBAR_ENABLED_SETTING_KEY = "__forwardxSidebarEnabled";
+const CRISP_SUPPORT_MANIFEST_PATH = "plugins/crisp-support/forwardx-plugin.json";
+const crispSupportStoreItem = {
+  ...crispSupportManifest,
+  permissions: ["ui:widget", "ui:settings"],
+  extensionPoints: ["ui.widget", "settings.panel"],
+  manifestPath: CRISP_SUPPORT_MANIFEST_PATH,
+  branch: "main",
+  packagePath: "plugins/packages/crisp-support.tar.gz",
+  packageRepository: FORWARDX_REPO_URL,
+  category: "ui",
+  official: true,
+  builtIn: true,
+} satisfies PluginStoreItem;
 const LIVE2D_WIDGET_PLUGIN_ID = "live2d-widget";
 const LIVE2D_WIDGET_RUNTIME_VERSION = "1.0.1";
 const LIVE2D_WIDGET_TOOL_IDS = [
@@ -2548,6 +2563,7 @@ export async function getPluginStoreItems() {
   const sources = sourceRows.map(normalizePluginStoreSourceRow);
   const merged = new Map<string, PluginStoreItem>();
   for (const item of BUILTIN_PLUGIN_STORE_ITEMS) merged.set(item.id, { ...item, official: true });
+  merged.set(CRISP_SUPPORT_PLUGIN_ID, crispSupportStoreItem);
   for (const item of onlineItems) merged.set(item.id, { ...item, official: true });
   for (const item of cachedThirdPartyStoreItems(sources)) {
     if (!merged.has(item.id)) merged.set(item.id, item);
@@ -2709,6 +2725,18 @@ export async function getLive2dWidgetRuntimeConfig(userRole?: string | null) {
   if ((await getSetting("pluginsEnabled").catch(() => null)) !== "true") return { enabled: false } as Live2dWidgetRuntimeConfig;
   const plugin = await getPlugin(LIVE2D_WIDGET_PLUGIN_ID);
   return resolveLive2dWidgetRuntimeConfig(plugin, userRole);
+}
+
+export async function getCrispSupportConfig() {
+  if ((await getSetting("pluginsEnabled")) !== "true") return null;
+  const plugin = await getPlugin(CRISP_SUPPORT_PLUGIN_ID);
+  if (plugin?.status !== "enabled"
+    || !plugin.permissions.includes("ui:widget")
+    || !plugin.extensionPoints.includes("ui.widget")) return null;
+
+  const settings = pluginSettingsValues(plugin.manifest);
+  const websiteId = normalizeCrispWebsiteId(settings.websiteid);
+  return websiteId ? { websiteId, dock: settings.dock === "left" ? "left" as const : "right" as const } : null;
 }
 
 export async function listPluginAssets(pluginId: string) {
@@ -3312,6 +3340,11 @@ export async function installPluginFromPackageUrl(input: {
 }
 
 export async function installPluginFromStoreItem(item: PluginStoreItem) {
+  if (item.id === CRISP_SUPPORT_PLUGIN_ID && item.official && compareVersions(item.version, crispSupportManifest.version) <= 0) {
+    const manifest = normalizeManifest(crispSupportManifest);
+    await upsertPlugin(manifest, { sourceType: "github", sourceUrl: FORWARDX_REPO_URL, branch: "main", manifestPath: CRISP_SUPPORT_MANIFEST_PATH });
+    return getPlugin(manifest.id);
+  }
   const packageRepository = String(item.packageRepository || "").trim();
   const packageBranch = String(item.packageBranch || item.branch || "main").trim() || "main";
   const packageErrors: string[] = [];
@@ -3682,6 +3715,12 @@ export async function savePluginSettings(pluginId: string, values: Record<string
     const settingKey = String(rawKey || "").trim();
     const field = fields.get(settingKey);
     if (!field) throw new Error(`插件没有声明设置项 ${settingKey || "<empty>"}`);
+    if (id === CRISP_SUPPORT_PLUGIN_ID && settingKey === "websiteid") {
+      const websiteId = normalizeCrispWebsiteId(value);
+      if (!websiteId) throw new Error("请填写有效的 Crisp Website ID");
+      settings[settingKey] = websiteId;
+      continue;
+    }
     settings[settingKey] = normalizePluginSettingValue(field, value);
   }
   const manifest = { ...(plugin.manifest as any), settingsValues: settings } as ForwardxPluginManifest;
