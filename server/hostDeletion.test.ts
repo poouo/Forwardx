@@ -22,6 +22,7 @@ test("member removal synchronizes templates, preserves healthy siblings and safe
       const keys = Object.keys(data);
       await runtime.executeRaw('INSERT INTO "' + table + '" (' + keys.map(k => '"' + k + '"').join(',') + ') VALUES (' + keys.map(() => '?').join(',') + ')', Object.values(data));
     };
+    await insert("users", { id: 1, username: "owner", password: "unusable" });
     const now = Math.floor(Date.now() / 1000);
     for (let id = 1; id <= 17; id++) await insert("hosts", {
       id, name: "host-" + id, ip: "198.51.100." + id, ipv4: "198.51.100." + id,
@@ -170,6 +171,7 @@ test("disabled topology changes and historical tombstones release only obsolete 
     const state = async (id) => (await runtime.queryRaw('SELECT "isRunning", "pendingDelete" FROM "forward_rules" WHERE "id" = ?', [id]))[0];
     const now = Math.floor(Date.now() / 1000);
     try {
+      await insert("users", { id: 1, username: "owner", password: "unusable" });
       for (let id = 1; id <= 40; id++) await insert("hosts", { id, name: "host-" + id, ip: "198.51.100." + id, ipv4: "198.51.100." + id, userId: 1, isOnline: 1, lastHeartbeat: now });
 
       // A truly deleted group cannot block deletion through orphan members.
