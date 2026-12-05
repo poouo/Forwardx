@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 import * as db from "../db";
 import { hostNetworkSpeed, hostNetworkSampleAgeMs } from "../../shared/hostNetworkSpeed";
 import { hostNetworkLive } from "../hostNetworkLive";
+import { observeHostMetrics, type HostMetricsDiagnostic } from "../hostMetricsDiagnostics";
 import { notificationSettings } from "../notificationSettings";
 import { appendPanelLog } from "../_core/panelLogger";
 import { markHostMetricsWatching, pushAgentRefresh, pushAgentUpgrade } from "../agentEvents";
@@ -19,7 +20,7 @@ import { refreshHostAddressRuntime } from "../hostAddressRuntime";
 import { scheduleHostDdnsUpdate } from "../hostDdns";
 import { clearTunnelRuntimeStatusForHost } from "../tunnelRuntimeStatus";
 import { createQueryCache } from "../queryCache";
-import { displayQueries } from "../displayQueryCache";
+import { displayQueries, type DisplayQueryCacheStatus } from "../displayQueryCache";
 import { latencyHistoryQueryCache } from "../ruleLatencyQueryCache";
 import { latencyHistoryWindowInput, resolveLatencyHistoryWindow } from "../latencyHistoryWindow";
 import { getHostAvailability } from "../repositories/hostAvailabilityRepository";
@@ -481,7 +482,31 @@ function compactHostStatus(host: any) {
   };
 }
 
-function compactHostMetricSummary(row: any, isOnline = true) {
+function getDisplayHostMetricRows(hostIds: number[], onCacheStatus?: (status: DisplayQueryCacheStatus) => void) {
+  // Keep persisted metrics shareable across viewers. Presence can update the
+  // live network counters before the cache expires or the next metrics write.
+  return displayQueries.metrics("hosts.metrics", hostIds,
+    () => db.getLatestHostMetricRows(hostIds, { includeLive: false }), onCacheStatus);
+}
+
+function compactHostMetrics(
+  rows: Awaited<ReturnType<typeof getDisplayHostMetricRows>>,
+  hosts: { id: number; isOnline: boolean }[],
+  diagnostic?: HostMetricsDiagnostic,
+) {
+  diagnostic?.counts(hosts.length, hosts.filter(host => host.isOnline).length);
+  const byHostId = new Map(rows.map(row => [row.hostId, row]));
+  const metrics = hosts.flatMap(host => {
+    const stored = byHostId.get(host.id);
+    const row = hostNetworkLive.merge(stored ?? { hostId: host.id });
+    const metric = compactHostMetricSummary(row, host.isOnline);
+    diagnostic?.sample(metric, host.isOnline);
+    return stored || metric.networkSpeedIn !== null || metric.networkSpeedOut !== null ? [metric] : [];
+  });
+  return metrics.sort((a, b) => a.hostId - b.hostId);
+}
+
+function compactHostMetricSummary(row: any, isOnline: boolean) {
   const speed = hostNetworkSpeed(row, undefined, { isOnline });
   return {
     hostId: Number(row?.hostId || 0),
@@ -673,9 +698,10 @@ export const hostsRouter = router({
   }),
     publicMonitor: publicProcedure
       .input(z.object({ path: z.string().max(128).optional() }).optional())
-      .query(async ({ input }) => {
-        const { configuredPath } = await assertPublicHostMonitorRequest(input?.path);
-        const hosts = (await db.getHosts() as any[]).map(compactPublicMonitorHost).filter((host) => host.id > 0);
+      .query(({ input, ctx }) => observeHostMetrics("hosts.publicMonitor", ctx.req, async diagnostic => {
+        const { configuredPath } = await diagnostic.measure("access", () => assertPublicHostMonitorRequest(input?.path));
+        const hosts = (await diagnostic.measure("hosts", () => db.getHosts()) as any[])
+          .map(compactPublicMonitorHost).filter((host) => host.id > 0);
         const hostIds = hosts.map((host) => host.id);
         // Public standalone viewers need the same realtime metrics as /hosts.
         // The short lease expires naturally when polling stops; only the first
@@ -683,17 +709,18 @@ export const hostsRouter = router({
         const newlyWatched = markHostMetricsWatching(hostIds, 15_000);
         for (const hostId of newlyWatched) pushAgentRefresh(hostId, "public-metrics-watch");
         const visibleHostIds = new Set(hostIds);
-        const [metricRows, trafficRows] = await Promise.all([
-          displayQueries.metrics("hosts.metrics", hostIds, () => db.getLatestHostMetricRows(hostIds)),
-          displayQueries.metrics("hosts.traffic", hostIds, () => db.getHostTrafficSummary(hostIds)),
+        const [metricRows, trafficRows, hostGroups] = await Promise.all([
+          diagnostic.measure("metrics", () => getDisplayHostMetricRows(hostIds, diagnostic.cache("metrics"))),
+          diagnostic.measure("traffic", () => displayQueries.metrics("hosts.traffic", hostIds,
+            () => db.getHostTrafficSummary(hostIds), diagnostic.cache("traffic"))),
+          diagnostic.measure("groups", () => db.getHostGroups()),
         ]);
-        const groups = ((await db.getHostGroups()) as any[])
+        const groups = (hostGroups as any[])
           .filter((group) => !!group?.isEnabled)
           .map((group) => compactPublicMonitorGroup(group, visibleHostIds))
           .filter((group) => group.id > 0 && group.name && group.hostIds.length > 0)
           .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
-        const onlineHostIds = new Set(hosts.filter((host) => host.isOnline).map((host) => host.id));
-        const compactMetrics = (metricRows as any[]).map((row) => compactHostMetricSummary(row, onlineHostIds.has(Number(row.hostId)))).filter((row) => row.hostId > 0);
+        const compactMetrics = compactHostMetrics(metricRows, hosts, diagnostic);
         const compactTraffic = (trafficRows as any[]).map(compactHostTrafficSummary).filter((row) => row.hostId > 0);
         let currentTrafficIn = 0;
         let currentTrafficOut = 0;
@@ -723,7 +750,7 @@ export const hostsRouter = router({
             totalTrafficOut,
           },
         };
-      }),
+      })),
     publicMonitorHostDetail: publicProcedure
       .input(z.object({
         path: z.string().max(128).optional(),
@@ -736,7 +763,7 @@ export const hostsRouter = router({
         if (!rawHost) throw new TRPCError({ code: "NOT_FOUND", message: "主机不存在" });
         const host = compactPublicMonitorHost(rawHost);
         const [metricRows, trafficRows, allServices] = await Promise.all([
-          displayQueries.metrics("hosts.metrics", [host.id], () => db.getLatestHostMetricRows([host.id])),
+          getDisplayHostMetricRows([host.id]),
           displayQueries.metrics("hosts.traffic", [host.id], () => db.getHostTrafficSummary([host.id])),
           db.getHostProbeServices(),
         ]);
@@ -759,7 +786,7 @@ export const hostsRouter = router({
           path: configuredPath,
           refreshedAt: new Date().toISOString(),
           host,
-          metric: (metricRows as any[]).map((row) => compactHostMetricSummary(row, host.isOnline)).find((row) => row.hostId === host.id) || null,
+          metric: compactHostMetrics(metricRows, [host])[0] ?? null,
           traffic: (trafficRows as any[]).map(compactHostTrafficSummary).find((row) => row.hostId === host.id) || compactHostTrafficSummary({ hostId: host.id }),
           services: services.map((service) => compactPublicProbeService(service, latestByService.get(Number(service.id))))
             .filter((service) => service.id > 0 && service.name),
@@ -799,19 +826,22 @@ export const hostsRouter = router({
     }),
     listPage: protectedProcedure
       .input(pageRequestSchema.merge(hostFilterSchema))
-      .query(async ({ input, ctx }) => {
+      .query(({ input, ctx }) => observeHostMetrics("hosts.listPage", ctx.req, async diagnostic => {
         if (ctx.user.role === "admin") {
           scheduleStaleHostUpgradeCleanup();
           scheduleOrphanedAgentHostCleanup();
         }
-        const scope = await visibleHostQueryScope(ctx.user);
+        const scope = await diagnostic.measure("access", () => visibleHostQueryScope(ctx.user));
         const pageQuery = { ...input, ...scope, orderByGroups: ctx.user.role === "admin" };
         const [pageData, groupCounts] = await Promise.all([
-          displayQueries.get(ctx.user, "hosts.page", pageQuery,
-            () => db.getHostsPage(pageQuery), { ttlMs: 2000, staleMs: 0 }),
-          ctx.user.role === "admin" ? displayQueries.get(ctx.user, "hosts.groupCounts", null, () => db.getHostGroupCounts()) : Promise.resolve({}),
+          diagnostic.measure("hosts", () => displayQueries.get(ctx.user, "hosts.page", pageQuery,
+            () => db.getHostsPage(pageQuery), { ttlMs: 2000, staleMs: 0 }, diagnostic.cache("hosts"))),
+          ctx.user.role === "admin" ? diagnostic.measure("groupCounts",
+            () => displayQueries.get(ctx.user, "hosts.groupCounts", null, () => db.getHostGroupCounts(),
+              undefined, diagnostic.cache("groupCounts"))) : Promise.resolve({}),
         ]);
-        const items = await clearCompletedHostAgentUpgradeRequests(pageData.items as any[]);
+        const items = await diagnostic.measure("agentUpgrades", () => clearCompletedHostAgentUpgradeRequests(pageData.items as any[]));
+        diagnostic.counts(items.length);
         scheduleHostGeoRefresh(items);
         let outdatedItems = 0;
         let onlineOutdatedItems = 0;
@@ -832,7 +862,7 @@ export const hostsRouter = router({
           offlineUpgradeableItems,
           groupCounts,
         };
-      }),
+      })),
     upgradeCandidates: adminProcedure
       .input(hostFilterSchema)
       .query(async ({ input }) => {
@@ -906,47 +936,50 @@ export const hostsRouter = router({
     }),
     summary: protectedProcedure
       .input(hostFilterSchema.optional())
-      .query(async ({ input, ctx }) => displayQueries.get(
-      ctx.user, "hosts.summary", input,
-      async () => {
-        const scope = await visibleHostQueryScope(ctx.user);
-        const summaryScope = await db.getHostSummaryScope({ ...scope, ...input });
-        const hostIds = summaryScope.hostIds;
-        const [metricSnapshots, trafficRows] = await Promise.all([
-          db.getLatestHostMetricSnapshots(summaryScope.onlineHostIds),
-          db.getHostTrafficSummary(hostIds),
-        ]);
-        const instantTraffic = db.summarizeHostInstantTraffic(metricSnapshots);
-        let totalTrafficIn = 0;
-        let totalTrafficOut = 0;
-        for (const row of trafficRows as any[]) {
-          totalTrafficIn += Math.max(0, Number(row?.bytesIn) || 0);
-          totalTrafficOut += Math.max(0, Number(row?.bytesOut) || 0);
-        }
-        return {
-          totalHosts: summaryScope.totalHosts,
-          onlineHosts: summaryScope.onlineHosts,
-          currentTrafficIn: instantTraffic.currentTrafficIn,
-          currentTrafficOut: instantTraffic.currentTrafficOut,
-          currentTrafficTotal: instantTraffic.currentTrafficTotal,
-          measuredHosts: instantTraffic.measuredHosts,
-          totalTrafficIn,
-          totalTrafficOut,
-          totalTraffic: totalTrafficIn + totalTrafficOut,
-        };
-      },
-    )),
-    probeServices: protectedProcedure.query(async ({ ctx }) => {
+      .query(({ input, ctx }) => observeHostMetrics("hosts.summary", ctx.req, async diagnostic => {
+        const { onlineHostIds, metricSnapshots, ...totals } = await displayQueries.get(
+          ctx.user, "hosts.summary", input,
+          async () => {
+            const scope = await diagnostic.measure("access", () => visibleHostQueryScope(ctx.user));
+            const { hostIds, onlineHostIds, totalHosts, onlineHosts } = await diagnostic.measure("hosts",
+              () => db.getHostSummaryScope({ ...scope, ...input }));
+            const [metricSnapshots, trafficRows] = await Promise.all([
+              diagnostic.measure("metrics", () => db.getLatestHostMetricSnapshots(onlineHostIds, { includeLive: false })),
+              diagnostic.measure("traffic", () => db.getHostTrafficSummary(hostIds)),
+            ]);
+            let totalTrafficIn = 0;
+            let totalTrafficOut = 0;
+            for (const row of trafficRows) {
+              totalTrafficIn += Math.max(0, Number(row.bytesIn) || 0);
+              totalTrafficOut += Math.max(0, Number(row.bytesOut) || 0);
+            }
+            return {
+              onlineHostIds,
+              metricSnapshots,
+              totalHosts,
+              onlineHosts,
+              totalTrafficIn,
+              totalTrafficOut,
+              totalTraffic: totalTrafficIn + totalTrafficOut,
+            };
+          }, undefined, diagnostic.cache("summary"),
+        );
+        const instantTraffic = db.summarizeHostInstantTraffic(db.withLiveHostMetricSnapshots(onlineHostIds, metricSnapshots));
+        diagnostic.counts(totals.totalHosts, onlineHostIds.length, instantTraffic.measuredHosts);
+        return { ...totals, ...instantTraffic };
+      })),
+    probeServices: protectedProcedure.query(({ ctx }) => observeHostMetrics("hosts.probeServices", ctx.req, async diagnostic => {
       const isAdmin = ctx.user.role === "admin";
-      const services = await db.getHostProbeServices(isAdmin ? undefined : ctx.user.id);
-      const latestById = await db.getLatestHostProbeServiceStats(services.map((service: any) => Number(service.id)));
-      const health = isAdmin ? await getProbeHealthViews(services.map((service: any) => Number(service.id))) : new Map();
+      const services = await diagnostic.measure("services", () => db.getHostProbeServices(isAdmin ? undefined : ctx.user.id));
+      const ids = services.map((service: any) => Number(service.id));
+      const latestById = await diagnostic.measure("latest", () => db.getLatestHostProbeServiceStats(ids));
+      const health = isAdmin ? await diagnostic.measure("health", () => getProbeHealthViews(ids)) : new Map();
       return services.map((service: any) => ({
         ...service,
         latest: latestById.get(Number(service.id)) || null,
         health: health.get(Number(service.id)) || null,
       }));
-    }),
+    })),
     streamUnlock: router({
       start: protectedProcedure
         .input(z.object({ hostId: z.number().int().positive(), family: z.enum(["ipv4", "ipv6", "both"]).optional() }))
@@ -1474,19 +1507,15 @@ export const hostsRouter = router({
       }),
     latestMetricsSummary: protectedProcedure
       .input(z.object({ hostIds: z.array(z.number()).max(500).optional() }).optional())
-      .query(async ({ input, ctx }) => {
+      .query(({ input, ctx }) => observeHostMetrics("hosts.latestMetricsSummary", ctx.req, async diagnostic => {
         const hostIds = Array.from(new Set((input?.hostIds || [])
           .map((id) => Number(id))
           .filter((id) => Number.isInteger(id) && id > 0)));
         if (hostIds.length === 0) return [];
-        await requireHostsAccess(ctx, hostIds);
-        const [rows, statuses] = await Promise.all([
-          displayQueries.metrics("hosts.metrics", hostIds, () => db.getLatestHostMetricRows(hostIds)),
-          db.getHostStatusRows({ hostIds }),
-        ]);
-        const onlineHostIds = new Set(statuses.filter((host: { isOnline?: boolean }) => host.isOnline).map((host: { id: number }) => Number(host.id)));
-        return (rows as any[]).map((row) => compactHostMetricSummary(row, onlineHostIds.has(Number(row.hostId)))).filter((row) => row.hostId > 0);
-      }),
+        const hosts = await diagnostic.measure("access", () => requireHostsAccess(ctx, hostIds));
+        const rows = await diagnostic.measure("metrics", () => getDisplayHostMetricRows(hostIds, diagnostic.cache("metrics")));
+        return compactHostMetrics(rows, hosts, diagnostic);
+      })),
     traffic: protectedProcedure
       .input(z.object({ hostId: z.number() }))
       .query(async ({ input, ctx }) => {

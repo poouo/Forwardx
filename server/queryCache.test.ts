@@ -32,6 +32,23 @@ test("cold bursts and expired bursts each execute one loader", async () => {
   assert.equal(calls, 2);
 });
 
+test("display cache reports miss, shared request, fresh hit and stale hit", async () => {
+  let now = 0;
+  const cache = createDisplayQueryCache({ now: () => now });
+  const loading = deferred<number>();
+  const states: string[] = [];
+  const load = () => loading.promise;
+  const observe = (status: string) => states.push(status);
+  const cold = cache.metrics("metrics", [1], load, observe);
+  const shared = cache.metrics("metrics", [1], load, observe);
+  loading.resolve(1);
+  assert.deepEqual(await Promise.all([cold, shared]), [1, 1]);
+  assert.equal(await cache.metrics("metrics", [1], load, observe), 1);
+  now = 2001;
+  assert.equal(await cache.metrics("metrics", [1], load, observe), 1);
+  assert.deepEqual(states, ["miss", "shared", "fresh", "stale"]);
+});
+
 test("invalidate cannot resurrect old results or remove replacement loads", async () => {
   const cache = createQueryCache();
   const old = deferred<number>(), fresh = deferred<number>();

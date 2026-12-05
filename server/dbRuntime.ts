@@ -99,6 +99,12 @@ type SqliteConnectionLockContext = {
 };
 
 const sqliteConnectionLockContext = new AsyncLocalStorage<SqliteConnectionLockContext>();
+const sqliteConnectionObserver = new AsyncLocalStorage<(waitMs: number, holdMs: number) => void>();
+
+export function observeSqliteConnection<T>(observe: (waitMs: number, holdMs: number) => void, work: () => Promise<T>) {
+  return sqliteConnectionObserver.run(observe, work);
+}
+
 let sqliteConnectionQueue: Promise<void> = Promise.resolve();
 let sqliteConnectionPending = 0;
 let sqliteConnectionSliceStartedAt = Date.now();
@@ -162,10 +168,12 @@ async function withSqliteConnectionLock<T>(
   try {
     return await sqliteConnectionLockContext.run(lock, work);
   } finally {
-    logSlowSqliteConnection(String(label || "query"), waitMs, Date.now() - startedAt);
+    const holdMs = Date.now() - startedAt;
+    logSlowSqliteConnection(String(label || "query"), waitMs, holdMs);
     lock.active = false;
     sqliteConnectionPending = Math.max(0, sqliteConnectionPending - 1);
     release();
+    sqliteConnectionObserver.getStore()?.(startedAt - queuedAt, holdMs);
   }
 }
 

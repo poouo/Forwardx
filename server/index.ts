@@ -31,6 +31,7 @@ import { mcpHttpRouter } from "./mcpRoutes";
 import { billingExportRouter } from "./billingExportRoutes";
 import { createBoundedBodyParser } from "./requestBodyParser";
 import { createThemeUploadBodyParser } from "./themeUpload";
+import { observeHostMetricsHttp } from "./hostMetricsDiagnostics";
 
 installPanelLogger();
 
@@ -160,6 +161,7 @@ async function startServer() {
   app.use(migrationRouter);
   app.use(
     "/api/trpc",
+    observeHostMetricsHttp,
     createExpressMiddleware({
       router: appRouter,
       createContext,

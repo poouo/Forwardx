@@ -87,6 +87,7 @@ test("reuses the existing popup and acknowledges remote reads only on success", 
   assert.match(text, /utils\.announcements\.upgradePopup\.setData\(undefined, null\)/);
   const main = fs.readFileSync("client/src/main.tsx", "utf8");
   assert.match(main, /const criticalQueryPaths = new Set\(\[[\s\S]*?"announcements\.upgradePopup"/);
+  assert.match(main, /const criticalQueryPaths = new Set\(\[[^\]]*"system\.checkUpdate"/);
   assert.match(main, /condition: \(op\) => op\.type === "query" && criticalQueryPaths\.has\(op\.path\),\s*true: httpLink/);
   assert.match(text, /englishTitle/); assert.match(text, /englishContent/);
   assert.match(text, /target="_blank" rel="noopener noreferrer"/);

@@ -28,7 +28,7 @@ test("batched quota accounting is narrow, atomic and bounded across users", () =
           return users.addUsersTrafficBatch([...Array.from({length:129},(_,n)=>[n+1,100]),[1,100],[0,50],[130,0],[130,-10],[130,NaN]]);
         });
         assert.equal(rows.length,129); assert.ok(queries<=9, 'query count must not scale per user: '+queries);
-        assert.deepEqual(Object.keys(rows[0]).sort(),['expiresAt','id','trafficLimit','trafficUsed']);
+        assert.deepEqual(Object.keys(rows[0]).sort(),['dynamicRateLimitActive','expiresAt','id','trafficLimit','trafficUsed']);
         assert.equal(rows.find(row=>row.id===1).trafficUsed,200);
         assert.equal(rows.find(row=>row.id===1).trafficLimit,150);
         assert.equal(rows.find(row=>row.id===2).expiresAt.getTime(),1700000000000);

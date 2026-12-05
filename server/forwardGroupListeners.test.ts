@@ -28,6 +28,7 @@ test("forward group sync creates an enabled child listener for every enabled mem
       await runtime.connectDatabase({ type: "sqlite", sqlite: { path: process.env.FORWARDX_TEST_DB } });
       await schema.ensureDatabaseSchema();
       const now = Math.floor(Date.now() / 1000);
+      await insert("users", ["id", "username", "password"], [1, "owner", "unusable"]);
       for (const [id, ip] of [[1, "198.51.100.10"], [2, "198.51.100.20"]]) {
         await insert("hosts", ["id", "name", "ip", "ipv4", "userId", "isOnline", "lastHeartbeat"], [id, "host-" + id, ip, ip, 1, 1, now]);
       }
@@ -97,6 +98,7 @@ test("maintenance skips unchanged unavailable children without suppressing confi
       await runtime.connectDatabase({ type: "sqlite", sqlite: { path: process.env.FORWARDX_TEST_DB } });
       await schema.ensureDatabaseSchema();
       const now = Math.floor(Date.now() / 1000);
+      await insert('users', { id: 1, username: 'owner', password: 'unusable' });
       for (const id of [1, 2, 3, 4]) {
         await insert('hosts', { id, name: 'host-' + id, ip: '198.51.100.' + id, userId: 1,
           isOnline: id === 2 ? 0 : 1, lastHeartbeat: id === 4 ? now - 3600 : now,
@@ -283,6 +285,7 @@ test("legacy failover groups keep child runtime fields until explicitly opted in
       await runtime.connectDatabase({ type: "sqlite", sqlite: { path: process.env.FORWARDX_TEST_DB } });
       await schema.ensureDatabaseSchema();
       const now = Math.floor(Date.now() / 1000);
+      await insert("users", ["id", "username", "password"], [1, "owner", "unusable"]);
       await insert("hosts", ["id", "name", "ip", "ipv4", "userId", "isOnline", "lastHeartbeat"], [1, "host-1", "198.51.100.10", "198.51.100.10", 1, 1, now]);
       await insert("forward_groups", [
         "id", "name", "groupType", "groupMode", "forwardType", "failoverRuntimeInheritanceEnabled",
@@ -439,6 +442,7 @@ test("forward chain allocates independent downstream listener ports", () => {
       await runtime.connectDatabase({ type: "sqlite", sqlite: { path: process.env.FORWARDX_TEST_DB } });
       await schema.ensureDatabaseSchema();
       const now = Math.floor(Date.now() / 1000);
+      await insert("users", ["id", "username", "password"], [1, "owner", "unusable"]);
       for (const [id, ip, rangeStart, rangeEnd] of [
         [1, "198.51.100.10", 12000, 12009],
         [2, "198.51.100.20", 22000, 22009],

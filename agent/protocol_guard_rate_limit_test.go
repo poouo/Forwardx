@@ -273,6 +273,67 @@ func TestSyncProtocolGuardsAfterActionsDefersRouteReplacement(t *testing.T) {
 	}
 }
 
+func TestDuplicateGuardApplyWaitsForQueuedBackend(t *testing.T) {
+	resetAgentStressState()
+	t.Cleanup(resetAgentStressState)
+	a := action{Op: "apply", StatusType: "rule", RuleID: 63, SourcePort: 26003,
+		ForwardType: "guard", RuntimeBackendForwardType: "realm", Protocol: "both",
+		IssuedAt: 10, ConfigRevision: 2}
+	first := enqueueAction(Config{}, a)
+	duplicate := enqueueAction(Config{}, a)
+	if duplicate != first {
+		t.Fatal("duplicate Guard apply lost the original backend completion channel")
+	}
+	select {
+	case <-duplicate:
+		t.Fatal("Guard would reconcile before the Realm backend action completed")
+	default:
+	}
+	// Model an unchanged heartbeat that carries the Guard but omits the same apply.
+	rule := guardRule{RuleID: a.RuleID, ListenPort: a.SourcePort, Protocol: a.Protocol,
+		TargetIP: "127.0.0.1", TargetPort: 43063, BackendPort: 43063, BackendForwardType: "realm"}
+	server := newProtocolGuardServer(rule)
+	protocolGuardMu.Lock()
+	originalGuards := protocolGuards
+	protocolGuards = map[string]*protocolGuardServer{guardID(rule): server}
+	protocolGuardMu.Unlock()
+	t.Cleanup(func() {
+		server.close()
+		protocolGuardMu.Lock()
+		protocolGuards = originalGuards
+		protocolGuardMu.Unlock()
+	})
+	rule.LimitIn, rule.LimitOut = 62_500_000, 62_500_000
+	waiter := syncProtocolGuardsAfterActions(Config{}, []guardRule{rule}, nil)
+	t.Cleanup(func() {
+		advanceProtocolGuardSyncWaiter()
+		<-waiter.done
+	})
+	select {
+	case <-waiter.done:
+		t.Fatal("heartbeat omitted a pending Realm backend dependency")
+	default:
+	}
+	job, ok := actionIngress.pop()
+	if !ok {
+		t.Fatal("expected one queued backend apply")
+	}
+	finishActionJob(job)
+	select {
+	case <-duplicate:
+	default:
+		t.Fatal("Guard did not observe backend completion")
+	}
+	select {
+	case <-waiter.done:
+	case <-time.After(time.Second):
+		t.Fatal("Guard did not reconcile after its backend dependency completed")
+	}
+	if server.rateLimiter(protocolGuardRateIn) == nil || server.rateLimiter(protocolGuardRateOut) == nil {
+		t.Fatal("Guard did not apply the configured upload and download limits")
+	}
+}
+
 func TestSyncProtocolGuardsAfterActionsCancelsObsoleteWaiter(t *testing.T) {
 	originalGeneration := protocolGuardSyncGeneration.Load()
 	defer protocolGuardSyncGeneration.Store(originalGeneration)

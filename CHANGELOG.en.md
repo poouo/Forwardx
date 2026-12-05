@@ -4,10 +4,17 @@
 
 ## [Unreleased]
 
+## [2.3.308] - 2026-12-05
+
 - GitHub Releases include Linux amd64 and arm64 Agent bundles for interactive setup, recovery, and upgrades using bundled binaries.
 - Registration feedback directs users to sign in or reset their password. After email verification, the panel confirms when the address is already registered.
 - Added the Crisp live support plugin with a floating window that follows the panel theme and docks on either side.
 - Ticket settings can disable new attachments while keeping existing downloads available. Image links in messages are clickable.
+- Host management and public monitoring show new rates on the next refresh once valid samples arrive. Rate queries reuse host liveness already read, and GitHub update checks run separately. Throttled `[HostMetrics]` logs help diagnose query delays, SQLite queueing, HTTP batches, and unavailable samples.
+- Fixed Guard starting too early when an Agent receives the same configuration twice. Guard rate limits now synchronize after the queued Realm or other backend action completes.
+- Dynamic rate limits use full measurement windows for activation and release to reduce frequent switching. Deleting a user cleans up related sessions and asks Agents to remove their rules. Payment receipts remain available for reconciliation.
+- The panel now shows the HTTP status when an API request receives a web page from a reverse proxy or gateway.
+- Versions are panel `2.3.308`, Android / iOS `2.4.25`, Agent `2.2.218`, and ForwardX FXP runtime `2.2.123`.
 
 ## [2.3.307] - 2026-12-02
 

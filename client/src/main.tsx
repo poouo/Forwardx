@@ -1,4 +1,4 @@
-import { trpc } from "@/lib/trpc";
+import { checkPanelApiResponse, trpc } from "@/lib/trpc";
 import { ACCOUNT_DISABLED_ERR_MSG, SESSION_REPLACED_ERR_MSG, UNAUTHED_ERR_MSG } from '@shared/const';
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { httpBatchLink, httpLink, splitLink, TRPCClientError } from "@trpc/client";
@@ -115,8 +115,9 @@ const criticalQueryPaths = new Set([
   "billing.me",
   "trafficBilling.status",
   "plans.mySubscriptions",
-  // Isolate the GitHub-backed query: a slow feed must not hold up a UI batch.
+  // A slow GitHub response must not hold up a batch of panel queries.
   "announcements.upgradePopup",
+  "system.checkUpdate",
 ]);
 
 const trpcFetch = (input: RequestInfo | URL, init?: RequestInit) => {
@@ -143,7 +144,7 @@ const trpcFetch = (input: RequestInfo | URL, init?: RequestInit) => {
     ...(init ?? {}),
     headers,
     credentials: "include",
-  });
+  }).then(checkPanelApiResponse);
 };
 
 const trpcClient = trpc.createClient({

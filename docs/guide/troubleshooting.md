@@ -187,6 +187,14 @@ tcpdump -ni any 'tcp port 入口端口 or udp port 入口端口'
 
 强制刷新浏览器缓存（Ctrl+Shift+R 或清除缓存后重试）。如仍有问题，查看浏览器控制台网络请求是否有 4xx/5xx 错误，再结合面板日志排查。
 
+### 主机卡片已显示，瞬时流量迟迟未出现
+
+在面板日志中按故障时间搜索 `[HostMetrics]`。日志默认启用，在请求耗时达到 500 毫秒、观察到 SQLite 等待达到 100 毫秒、服务繁忙或在线主机缺少速率时记录。同一接口的同类记录会限频。
+
+- `phaseMs` 记录各查询阶段的耗时，`cacheStatus` 表示命中、使用旧缓存、等待已有查询或重新读取。SQLite 的 `maxWaitMs` 是本次处理观察到的最长一次连接等待时间。
+- `sampleUnavailable` 表示在线主机缺少可用速率。查看 `unavailableHosts` 中的主机 ID、样本年龄和来源，再对照该主机的 Agent 心跳日志。
+- 同一 `requestId` 可对应接口与 HTTP 批次日志。接口很快、整批很慢时，查看 `procedures` 里的同批请求，并对照浏览器网络面板的耗时。
+
 ---
 
 ## Agent 问题

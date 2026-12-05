@@ -37,7 +37,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-var Version = "2.2.217"
+var Version = "2.2.218"
 var agentProcessStartedAt = time.Now()
 var agentBootID = readAgentBootID()
 var runtimeAgentToken atomic.Value
@@ -325,13 +325,7 @@ var presenceNetworkMetricsRequested atomic.Bool
 var agentEventStreamConnected atomic.Bool
 var agentVerboseLogs = isEnvTruthy(os.Getenv(agentVerboseEnv))
 var queuedActionMu sync.Mutex
-var queuedActionKeys = map[string]int64{}
-
-// queuedActionConfigRevision tracks the desired-state generation represented
-// by a queued action. IssuedAt remains for backwards compatibility with
-// legacy panel messages, but revision is the authoritative ordering signal
-// when both are available.
-var queuedActionConfigRevision = map[string]int64{}
+var queuedActions = map[string]queuedActionReservation{}
 var protectedActionPortMu sync.Mutex
 var protectedActionPorts = map[string]int{}
 var compactAgentReports atomic.Bool
@@ -12565,13 +12559,25 @@ func syncProtocolGuardsAfterActions(cfg Config, rules []guardRule, completed []<
 	generation := protocolGuardSyncGeneration.Add(1)
 	waiter := advanceProtocolGuardSyncWaiter()
 	rules = append([]guardRule(nil), rules...)
-	if len(completed) == 0 {
+	waits := append([]<-chan struct{}(nil), completed...)
+	// A follow-up heartbeat can omit an unchanged desired-state action sent
+	// earlier via SSE. It still has to wait for that Guard's pending backend.
+	queuedActionMu.Lock()
+	if len(queuedActions) > 0 {
+		for _, rule := range rules {
+			a := action{Op: "apply", StatusType: "rule", RuleID: rule.RuleID, SourcePort: rule.ListenPort, Protocol: rule.Protocol}
+			if pending := queuedActions[actionQueueKey(a)]; pending.forwardType == "guard" && pending.done != nil {
+				waits = append(waits, pending.done)
+			}
+		}
+	}
+	queuedActionMu.Unlock()
+	if len(waits) == 0 {
 		syncProtocolGuardsForGeneration(cfg, rules, generation)
 		close(waiter.started)
 		close(waiter.done)
 		return waiter
 	}
-	waits := append([]<-chan struct{}(nil), completed...)
 	go func() {
 		close(waiter.started)
 		defer close(waiter.done)

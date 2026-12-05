@@ -12,6 +12,8 @@ export type CacheQueryOptions = {
   staleMs?: number;
 };
 
+export type QueryCacheStatus = "fresh" | "stale" | "shared" | "miss";
+
 type CacheOptions = {
   maxEntries?: number;
   maxBytes?: number;
@@ -114,7 +116,7 @@ export function createQueryCache(options: number | CacheOptions = 300) {
     return promise;
   }
 
-  function get<T>(key: string, options: CacheQueryOptions, load: () => Promise<T>): Promise<T> {
+  function get<T>(key: string, options: CacheQueryOptions, load: () => Promise<T>, onStatus?: (status: QueryCacheStatus) => void): Promise<T> {
     const now = clock();
     // Reclaim expired chart/summary values without scanning the full map on
     // every hot-cache hit or completed query.
@@ -123,13 +125,19 @@ export function createQueryCache(options: number | CacheOptions = 300) {
     const cached = cache.get(key) as CacheEntry<T> | undefined;
     if (cached) { cache.delete(key); cache.set(key, cached); }
     if (cached?.value !== undefined && cached.freshUntil > now) {
+      onStatus?.("fresh");
       return Promise.resolve(cached.value);
     }
     if (cached?.value !== undefined && cached.staleUntil > now) {
+      onStatus?.("stale");
       if (!cached.promise && cached.retryAt <= now) refresh(key, opts, load).catch(() => undefined);
       return Promise.resolve(cached.value);
     }
-    if (cached?.promise) return cached.promise;
+    if (cached?.promise) {
+      onStatus?.("shared");
+      return cached.promise;
+    }
+    onStatus?.("miss");
     return refresh(key, opts, load);
   }
 

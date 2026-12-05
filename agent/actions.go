@@ -239,30 +239,35 @@ type actionSerialLock struct {
 	refs int
 }
 
-func reserveQueuedAction(a action) bool {
+type queuedActionReservation struct {
+	issuedAt       int64
+	configRevision int64
+	forwardType    string
+	done           <-chan struct{}
+}
+
+func reserveQueuedAction(a action, done <-chan struct{}) (<-chan struct{}, bool) {
 	if key := actionQueueKey(a); key != "" && a.IssuedAt > 0 {
 		queuedActionMu.Lock()
-		existing, exists := queuedActionKeys[key]
-		if !exists {
-			// Tests and recovery paths reset the legacy timestamp map directly;
-			// do not let a stale generation map survive that reset.
-			delete(queuedActionConfigRevision, key)
-		}
-		existingAction := action{IssuedAt: existing, ConfigRevision: queuedActionConfigRevision[key]}
+		existing, exists := queuedActions[key]
+		existingAction := action{IssuedAt: existing.issuedAt, ConfigRevision: existing.configRevision}
 		if exists && compareActionGeneration(a, existingAction) == 0 {
 			queuedActionMu.Unlock()
 			logActionDuplicateSkip(a, key)
-			return false
+			// Heartbeat and SSE can carry the same action. Their dependent
+			// Guard syncs must both wait for the one queued backend apply.
+			return existing.done, false
 		}
 		if exists && compareActionGeneration(a, existingAction) < 0 {
 			queuedActionMu.Unlock()
-			return false
+			return nil, false
 		}
-		queuedActionKeys[key] = a.IssuedAt
-		queuedActionConfigRevision[key] = a.ConfigRevision
+		queuedActions[key] = queuedActionReservation{
+			issuedAt: a.IssuedAt, configRevision: a.ConfigRevision, forwardType: a.ForwardType, done: done,
+		}
 		queuedActionMu.Unlock()
 	}
-	return true
+	return nil, true
 }
 
 func enqueueAction(cfg Config, a action) <-chan struct{} {
@@ -271,7 +276,10 @@ func enqueueAction(cfg Config, a action) <-chan struct{} {
 		close(done)
 		return done
 	}
-	if !reserveQueuedAction(a) {
+	if existing, reserved := reserveQueuedAction(a, done); !reserved {
+		if existing != nil {
+			return existing
+		}
 		close(done)
 		return done
 	}
@@ -373,8 +381,10 @@ func syncDesiredState(cfg Config, state *desiredState) []<-chan struct{} {
 			close(doneCh)
 			continue
 		}
-		if !reserveQueuedAction(a) {
-			close(doneCh)
+		if existing, reserved := reserveQueuedAction(a, doneCh); !reserved {
+			if existing != nil {
+				done = append(done, existing)
+			}
 			continue
 		}
 		pendingJobs = append(pendingJobs, actionJob{
@@ -414,7 +424,7 @@ func syncDesiredState(cfg Config, state *desiredState) []<-chan struct{} {
 			continue
 		}
 		if job.desiredKey == "" {
-			if !reserveQueuedAction(job.action) {
+			if _, reserved := reserveQueuedAction(job.action, job.done); !reserved {
 				finishUnqueuedActionJob(job)
 				continue
 			}
@@ -2451,9 +2461,8 @@ func releaseQueuedAction(a action) {
 		return
 	}
 	queuedActionMu.Lock()
-	if queuedActionKeys[key] == a.IssuedAt && queuedActionConfigRevision[key] == a.ConfigRevision {
-		delete(queuedActionKeys, key)
-		delete(queuedActionConfigRevision, key)
+	if current := queuedActions[key]; current.issuedAt == a.IssuedAt && current.configRevision == a.ConfigRevision {
+		delete(queuedActions, key)
 	}
 	queuedActionMu.Unlock()
 }

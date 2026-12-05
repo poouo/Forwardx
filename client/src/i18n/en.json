@@ -5150,6 +5150,7 @@
   "面板公开地址": "Public panel address",
   "公开地址配置为 HTTPS；不替代实际证书验证": "Public address uses HTTPS; this is not actual certificate verification",
   "未配置 HTTPS 公开地址，请检查反向代理和证书": "No HTTPS public address configured; check the reverse proxy and certificate",
+  "面板接口返回了网页（HTTP {0}）。请检查反向代理、CDN 或访问验证配置。": "The panel API returned a web page (HTTP {0}). Check the reverse proxy, CDN, or access verification settings.",
   "当前允许注册，请确认验证码、邮箱与资源授权策略": "Registration is open; review CAPTCHA, email and resource authorization policies",
   "当前未开放注册": "Registration is closed",
   "失败次数": "Failure count",

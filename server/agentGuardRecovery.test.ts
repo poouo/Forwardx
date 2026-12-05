@@ -30,6 +30,8 @@ test("upgrading an online Agent reconciles existing rate Guards and carries thei
     });
     await insert("forward_rules",{id:10,name:"disabled",hostId:1,userId:2,sourcePort:24010,targetIp:"192.0.2.10",targetPort:80,protocol:"tcp",forwardType:"iptables",isEnabled:0,isRunning:0});
     await insert("forward_rules",{id:11,name:"unlimited",hostId:1,userId:1,sourcePort:24011,targetIp:"192.0.2.10",targetPort:80,protocol:"tcp",forwardType:"iptables",isEnabled:1,isRunning:1});
+    await insert("forward_groups",{id:12,name:"limited Realm ports",groupMode:"port",groupType:"host",forwardType:"realm",targetIp:"192.0.2.10",userId:1,isEnabled:1,rateLimitMbps:500});
+    await insert("forward_rules",{id:12,name:"limited Realm port",hostId:1,userId:1,sourcePort:24012,targetIp:"192.0.2.10",targetPort:80,protocol:"both",forwardType:"realm",forwardGroupId:12,isEnabled:1,isRunning:1});
     class Stream extends EventEmitter { frames=[]; write(frame){this.frames.push(frame);return true;} end(){} }
     const stream=new Stream();
     const client=registerAgentEventClient(1,"guard-test-token",stream);
@@ -56,8 +58,22 @@ test("upgrading an online Agent reconciles existing rate Guards and carries thei
       assert.equal(push.stateSignatures.guardRules,body.stateSignatures.guardRules);
       assert.ok(!body.guardRules.some(g=>g.ruleId===10||g.ruleId===11),"disabled and unlimited kernel rules must not gain Guards");
       // After restart, on-disk Guard markers survive but in-process listeners do not.
-      body=await beat({agentProcessId:202,localState:{rules:types.map((_,index)=>({ruleId:index+1,port:24000+index,protocol:"both",forwardType:"guard",targetIp:"192.0.2.10",targetPort:80,ready:false})),tunnels:[],services:[]}});
+      const realmState={ruleId:12,port:24012,protocol:"both",forwardType:"realm",targetIp:"192.0.2.10",targetPort:80,ready:true};
+      const missingGuards=types.map((_,index)=>({ruleId:index+1,port:24000+index,protocol:"both",forwardType:"guard",targetIp:"192.0.2.10",targetPort:80,ready:false}));
+      body=await beat({agentProcessId:202,localState:{rules:[...missingGuards,realmState],tunnels:[],services:[]}});
       for(let id=1;id<=5;id++) assert.ok(body.desiredState.actions.some(a=>a.ruleId===id&&a.forwardType==="guard"&&!a.knownRunning),"missing live Guard must be repaired for rule "+id);
+
+      const limitedRealm=body.guardRules.find(g=>g.ruleId===12);
+      assert.equal(limitedRealm.limitIn,62_500_000);
+      assert.equal(limitedRealm.limitOut,62_500_000);
+      assert.equal(limitedRealm.listenPort,realmState.port);
+      assert.equal(limitedRealm.targetIp,"127.0.0.1");
+      assert.equal(limitedRealm.targetPort,limitedRealm.backendPort);
+      assert.notEqual(limitedRealm.backendPort,realmState.port);
+      const guardedApply=body.desiredState.actions.find(a=>a.ruleId===12&&a.forwardType==="guard");
+      assert.equal(guardedApply.runtimeBackendForwardType,"realm");
+      assert.equal(guardedApply.svcName,"forwardx-realm-guard-24012");
+      assert.equal(guardedApply.knownRunning,false,"Realm readiness alone cannot acknowledge the Guard");
     } finally { client.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await runtime.closeDatabase(); }
   `;
   try {

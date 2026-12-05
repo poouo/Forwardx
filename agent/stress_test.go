@@ -1086,8 +1086,7 @@ ingressDrained:
 	atomic.StoreInt64(&actionPendingCount, 0)
 
 	queuedActionMu.Lock()
-	queuedActionKeys = map[string]int64{}
-	queuedActionConfigRevision = map[string]int64{}
+	queuedActions = map[string]queuedActionReservation{}
 	queuedActionMu.Unlock()
 
 	actionEpochMu.Lock()

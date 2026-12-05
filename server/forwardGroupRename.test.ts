@@ -79,6 +79,7 @@ test("forward resource renames propagate without restarting unchanged runtimes",
 
     try {
       const now = Math.floor(Date.now() / 1000);
+      await insert("users", ["id", "username", "password"], [1, "owner", "unusable"]);
       for (const [id, publicIp, privateIp] of [
         [1, "198.51.100.1", "10.0.0.1"],
         [2, "198.51.100.2", "10.0.0.2"],

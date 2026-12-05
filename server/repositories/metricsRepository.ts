@@ -218,7 +218,7 @@ export async function getLatestHostMetrics(hostId: number, limit = 60) {
     .orderBy(desc(hostMetrics.recordedAt), desc(hostMetrics.id)).limit(limit);
 }
 
-export async function getLatestHostMetricRows(hostIds?: number[]) {
+export async function getLatestHostMetricRows(hostIds?: number[], { includeLive = true } = {}) {
   const db = await getDb();
   if (!db) return [];
   const ids = Array.from(new Set((hostIds || [])
@@ -265,12 +265,13 @@ export async function getLatestHostMetricRows(hostIds?: number[]) {
     const previous = sorted[1];
     if (!latest) return null;
     const speed = hostNetworkSpeed(latest, previous);
-    return hostNetworkLive.merge({
+    const metric = {
       ...latest,
       networkSpeedIn: speed.in,
       networkSpeedOut: speed.out,
-    });
-  }).filter(Boolean);
+    };
+    return includeLive ? hostNetworkLive.merge(metric) : metric;
+  }).filter(row => row !== null);
 }
 
 type LatestHostMetricSnapshot = {
@@ -295,7 +296,7 @@ function mapLatestHostMetricSnapshot(row: any): LatestHostMetricSnapshot {
   };
 }
 
-export async function getLatestHostMetricSnapshots(hostIds?: number[]) {
+export async function getLatestHostMetricSnapshots(hostIds?: number[], { includeLive = true } = {}) {
   const db = await getDb();
   if (!db) return [] as LatestHostMetricSnapshot[];
   const ids = Array.from(new Set((hostIds || [])
@@ -307,8 +308,24 @@ export async function getLatestHostMetricSnapshots(hostIds?: number[]) {
     ["id", "hostId", "networkIn", "networkOut", "uptime", "recordedAt"],
   ).catch(() => []);
   const mapped = (rows as any[]).map(mapLatestHostMetricSnapshot).filter((row) => row.hostId > 0);
-  return ids.flatMap(hostId => hostNetworkLive.snapshots(hostId) || mapped.filter(row => row.hostId === hostId))
-    .sort((a, b) => a.hostId - b.hostId || a.rn - b.rn);
+  const snapshots = includeLive ? withLiveHostMetricSnapshots(ids, mapped) : mapped;
+  return snapshots.sort((a, b) => a.hostId - b.hostId || a.rn - b.rn);
+}
+
+export function withLiveHostMetricSnapshots(hostIds: number[], rows: LatestHostMetricSnapshot[]) {
+  const live = new Map<number, LatestHostMetricSnapshot[]>();
+  for (const hostId of hostIds) {
+    const samples = hostNetworkLive.snapshots(hostId);
+    if (samples) live.set(hostId, samples);
+  }
+  for (const row of rows) {
+    const samples = live.get(row.hostId);
+    if (samples && row.recordedAt > samples[0].recordedAt) live.delete(row.hostId);
+  }
+  return [
+    ...rows.filter(row => !live.has(row.hostId)),
+    ...Array.from(live.values()).flat(),
+  ];
 }
 
 export function summarizeHostInstantTraffic(rows: LatestHostMetricSnapshot[]) {
