@@ -28,3 +28,14 @@ export function normalizeExitGroupStrategy(value: unknown): ExitGroupStrategy {
 export function exitGroupUsesMultipleExits(value: unknown) {
   return normalizeExitGroupStrategy(value) !== "none";
 }
+
+export function orderedTunnelProbeExtraExits<T extends {
+  hostId?: unknown;
+  listenPort?: unknown;
+  seq?: unknown;
+  isEnabled?: unknown;
+}>(exits: T[]) {
+  return exits.filter((exit) => Number(exit.hostId) > 0 && Number(exit.listenPort) > 0
+    && !["false", "0"].includes(String(exit.isEnabled).trim().toLowerCase()))
+    .sort((left, right) => Number(left.seq || 0) - Number(right.seq || 0));
+}

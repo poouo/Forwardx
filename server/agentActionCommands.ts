@@ -579,11 +579,41 @@ export function restartManagedServiceIfConfigChangedCmd(svcNameRaw: string, conf
 // execute the following shell fallback, keeping rolling upgrades compatible.
 // A root-only Unix socket avoids exposing another TCP management port.
 export const GOST_API_DIR = "/run/forwardx-agent/gost-api";
-export function gostRuntimeApiConfig(service: string) {
+
+function gostRuntimeApiSocket(service: string) {
   if (!["forwardx-runtime", "forwardx-tunnel-runtime"].includes(service)) {
     throw new Error("Unsupported GOST runtime service");
   }
-  return { addr: `unix://${GOST_API_DIR}/${service}.sock` };
+  return `${GOST_API_DIR}/${service}.sock`;
+}
+
+export function gostRuntimeApiConfig(service: string) {
+  return { addr: `unix://${gostRuntimeApiSocket(service)}` };
+}
+
+export function writeGostRuntimeServiceCmd(service: string, binary: string, configPath: string) {
+  const socket = gostRuntimeApiSocket(service);
+  return writeManagedServiceCmd(service, [
+    "[Unit]",
+    `Description=${service === "forwardx-runtime" ? "ForwardX unified runtime forwarder" : "ForwardX managed tunnel runtime"}`,
+    "After=network.target",
+    // Keep retrying after a sustained failure while spacing out attempts.
+    "StartLimitIntervalSec=0",
+    "",
+    "[Service]",
+    "Type=simple",
+    // SIGKILL can leave the socket behind. systemd runs this only after the
+    // previous instance has stopped, including on automatic restarts.
+    `ExecStartPre=/bin/sh -ec 'mkdir -m 700 -p ${GOST_API_DIR} && chmod 700 ${GOST_API_DIR} && rm -f ${socket}'`,
+    `ExecStart=${binary} -C ${configPath}`,
+    "Restart=always",
+    "RestartSec=15s",
+    "LimitNOFILE=65535",
+    "",
+    "[Install]",
+    "WantedBy=multi-user.target",
+    "",
+  ].join("\n"));
 }
 
 export function syncGostServiceIfConfigChangedCmd(service: string, configPath: string) {

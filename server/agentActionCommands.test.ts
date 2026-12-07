@@ -13,6 +13,7 @@ import {
   restartMimicServiceIfConfigChangedCmd,
   gostRuntimeApiConfig,
   syncGostServiceIfConfigChangedCmd,
+  writeGostRuntimeServiceCmd,
 } from "./agentActionCommands";
 
 test("shell command builders reject unsafe targets even outside rule-schema paths", () => {
@@ -43,6 +44,25 @@ test("GOST incremental sync uses root-only Unix APIs with legacy restart fallbac
   }
   assert.throws(() => gostRuntimeApiConfig("other"));
   assert.throws(() => syncGostServiceIfConfigChangedCmd("forwardx-runtime", "/tmp/config"));
+});
+
+test("both GOST systemd services prepare their own socket before every start and keep retrying", () => {
+  for (const [service, configPath] of [
+    ["forwardx-runtime", "/etc/forwardx/runtime/gost.json"],
+    ["forwardx-tunnel-runtime", "/etc/forwardx/runtime/tunnel-gost.json"],
+  ]) {
+    const binary = "/usr/local/bin/forwardx-runtime";
+    const command = writeGostRuntimeServiceCmd(service, binary, configPath);
+    const encodedUnit = command.match(/printf '%s' '([^']+)' \| base64 -d > "\$unit_tmp"/)?.[1];
+    assert.ok(encodedUnit);
+    const unit = Buffer.from(encodedUnit, "base64").toString("utf8");
+    const socket = new URL(gostRuntimeApiConfig(service).addr).pathname;
+    assert.ok(unit.includes(`ExecStartPre=/bin/sh -ec 'mkdir -m 700 -p /run/forwardx-agent/gost-api && chmod 700 /run/forwardx-agent/gost-api && rm -f ${socket}'\nExecStart=${binary} -C ${configPath}\n`));
+    assert.deepEqual(unit.match(/\/run\/forwardx-agent\/gost-api\/[^'\s]+\.sock/g), [socket]);
+    assert.match(unit, /^StartLimitIntervalSec=0$/m);
+    assert.match(unit, /^Restart=always\nRestartSec=15s$/m);
+    assert.ok(command.includes(`systemctl reset-failed '${service}'.service`));
+  }
 });
 
 test("nft rule comments keep nft string quotes after shell parsing", () => {

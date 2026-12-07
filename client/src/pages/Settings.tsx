@@ -4,6 +4,7 @@ import NotificationSettingsCard from "@/components/NotificationSettingsCard";
 import GoogleLoginSettingsCard from "@/components/GoogleLoginSettingsCard";
 import AuthorSupportDialog from "@/components/AuthorSupportDialog";
 import McpAccessCard from "@/components/McpAccessCard";
+import PanelChangelogButton from "@/components/PanelChangelogButton";
 import AiModelSelect from "@/components/AiModelSelect";
 import AuthCaptchaSettingsFields from "@/components/AuthCaptchaSettingsFields";
 import { normalizeAuthCaptchaProvider, type AuthCaptchaProvider } from "@shared/authCaptcha";
@@ -35,7 +36,7 @@ import { SlidingTabsList } from "@/components/ui/sliding-tabs";
 import DataSectionLoading from "@/components/DataSectionLoading";
 import { pollingInterval } from "@/lib/polling";
 import { trpc } from "@/lib/trpc";
-import { getPanelChangelogUrl, PANEL_UPGRADE_REFRESH_DELAY_SECONDS } from "@/lib/panelUpgrade";
+import { PANEL_UPGRADE_REFRESH_DELAY_SECONDS } from "@/lib/panelUpgrade";
 import { compressImageFile, imageDataUrlSize } from "@/lib/imageUpload";
 import { copyTextToClipboard as copyTextToClipboardSafe } from "@/lib/clipboard";
 import { downloadTextFile, type TextDownloadFile } from "@/lib/fileDownload";
@@ -4513,6 +4514,7 @@ function SystemInfoSection() {
     ["本地部署", "local"],
     ["Docker 部署", "docker"],
   ] as const).map(([label, deployment]) => ({
+    deployment,
     label: translateText(label),
     command: buildPanelInstallerCommand({
       deployment,
@@ -4520,11 +4522,6 @@ function SystemInfoSection() {
       accelerator: panelUpdateAccelerator,
     }),
   }));
-  const upgradeChangelogUrl = getPanelChangelogUrl(
-    updateInfo?.latestVersion || upgradeStatus?.currentVersion || settings?.version,
-    updateInfo?.releaseUrl,
-    settings?.githubAccelerator,
-  );
   const dockerPanelUpgradeCommand =
     upgradeStatus?.manualUpgradeCommand ||
     settings?.upgrade?.manualUpgradeCommand ||
@@ -5500,7 +5497,7 @@ function SystemInfoSection() {
               className="gap-2"
             >
               <Rocket className="h-4 w-4" />
-              {isDockerDeployment ? translateText("查看升级脚本") : translateText("升级并重启")}
+              {isDockerDeployment ? translateText("Docker 升级") : translateText("升级并重启")}
             </Button>
             <Button
               variant="outline"
@@ -5509,10 +5506,7 @@ function SystemInfoSection() {
               className="gap-2"
             >
               <RefreshCw className="h-4 w-4" />{translateText("版本回退")}</Button>
-            <Button variant="ghost" asChild className="gap-2">
-              <a href={upgradeChangelogUrl} target="_blank" rel="noopener noreferrer">
-                <ExternalLink className="h-4 w-4" />{translateText("升级日志")}</a>
-            </Button>
+            <PanelChangelogButton version={updateInfo?.latestVersion || upgradeStatus?.currentVersion || settings?.version} />
           </div>
 
           {upgradeStatus?.job && upgradeStatus.job.status !== "idle" && (
@@ -5617,9 +5611,13 @@ function SystemInfoSection() {
                       {manualPanelUpgradeCommands.map((item) => (
                         <div key={item.label} className="space-y-1">
                           <span className="text-muted-foreground">{item.label}</span>
-                          <code className="block overflow-x-auto rounded border bg-muted/30 p-2 font-mono text-[11px] text-foreground">
-                            {item.command}
-                          </code>
+                          {item.deployment === "docker" ? (
+                            <Button variant="outline" size="sm" className="flex gap-2" onClick={() => copyTextToClipboard(item.command)}>
+                              <Copy className="h-4 w-4" />{translateText("复制脚本")}
+                            </Button>
+                          ) : (
+                            <code className="block overflow-x-auto rounded border bg-muted/30 p-2 font-mono text-[11px] text-foreground">{item.command}</code>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -5700,6 +5698,7 @@ function SystemInfoSection() {
             </div>
           </div>
           <DialogFooter className="gap-2">
+            <PanelChangelogButton version={updateInfo?.latestVersion} />
             <Button variant="outline" onClick={() => setShowUpgradeConfirm(false)}>{translateText("取消")}</Button>
             <Button
               className="gap-2"
@@ -5883,8 +5882,8 @@ function SystemInfoSection() {
         <DialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Rocket className="h-5 w-5 text-primary" />{translateText("Docker 一键升级脚本")}</DialogTitle>
-            <DialogDescription>{translateText("检测到新版本 ")}{updateInfo?.latestVersion || ""}{translateText("，请在服务器执行以下命令升级 Docker 部署。")}</DialogDescription>
+              <Rocket className="h-5 w-5 text-primary" />{translateText("Docker 升级")}</DialogTitle>
+            <DialogDescription>{translateText("检测到新版本 {0}。请复制脚本后在服务器执行。", [updateInfo?.latestVersion || ""])}</DialogDescription>
           </DialogHeader>
           {updateInfo?.pendingReason && !updateInfo.error && updateInfo.deployable === false && (
             <Alert>
@@ -5898,10 +5897,8 @@ function SystemInfoSection() {
             <AlertTitle>{translateText("升级会重建原有 ForwardX 容器")}</AlertTitle>
             <AlertDescription>{translateText("脚本会复用当前部署目录的 .env 配置，只重建容器，不删除 Docker 数据卷；原有数据库和 /data 数据会保留。")}</AlertDescription>
           </Alert>
-          <code className="block max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg border bg-muted/30 p-3 font-mono text-xs leading-relaxed">
-            {dockerPanelUpgradeCommand}
-          </code>
           <DialogFooter className="gap-2">
+            <PanelChangelogButton version={updateInfo?.latestVersion} />
             <Button variant="outline" onClick={() => setShowDockerUpgradeScript(false)}>{translateText("关闭")}</Button>
             <Button className="gap-2" onClick={() => copyTextToClipboard(dockerPanelUpgradeCommand)}>
               <Copy className="h-4 w-4" />{translateText("复制脚本")}</Button>

@@ -4,6 +4,21 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { ADMIN_VISIT_CHECK_INTERVAL_MS as INTERVAL } from "../shared/visitChecks";
+import { getPanelChangelogEntry, hasPanelChangelogEntries } from "./panelChangelog";
+
+test("release notes select the exact version and omit unreleased and adjacent entries", () => {
+  const markdown = [
+    "# Changelog", "## [Unreleased]", "Future change", "## [2.3.308] - 2026-12-05", "",
+    "- Docker update", "### Details", "See the upgrade log.",
+    "## [2.3.307] - 2026-12-02", "- Older change", "## [2.3.306]",
+  ].join("\r\n");
+  assert.equal(hasPanelChangelogEntries(markdown), true);
+  assert.equal(hasPanelChangelogEntries("<!doctype html><title>Gateway error</title>"), false);
+  assert.equal(getPanelChangelogEntry(markdown, "2.3.308"),
+    "## [2.3.308] - 2026-12-05\n\n- Docker update\n### Details\nSee the upgrade log.");
+  assert.equal(getPanelChangelogEntry(markdown, "2.3.306"), null);
+  assert.equal(getPanelChangelogEntry(markdown, "2.3.30"), null);
+});
 
 // Exercise the actual cache function without opening a real database/GitHub.
 const text = fs.readFileSync("server/_core/systemRouter.ts", "utf8");

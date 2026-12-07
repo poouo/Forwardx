@@ -370,7 +370,7 @@ func migrateRuntimeFXPConfigsToPersistent() {
 }
 
 func migrateRuntimeFXPConfigsToPersistentLocked() {
-	paths, _ := filepath.Glob("/run/forwardx-agent/fxp-*.json")
+	paths, _ := filepath.Glob(fxpRuntimeDir + "/fxp-*.json")
 	for _, path := range paths {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -583,6 +583,38 @@ func restorePersistedFXPSpecIfCurrent(cfg Config, candidate fxpSpec, message *ac
 		start = startFXPProcessLocked
 	}
 	return start(cfg, candidate, message), true
+}
+
+const fxpProcessRecoveryInterval = 15 * time.Second
+
+func recoverExitedFXPProcess(cfg Config, spec fxpSpec) {
+	retryPersistedFXPProcess(cfg, spec, fxpProcessRecoveryInterval, func(cfg Config, candidate fxpSpec, message *actionMessage) bool {
+		// A failed launch must leave the committed snapshot available for the
+		// next attempt and must not replace any other listener.
+		return launchFXPProcessLocked(cfg, candidate, message, fxpLaunchOptions{recovering: true})
+	})
+}
+
+func retryPersistedFXPProcess(cfg Config, spec fxpSpec, interval time.Duration, start persistedFXPRestoreStarter) {
+	for !agentSuperseded.Load() {
+		time.Sleep(interval)
+		message := newActionMessage()
+		restored, current := restorePersistedFXPSpecIfCurrent(cfg, spec, message, func(cfg Config, candidate fxpSpec, message *actionMessage) bool {
+			if agentSuperseded.Load() {
+				return false
+			}
+			return start(cfg, candidate, message)
+		})
+		if !current || agentSuperseded.Load() {
+			return
+		}
+		if restored {
+			requestLocalRuntimeStateUpload()
+			wakeHeartbeat()
+			return
+		}
+		logf("fxp local recovery will retry role=%s tunnel=%d rule=%d: %s", spec.Role, spec.TunnelID, spec.RuleID, message.get())
+	}
 }
 
 func persistedWireGuardSpecCurrent(candidate wireGuardSpec) bool {

@@ -47,7 +47,7 @@ import { observeReverseTunnelConnection, reverseTunnelProbeKey } from "./reverse
 import { trafficBillingUserLockKey, withKeyedTaskLock } from "./keyedTaskLock";
 import { isTunnelRelayFailover, tunnelRelayCandidates } from "../shared/tunnelRelay";
 import { tunnelRuntimeFamily } from "./tunnelRuntimePlan";
-import { exitGroupUsesMultipleExits } from "../shared/exitStrategy";
+import { exitGroupUsesMultipleExits, orderedTunnelProbeExtraExits } from "../shared/exitStrategy";
 import { chainTunnelExitProbeBranches } from "./tunnelExitStrategy";
 import { isRuleLatencyReportMethodCompatible } from "../shared/latencyProbe";
 import { completeSupportBundleHost } from "./supportBundle";
@@ -340,9 +340,7 @@ export function tunnelProbeTargetHostId(
   const exitMatch = seriesKey.match(/^exit-(\d+)$/);
   if (exitMatch && tunnel?.loadBalanceEnabled && exitGroupUsesMultipleExits(tunnel?.loadBalanceStrategy)) {
     const exitIndex = Number(exitMatch[1]) - 2;
-    const activeExits = [...(exitNodes || [])]
-      .filter((node) => node?.isEnabled !== false && Number(node?.hostId || 0) > 0 && Number(node?.listenPort || 0) > 0)
-      .sort((left, right) => Number(left?.seq || 0) - Number(right?.seq || 0));
+    const activeExits = orderedTunnelProbeExtraExits(exitNodes || []);
     if (exitIndex >= 0) return Number(activeExits[exitIndex]?.hostId || 0) || null;
   }
   return Number(tunnel?.exitHostId || 0) || null;

@@ -67,7 +67,7 @@ import { MAX_NGINX_PEM_FILES, MAX_NGINX_PEM_UPLOAD_BYTES, parseNginxPemFiles } f
 import { pollingInterval } from "@/lib/polling";
 import { adaptivePollingInterval } from "@/lib/queryPolicy";
 import { hasQuerySnapshotAfter } from "@/lib/manualTestCache";
-import { getTunnelCardRouteSummary, getTunnelExitNames, getTunnelHopIds, getTunnelRouteText, tunnelHopHostName, tunnelTestIndicatesTimeout } from "@/lib/tunnelDisplay";
+import { getTunnelCardRouteSummary, getTunnelExitNames, getTunnelHopIds, getTunnelRouteText, normalizeTunnelLatencySeriesKey, tunnelHopHostName, tunnelLatencyDetailEntries, tunnelLatencySeriesDisplayName, tunnelTestIndicatesTimeout } from "@/lib/tunnelDisplay";
 import { trpc } from "@/lib/trpc";
 import { MAX_FORWARD_GROUP_MEMBERS } from "@shared/forwardGroup";
 import { isReverseTunnel, supportsReverseTunnel } from "@shared/tunnelDirection";
@@ -294,18 +294,6 @@ const tunnelLatencyColors = [
   "#f97316",
 ];
 
-function normalizeTunnelLatencySeriesKey(value: unknown) {
-  const key = String(value || "").trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
-  return key || "total";
-}
-
-function tunnelLatencySeriesDisplayName(key: string, label?: string | null) {
-  const cleanLabel = String(label || "").trim();
-  if (cleanLabel) return cleanLabel;
-  if (key === "total") return translateText("总延迟");
-  if (key === "primary") return translateText("主出口");
-  return key.replace(/^exit-/, `${translateText("出口")} `);
-}
 const tunnelLatencyAnimatedKeys = new Set<number>();
 const TUNNEL_GLOBE_EARTH_IMAGE_URL = "/globe/earth-dark.jpg";
 const TUNNEL_GLOBE_COUNTRIES_URL = "/globe/ne_110m_admin_0_countries.geojson";
@@ -559,18 +547,6 @@ function tunnelLatestStatLatencyMs(tunnel: any) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Number(value) : null;
 }
 
-function tunnelSeriesLatencyEntries(tunnel: any) {
-  if (!Array.isArray(tunnel?.latestLatencySeries)) return [];
-  return tunnel.latestLatencySeries
-    .map((item: any) => ({
-      key: normalizeTunnelLatencySeriesKey(item?.seriesKey),
-      label: tunnelLatencySeriesDisplayName(normalizeTunnelLatencySeriesKey(item?.seriesKey), item?.seriesLabel),
-      latencyMs: typeof item?.latencyMs === "number" && Number.isFinite(item.latencyMs) ? Number(item.latencyMs) : null,
-      isTimeout: !!item?.isTimeout,
-    }))
-    .filter((item: any) => item.key !== "total");
-}
-
 function hasStructuredTunnelTestMessage(parsed: ReturnType<typeof parseLinkTestMessage>) {
   return !!parsed?.details?.length || typeof parsed?.totalLatencyMs === "number";
 }
@@ -593,8 +569,8 @@ function tunnelDisplayLatencyMs(tunnel: any) {
   return manualFallback;
 }
 
-function tunnelDisplayLatencyList(tunnel: any) {
-  const entries = tunnelSeriesLatencyEntries(tunnel);
+function tunnelDisplayLatencyList(tunnel: any, hosts?: any[]) {
+  const entries = tunnelLatencyDetailEntries(tunnel, hosts);
   if (entries.length === 0) {
     const value = tunnelDisplayLatencyMs(tunnel);
     return typeof value === "number" && Number.isFinite(value)
@@ -604,8 +580,9 @@ function tunnelDisplayLatencyList(tunnel: any) {
         : [];
   }
   const total = tunnel?.latestLatencyMs;
-  const totalEntry = typeof total === "number" && Number.isFinite(total)
-    ? [{ label: translateText("总延迟"), latencyMs: Number(total), isTimeout: !!tunnel?.latestLatencyIsTimeout, key: "total" }]
+  const totalLatency = typeof total === "number" && Number.isFinite(total) ? total : null;
+  const totalEntry = totalLatency !== null || tunnel?.latestLatencyIsTimeout === true
+    ? [{ label: translateText("总延迟"), latencyMs: totalLatency, isTimeout: !!tunnel?.latestLatencyIsTimeout, key: "total" }]
     : [];
   return [...totalEntry, ...entries];
 }
@@ -4028,7 +4005,7 @@ function TunnelsContent() {
   );
 
   const renderTunnelLatencyBreakdown = (tunnel: any, compact = false, maxItems?: number) => {
-    const items = tunnelDisplayLatencyList(tunnel);
+    const items = tunnelDisplayLatencyList(tunnel, hosts);
     if (items.length === 0) {
       return <span className={compact ? "text-xs text-muted-foreground" : "text-muted-foreground"}>{translateText("未测试")}</span>;
     }
@@ -4231,7 +4208,7 @@ function TunnelsContent() {
 
                     <TunnelCardRoute summary={tunnelCardRouteSummary(tunnel)} name={tunnel.name} mode={getTunnelModeDisplay(tunnel.mode, nginxTunnelEnabled, tunnel.forwardxVersion)}>{renderTunnelRoute(tunnel)}</TunnelCardRoute>
 
-                    <TunnelCardLatency items={tunnelDisplayLatencyList(tunnel)} />
+                    <TunnelCardLatency items={tunnelDisplayLatencyList(tunnel, hosts)} />
 
                     <ResourceTrafficSummary summary={tunnel.trafficSummary} />
 
@@ -4323,7 +4300,7 @@ function TunnelsContent() {
 
                     <TunnelCardRoute summary={tunnelCardRouteSummary(tunnel)} name={tunnel.name} mode={getTunnelModeDisplay(tunnel.mode, nginxTunnelEnabled, tunnel.forwardxVersion)}>{renderTunnelRoute(tunnel)}</TunnelCardRoute>
 
-                    <TunnelCardLatency items={tunnelDisplayLatencyList(tunnel)} />
+                    <TunnelCardLatency items={tunnelDisplayLatencyList(tunnel, hosts)} />
 
                     <ResourceTrafficSummary summary={tunnel.trafficSummary} />
 

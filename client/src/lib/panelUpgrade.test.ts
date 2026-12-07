@@ -2,38 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 
-import { getPanelChangelogUrl, PANEL_UPGRADE_REFRESH_KEY, readPanelUpgradeRefresh, startPanelUpgradeRefresh } from "./panelUpgrade";
+import { PANEL_UPGRADE_REFRESH_KEY, readPanelUpgradeRefresh, startPanelUpgradeRefresh } from "./panelUpgrade";
 
-const enabledAccelerator = {
-  enabled: true,
-  panelUpdateEnabled: true,
-  url: "https://mirror.example.com",
-};
-
-test("builds a direct changelog URL unless panel update acceleration is fully enabled", () => {
-  const directUrl = "https://github.com/poouo/Forwardx/releases/tag/v2.3.275";
-
-  assert.equal(getPanelChangelogUrl("2.3.275"), directUrl);
-  assert.equal(
-    getPanelChangelogUrl("2.3.275", null, { ...enabledAccelerator, panelUpdateEnabled: false }),
-    directUrl,
-  );
-  assert.equal(
-    getPanelChangelogUrl("2.3.275", null, { ...enabledAccelerator, enabled: false }),
-    directUrl,
-  );
-  assert.equal(
-    getPanelChangelogUrl("2.3.275", null, { ...enabledAccelerator, url: "not-a-url" }),
-    directUrl,
-  );
-});
-
-test("accelerates generated and supplied GitHub release URLs", () => {
-  const releaseUrl = "https://github.com/poouo/Forwardx/releases/tag/v2.3.275";
-  const acceleratedUrl = `https://mirror.example.com/${releaseUrl}`;
-
-  assert.equal(getPanelChangelogUrl("2.3.275", null, enabledAccelerator), acceleratedUrl);
-  assert.equal(getPanelChangelogUrl(null, releaseUrl, enabledAccelerator), acceleratedUrl);
+test("Docker upgrade dialogs keep scripts in copy handlers and show notes through a shared dialog", () => {
+  for (const [file, dialog, command] of [
+    ["client/src/components/DashboardLayout.tsx", "showUpgradeDialog", "dockerUpgradeCommand"],
+    ["client/src/pages/Settings.tsx", "showDockerUpgradeScript", "dockerPanelUpgradeCommand"],
+  ]) {
+    const source = readFileSync(file, "utf8");
+    const dialogStart = source.indexOf(`<Dialog open={${dialog}}`);
+    assert.ok(dialogStart >= 0);
+    const upgradeDialog = source.slice(dialogStart, source.indexOf("</Dialog>", dialogStart));
+    assert.match(upgradeDialog, /<PanelChangelogButton version=/);
+    assert.match(upgradeDialog, new RegExp(`onClick=\\{\\(\\) => copyText(?:ToClipboard)?\\(${command}\\)\\}`));
+    assert.doesNotMatch(upgradeDialog, new RegExp(`\\{${command}\\}`));
+  }
 });
 
 function refreshHarness(deadline = 9000, initialNow = 1000) {

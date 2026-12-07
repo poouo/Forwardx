@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { parseHostPortAllowlist } from "../shared/hostPortAllowlist";
 import {
   combineHostPortPolicyWithRange,
   combinePortPolicies,
@@ -8,6 +12,60 @@ import {
   portPolicyFrom,
   type PortPolicy,
 } from "./portPolicy";
+
+test("custom port ranges stay compact and join the main range and single ports", () => {
+  const parsed = parseHostPortAllowlist("10050, 1000 - 10030, 10020-10030, 10050");
+  assert.equal(parsed.invalid, false);
+  assert.equal(parsed.normalized, "1000-10030,10050");
+  assert.equal(parsed.portCount, 9032);
+  assert.equal(parseHostPortAllowlist("81,80").normalized, "80,81");
+  const policy = portPolicyFrom({ portRangeStart: 37900, portRangeEnd: 37999, portAllowlist: parsed.normalized });
+  assert.deepEqual(policy.ranges, [{ start: 1000, end: 10030 }]);
+  assert.deepEqual(policy.allowlist, [10050]);
+  for (const port of [1000, 10030, 10050, 37900, 37999]) assert.equal(isPortAllowedByPolicy(port, policy), true);
+  for (const port of [999, 10031, 10049, 38000]) assert.equal(isPortAllowedByPolicy(port, policy), false);
+
+  const selected = combinePortPolicies(policy, portPolicyFrom({ portRangeStart: 10029, portRangeEnd: 10035 }));
+  assert.equal(pickAvailablePort(selected, new Set([10029]), { start: 20000, end: 30000 }), 10030);
+});
+
+test("custom port validation rejects malformed, descending and out-of-bounds intervals", () => {
+  for (const value of ["1000-", "2000-1000", "80,,443", "-1", "0-10", "65535-65536", "1.5", "0x50", "80，443"]) {
+    assert.equal(parseHostPortAllowlist(value).invalid, true, value);
+  }
+  assert.equal(parseHostPortAllowlist("1-65535").portCount, 65535);
+  assert.equal(parseHostPortAllowlist("  ").invalid, false);
+});
+
+test("host create and update save mixed custom ports and reject invalid changes", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "forwardx-host-ports-"));
+  process.env.DATABASE_TYPE = "sqlite";
+  process.env.SQLITE_PATH = path.join(directory, "test.db");
+  process.env.DATABASE_CONFIG_PATH = path.join(directory, "database.json");
+  process.env.FORWARDX_LOG_DIR = path.join(directory, "logs");
+  const runtime = await import("./dbRuntime");
+  try {
+    await runtime.connectDatabase({ type: "sqlite", sqlite: { path: process.env.SQLITE_PATH } });
+    await (await import("./dbSchema")).ensureDatabaseSchema();
+    await runtime.insertAndGetId("users", { id: 1, username: "admin", password: "unused", role: "admin" });
+    const { hostsRouter } = await import("./routers/hosts");
+    const admin = hostsRouter.createCaller({
+      user: { id: 1, role: "admin", username: "admin" }, req: { headers: {}, socket: {} }, res: {}, authSession: null,
+    } as any);
+
+    const { id } = await admin.create({ name: "host-ports", ip: "127.0.0.1", portAllowlist: "10050, 1000-10030" });
+    assert.equal((await admin.getById({ id }))?.portAllowlist, "1000-10030,10050");
+    await assert.rejects(admin.update({ id, portAllowlist: "10050,10030-1000" }), { code: "BAD_REQUEST" });
+    assert.equal((await admin.getById({ id }))?.portAllowlist, "1000-10030,10050");
+    await admin.update({ id, portAllowlist: "10000-20000,22000" });
+    assert.equal((await admin.getById({ id }))?.portAllowlist, "10000-20000,22000");
+    await admin.update({ id, portAllowlist: "" });
+    assert.equal((await admin.getById({ id }))?.portAllowlist, null);
+  } finally {
+    await runtime.closeDatabase();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("an identical preferred host range keeps extra allowlist ports", () => {
   const host = {

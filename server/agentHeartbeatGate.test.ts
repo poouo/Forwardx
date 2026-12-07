@@ -411,6 +411,25 @@ test("Nginx entry TLS options never contain certificate or private-key material"
   assert.match(serverCertificate.keyPath, /\/etc\/forwardx\/nginx\/certs\/tunnel-9-[a-f0-9]{16}\.key$/);
 });
 
+test("Nginx tunnel entries and exits use plain TCP when TLS fields are cleared", () => {
+  const tunnel = { id: 9, certDomain: null, certPem: null, certKeyPem: null };
+  const sslClient = buildNginxTunnelTlsClientOptions(tunnel);
+  const sslServer = buildNginxTunnelServerCertificate(tunnel);
+  assert.equal(sslClient, null);
+  assert.equal(sslServer, null);
+
+  for (const [name, listenPort, upstream] of [
+    ["tunnel entry", 23001, "fwx_tentry_9_tcp"],
+    ["primary exit", 23002, "fwx_texit_9_1_23002_tcp"],
+    ["additional exit", 23003, "fwx_texit_9_1_23003_tcp"],
+  ] as const) {
+    const config = buildNginxStreamServerBlock({ name, listenPort, proto: "tcp", upstream, sslClient, sslServer });
+    assert.ok(config.includes(`listen [::]:${listenPort} so_keepalive=60s:15s:4 ipv6only=off;`));
+    assert.ok(config.includes(`proxy_pass ${upstream};`));
+    assert.doesNotMatch(config, /\b(?:ssl\b|ssl_|proxy_ssl)/);
+  }
+});
+
 test("Nginx certificate cleanup preserves only active TLS server files", () => {
   const activeCert = "/etc/forwardx/nginx/certs/tunnel-9-active.crt";
   const activeKey = "/etc/forwardx/nginx/certs/tunnel-9-active.key";

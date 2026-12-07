@@ -1,3 +1,5 @@
+import { parseHostPortAllowlist } from "../shared/hostPortAllowlist";
+
 export type PortPolicySource = {
   portRangeStart?: number | null;
   portRangeEnd?: number | null;
@@ -97,20 +99,6 @@ function normalizedPolicy(policy: PortPolicy) {
   return policy;
 }
 
-export function parsePortAllowlist(value: unknown) {
-  const text = String(value || "").trim();
-  if (!text) return [];
-  const ports = text
-    .split(",")
-    .map((item) => Number(String(item).trim()))
-    .filter((port) => Number.isInteger(port) && port >= 1 && port <= 65535);
-  return Array.from(new Set(ports)).sort((a, b) => a - b);
-}
-
-export function normalizePortAllowlist(value: unknown) {
-  return parsePortAllowlist(value).join(",");
-}
-
 function optionalPort(value: unknown) {
   if (value == null || value === "") return null;
   const port = Number(value);
@@ -121,16 +109,17 @@ export function portPolicyFrom(source: PortPolicySource | null | undefined): Por
   const rangeStart = optionalPort(source?.portRangeStart);
   const rangeEnd = optionalPort(source?.portRangeEnd);
   const hasValidRange = rangeStart !== null && rangeEnd !== null && rangeStart <= rangeEnd;
-  const ranges = normalizeIntervals(Array.from(new Map(
-    (source?.portRanges || [])
+  const { intervals } = parseHostPortAllowlist(source?.portAllowlist);
+  const ranges = normalizeIntervals([
+    ...(source?.portRanges || [])
       .map((range) => ({ start: optionalPort(range?.start), end: optionalPort(range?.end) }))
-      .filter((range) => range.start !== null && range.end !== null && range.start <= range.end)
-      .map((range) => [`${range.start}:${range.end}`, { start: range.start!, end: range.end! }]),
-  ).values()));
+      .filter((range): range is PortInterval => range.start !== null && range.end !== null),
+    ...intervals.filter((range) => range.start !== range.end),
+  ]);
   return normalizedPolicy({
     rangeStart: hasValidRange ? rangeStart : null,
     rangeEnd: hasValidRange ? rangeEnd : null,
-    allowlist: parsePortAllowlist(source?.portAllowlist),
+    allowlist: intervals.filter((range) => range.start === range.end).map((range) => range.start),
     ...(ranges.length > 0 ? { ranges } : {}),
   });
 }

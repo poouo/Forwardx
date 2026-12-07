@@ -24,7 +24,8 @@ import { displayQueries, type DisplayQueryCacheStatus } from "../displayQueryCac
 import { latencyHistoryQueryCache } from "../ruleLatencyQueryCache";
 import { latencyHistoryWindowInput, resolveLatencyHistoryWindow } from "../latencyHistoryWindow";
 import { getHostAvailability } from "../repositories/hostAvailabilityRepository";
-import { describePortPolicy, normalizePortAllowlist, portPolicyFrom, portPolicyHasRestriction } from "../portPolicy";
+import { describePortPolicy, portPolicyFrom, portPolicyHasRestriction } from "../portPolicy";
+import { HOST_PORT_ALLOWLIST_ERROR, parseHostPortAllowlist } from "../../shared/hostPortAllowlist";
 import { isValidHostOrIp as isValidNetworkHostOrIp } from "../networkAddress";
 import { planAgentUpgradeWaves } from "../agentUpgradeRollout";
 import { billingCalendarParts } from "@shared/billingTime";
@@ -71,6 +72,14 @@ const ORPHANED_AGENT_HOST_CLEANUP_INTERVAL_MS = 60 * 1000;
 let lastOrphanedAgentHostCleanupAt = 0;
 let orphanedAgentHostCleanupRunning = false;
 const hostProtocolPolicyFields = ["blockHttp", "blockSocks", "blockTls"] as const;
+const hostPortAllowlistSchema = z.string().max(2000).transform((value, ctx) => {
+  const parsed = parseHostPortAllowlist(value);
+  if (parsed.invalid) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: HOST_PORT_ALLOWLIST_ERROR });
+    return z.NEVER;
+  }
+  return parsed.normalized || null;
+}).nullable().optional();
 
 async function refreshHostPolicyRuntime(hostId: number, reason: string) {
   const id = Number(hostId);
@@ -1147,7 +1156,7 @@ export const hostsRouter = router({
         tunnelEntryIp: optionalHostAddressSchema,
         portRangeStart: z.number().int().min(1).max(65535).nullable().optional(),
         portRangeEnd: z.number().int().min(1).max(65535).nullable().optional(),
-        portAllowlist: z.string().max(2000).nullable().optional(),
+        portAllowlist: hostPortAllowlistSchema,
         purchasedAt: optionalDateInputSchema,
         stoppedAt: optionalDateInputSchema,
         renewalCost: hostRenewalCostSchema.nullable().optional(),
@@ -1215,7 +1224,7 @@ export const hostsRouter = router({
           tunnelEntryIp: input.tunnelEntryIp || null,
           portRangeStart: input.portRangeStart ?? null,
           portRangeEnd: input.portRangeEnd ?? null,
-          portAllowlist: normalizePortAllowlist(input.portAllowlist) || null,
+          portAllowlist: input.portAllowlist ?? null,
           blockHttp: ctx.user.role === "admin" ? !!input.blockHttp : false,
           blockSocks: ctx.user.role === "admin" ? !!input.blockSocks : false,
           blockTls: ctx.user.role === "admin" ? !!input.blockTls : false,
@@ -1253,7 +1262,7 @@ export const hostsRouter = router({
         tunnelEntryIp: optionalHostAddressSchema,
         portRangeStart: z.number().int().min(1).max(65535).nullable().optional(),
         portRangeEnd: z.number().int().min(1).max(65535).nullable().optional(),
-        portAllowlist: z.string().max(2000).nullable().optional(),
+        portAllowlist: hostPortAllowlistSchema,
         purchasedAt: optionalDateInputSchema,
         stoppedAt: optionalDateInputSchema,
         renewalCost: hostRenewalCostSchema.nullable().optional(),
@@ -1297,7 +1306,7 @@ export const hostsRouter = router({
           throw new Error("端口区间起始值不能大于结束值");
         }
         const nextPortAllowlist = input.portAllowlist !== undefined
-          ? normalizePortAllowlist(input.portAllowlist)
+          ? input.portAllowlist ?? ""
           : String((host as any).portAllowlist || "");
         const { id, renewalCost, ...data } = input;
         const hasAgentPanelUrlInput = input.agentPanelUrl !== undefined || input.agentPanelUrlEnabled !== undefined;

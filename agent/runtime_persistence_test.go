@@ -1,10 +1,13 @@
 package main
 
 import (
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func usePersistentRuntimeTestDirs(t *testing.T) {
@@ -23,6 +26,114 @@ func usePersistentRuntimeTestDirs(t *testing.T) {
 		persistentWireGuardDir = oldWireGuardDir
 		persistentFailoverDir = oldFailoverDir
 	})
+}
+
+func TestExitedFXPRuntimeRetriesOnlyWhileSnapshotIsCurrent(t *testing.T) {
+	usePersistentRuntimeTestDirs(t)
+	for _, version := range []string{"v1", "v2", "v3"} {
+		t.Run(version, func(t *testing.T) {
+			spec := normalizeFXPSpec(fxpSpec{
+				Role: "exit", TransportVersion: version, TunnelID: 31,
+				ListenPort: 23031, Protocol: "tcp", Key: "runtime-secret",
+			})
+			if err := persistFXPSpec(spec); err != nil {
+				t.Fatal(err)
+			}
+			attempts := 0
+			retryPersistedFXPProcess(Config{}, spec, time.Millisecond, func(_ Config, recovered fxpSpec, _ *actionMessage) bool {
+				if fxpServerSignature(recovered) != fxpServerSignature(spec) {
+					t.Fatal("recovery changed the runtime configuration")
+				}
+				attempts++
+				return attempts == 2
+			})
+			if attempts != 2 {
+				t.Fatalf("recovery attempts = %d, want 2", attempts)
+			}
+			removePersistedFXPSpec(spec)
+			retryPersistedFXPProcess(Config{}, spec, time.Millisecond, func(Config, fxpSpec, *actionMessage) bool {
+				t.Fatal("recovery attempted to start a removed runtime")
+				return true
+			})
+		})
+	}
+}
+
+func TestFXPFailedLaunchKeepsSnapshotForRecovery(t *testing.T) {
+	usePersistentRuntimeTestDirs(t)
+	spec := testV1TunnelExitSpec(17, 23017, "tcp")
+	if err := persistFXPSpec(spec); err != nil {
+		t.Fatal(err)
+	}
+	restoreFXPTransitionLocked(Config{}, spec, false, nil, nil, nil, true)
+	if !persistedFXPRestoreSpecCurrent(spec) {
+		t.Fatal("failed launch removed the snapshot needed for the next attempt")
+	}
+}
+
+func TestFXPV1RestoresListenerAfterProcessKill(t *testing.T) {
+	executable := os.Getenv("FORWARDX_TEST_FXP_BINARY")
+	if executable == "" {
+		t.Skip("set FORWARDX_TEST_FXP_BINARY to run against a real FXP process")
+	}
+	usePersistentRuntimeTestDirs(t)
+	withTestFXPServers(t, map[string]*fxpProcess{})
+	previousDir, previousResolver := fxpRuntimeDir, resolveFXPRuntimeExecutable
+	fxpRuntimeDir = filepath.ToSlash(t.TempDir())
+	resolveFXPRuntimeExecutable = func() (string, error) { return executable, nil }
+	t.Cleanup(func() { fxpRuntimeDir, resolveFXPRuntimeExecutable = previousDir, previousResolver })
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	spec := normalizeFXPSpec(fxpSpec{
+		Role: "relay", TransportVersion: "v1", TunnelID: 81, ListenHost: "127.0.0.1",
+		ListenPort: port, Protocol: "tcp", Key: "local-test-key",
+		RelayExitHost: "127.0.0.1", RelayExitPort: 9, RelayKey: "local-test-relay-key",
+	})
+	id := fxpServerID(spec)
+	t.Cleanup(func() {
+		removePersistedFXPSpec(spec)
+		fxpMu.Lock()
+		process := fxpServers[id]
+		delete(fxpServers, id)
+		fxpMu.Unlock()
+		if process != nil {
+			_ = process.cmd.Process.Kill()
+		}
+	})
+	message := newActionMessage()
+	fxpControlMu.Lock()
+	started := startFXPProcessLocked(Config{}, spec, message)
+	fxpControlMu.Unlock()
+	if !started {
+		t.Fatal(message.get())
+	}
+	fxpMu.Lock()
+	old := fxpServers[id].cmd.Process
+	fxpMu.Unlock()
+	if err := old.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(fxpProcessRecoveryInterval + 10*time.Second)
+	for time.Now().Before(deadline) {
+		fxpMu.Lock()
+		current := fxpServers[id]
+		fxpMu.Unlock()
+		if current != nil && current.cmd.Process.Pid != old.Pid {
+			conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 200*time.Millisecond)
+			if err == nil {
+				_ = conn.Close()
+				t.Logf("recovered V1 relay with replacement PID %d on TCP port %d", current.cmd.Process.Pid, port)
+				return
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("V1 relay did not restore its TCP listener")
 }
 
 func TestPersistFXPSpecScrubsPanelCredentialsAndSupportsPartialRemoval(t *testing.T) {

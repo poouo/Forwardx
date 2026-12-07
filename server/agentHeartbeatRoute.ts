@@ -83,6 +83,7 @@ import {
   shQuote,
   startManagedServiceCmd,
   stopManagedServiceCmd,
+  writeGostRuntimeServiceCmd,
   writeManagedServiceCmd,
 } from "./agentActionCommands";
 import { handleHostAddressChanged, hostIngressAddress, refreshAgentsAffectedByHostAddress } from "./hostAddressRuntime";
@@ -123,7 +124,7 @@ import {
   localForwardXTransportCompatible,
 } from "./forwardXTransport";
 import { isTunnelRelayFailover, tunnelRelayCandidates } from "@shared/tunnelRelay";
-import { normalizeExitGroupStrategy } from "@shared/exitStrategy";
+import { exitGroupUsesMultipleExits, normalizeExitGroupStrategy, orderedTunnelProbeExtraExits } from "@shared/exitStrategy";
 import { chainTunnelExitProbeBranches, forwardXExitStrategy, gostExitSelector, shouldUseFastTunnelFailover } from "./tunnelExitStrategy";
 import {
   getMimicLifecycleRevisionSignature,
@@ -2074,24 +2075,6 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
      * 不设 RETURN，所以只作计数不影响路由。三种转发方式都会经过 mangle 表，覆盖 100% 路径。
      */
     const gostServiceName = RUNTIME_SERVICE_NAME;
-    const gostServiceUnit = [
-      "[Unit]",
-      "Description=ForwardX unified runtime forwarder",
-      "After=network.target",
-      "StartLimitIntervalSec=60",
-      "StartLimitBurst=5",
-      "",
-      "[Service]",
-      "Type=simple",
-      `ExecStart=${RUNTIME_BIN} -C ${RUNTIME_CONFIG_PATH}`,
-      "Restart=always",
-      "RestartSec=5",
-      "LimitNOFILE=65535",
-      "",
-      "[Install]",
-      "WantedBy=multi-user.target",
-      "",
-    ].join("\n");
     const agentHostRules = rules as any[];
     // DNS 预解析：将域名转换为 IP，缓存中比较检测变更
     const dnsChangedRuleIds = new Set<number>();
@@ -3556,22 +3539,23 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
             probeKey: `${baseProbe.probeKey}:primary`,
           });
         }
-        const extraRoutes = await forwardXExtraExitRoutes(tunnel);
-        extraRoutes.forEach((route, index) => {
-          if (!route.host || Number(route.port) <= 0) return;
-          probes.push({
+        if (!exitGroupUsesMultipleExits(tunnel.loadBalanceStrategy)) return probes;
+        const extraProbes = await Promise.all(orderedTunnelProbeExtraExits(exitNodes).map(async (node, index) => {
+          const targetIp = await getExtraExitDialAddress(node, tunnel);
+          const targetPort = Number(node.listenPort);
+          return {
             tunnelId: tunnel.id,
-            targetIp: route.host,
-            targetPort: Number(route.port) || 0,
+            targetIp,
+            targetPort,
             protocol: "tcp",
             seriesKey: `exit-${index + 2}`,
             seriesLabel: `出口 ${index + 2}`,
-            probeKey: `tunnel:${Number(tunnel.id)}:host:${Number(host.id)}:direct:${String(route.host).toLowerCase()}:${Number(route.port) || 0}:exit-${index + 2}`,
+            probeKey: `tunnel:${Number(tunnel.id)}:host:${Number(host.id)}:direct:${String(targetIp).toLowerCase()}:${targetPort}:exit-${index + 2}`,
             topologyKey,
-            wireGuardPeerId: isForwardXWireGuardV2(tunnel) ? String(Number((route as any).hostId || 0)) : undefined,
-          });
-        });
-        return probes;
+            wireGuardPeerId: isForwardXWireGuardV2(tunnel) ? String(Number(node.hostId)) : undefined,
+          };
+        }));
+        return [...probes, ...extraProbes];
       }))).flat().filter((probe: any) => probe && probe.targetIp && probe.targetPort > 0);
     const emptyProtocolPolicy = { blockHttp: false, blockSocks: false, blockTls: false };
     const protocolPolicyFromHost = (hostLike: any) => ({
@@ -4007,7 +3991,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         `mkdir -p ${shQuote(RUNTIME_CONFIG_DIR)}`,
         `mkdir -p ${shQuote(GOST_API_DIR)} && chmod 700 ${shQuote(GOST_API_DIR)}`,
         ...proxyDebugCmds,
-        writeManagedServiceCmd(gostServiceName, gostServiceUnit),
+        writeGostRuntimeServiceCmd(gostServiceName, RUNTIME_BIN, RUNTIME_CONFIG_PATH),
         stopManagedServiceCmd(LEGACY_GOST_SERVICE_NAME),
       ];
       if (gostServiceConfig.length > 0) {
@@ -4089,24 +4073,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         `mkdir -p ${shQuote(RUNTIME_CONFIG_DIR)}`,
         `mkdir -p ${shQuote(GOST_API_DIR)} && chmod 700 ${shQuote(GOST_API_DIR)}`,
         ...proxyDebugCmds,
-        writeManagedServiceCmd(TUNNEL_RUNTIME_SERVICE_NAME, [
-          "[Unit]",
-          "Description=ForwardX managed tunnel runtime",
-          "After=network.target",
-          "StartLimitIntervalSec=60",
-          "StartLimitBurst=5",
-          "",
-          "[Service]",
-          "Type=simple",
-          `ExecStart=${RUNTIME_BIN} -C ${TUNNEL_RUNTIME_CONFIG_PATH}`,
-          "Restart=always",
-          "RestartSec=5",
-          "LimitNOFILE=65535",
-          "",
-          "[Install]",
-          "WantedBy=multi-user.target",
-          "",
-        ].join("\n")),
+        writeGostRuntimeServiceCmd(TUNNEL_RUNTIME_SERVICE_NAME, RUNTIME_BIN, TUNNEL_RUNTIME_CONFIG_PATH),
         stopManagedServiceCmd(LEGACY_TUNNEL_SERVICE_NAME),
       ];
       if (services.length > 0) {
@@ -5291,14 +5258,13 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
               "[Unit]",
               `Description=ForwardX guarded realm backend ${rule.sourcePort}->${rule.targetIp}:${rule.targetPort}`,
               "After=network.target",
-              "StartLimitIntervalSec=60",
-              "StartLimitBurst=5",
+              "StartLimitIntervalSec=0",
               "",
               "[Service]",
               "Type=simple",
               `ExecStart=${realmCmd}`,
               "Restart=always",
-              "RestartSec=5",
+              "RestartSec=15s",
               "LimitNOFILE=65535",
               "",
               "[Install]",
@@ -5467,14 +5433,13 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
             "[Unit]",
             `Description=ForwardX realm forwarder ${rule.sourcePort}->${rule.targetIp}:${rule.targetPort}`,
             "After=network.target",
-            "StartLimitIntervalSec=60",
-            "StartLimitBurst=5",
+            "StartLimitIntervalSec=0",
             "",
             "[Service]",
             "Type=simple",
             `ExecStart=${realmCmd}`,
             "Restart=always",
-            "RestartSec=5",
+            "RestartSec=15s",
             "LimitNOFILE=65535",
             "",
             "[Install]",

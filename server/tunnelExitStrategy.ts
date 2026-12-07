@@ -1,4 +1,4 @@
-import { exitGroupUsesMultipleExits, normalizeExitGroupStrategy } from "@shared/exitStrategy";
+import { exitGroupUsesMultipleExits, normalizeExitGroupStrategy, orderedTunnelProbeExtraExits } from "@shared/exitStrategy";
 import { isTunnelRelayFailover } from "../shared/tunnelRelay";
 
 export type ExitGroupTunnelMember = {
@@ -44,9 +44,7 @@ export function chainTunnelExitProbeBranches<T extends TunnelExitEndpointSnapsho
   if (hops.length < 3 || isTunnelRelayFailover(tunnel, hops)
     || !["true", "1"].includes(String(tunnel?.loadBalanceEnabled).trim().toLowerCase())
     || !exitGroupUsesMultipleExits(tunnel?.loadBalanceStrategy)) return [];
-  const backups = exitNodes
-    .filter(node => memberEnabled(node.isEnabled) && Number(node.hostId) > 0 && Number(node.listenPort) > 0)
-    .sort((left, right) => Number(left.seq || 0) - Number(right.seq || 0));
+  const backups = orderedTunnelProbeExtraExits(exitNodes);
   if (backups.length === 0) return [];
   return [
     { key: "primary", label: "主出口", endpoint: hops[hops.length - 1] },

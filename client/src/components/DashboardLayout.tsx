@@ -84,7 +84,8 @@ import { renderMixedHtml } from "@/lib/htmlContent";
 import { mobileAuth } from "@/lib/mobileAuth";
 import { checkMobileAppUpdate, openMobileReleasePage, type MobileAppUpdateResult } from "@/lib/mobileNotifications";
 import { cn } from "@/lib/utils";
-import { getPanelChangelogUrl, PANEL_UPGRADE_REFRESH_DELAY_MS, PANEL_UPGRADE_REFRESH_KEY, readPanelUpgradeRefresh, startPanelUpgradeRefresh, type PanelUpgradeRefresh } from "@/lib/panelUpgrade";
+import { PANEL_UPGRADE_REFRESH_DELAY_MS, PANEL_UPGRADE_REFRESH_KEY, readPanelUpgradeRefresh, startPanelUpgradeRefresh, type PanelUpgradeRefresh } from "@/lib/panelUpgrade";
+import PanelChangelogButton from "@/components/PanelChangelogButton";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { AvatarPicker } from "@/components/AvatarPicker";
 import { UserAvatar } from "@/components/UserAvatar";
@@ -1198,11 +1199,6 @@ function DashboardLayoutContent({
   const upgradeTargetVersion = isPanelVersionTaskVisible
     ? (displayUpgradeJob?.targetVersion || "")
     : (updateInfo?.latestVersion || upgradeStatus?.update?.latestVersion || "");
-  const upgradeChangelogUrl = getPanelChangelogUrl(
-    upgradeTargetVersion,
-    isPanelVersionTaskVisible ? null : (updateInfo?.releaseUrl || upgradeStatus?.update?.releaseUrl),
-    upgradeStatus?.githubAccelerator,
-  );
   const normalizedUpgradeTargetVersion = normalizePanelVersion(upgradeTargetVersion);
   const isPanelUpdateNoticeDismissed = !!normalizedUpgradeTargetVersion && dismissedPanelUpgradeNoticeVersion === normalizedUpgradeTargetVersion;
   const isDockerDeployment = !!upgradeStatus?.docker;
@@ -1731,22 +1727,15 @@ function DashboardLayoutContent({
                   </div>
                 </div>
 
-                {upgradeStatus?.upgradeEnabled === false && (
+                {!isDockerDeployment && upgradeStatus?.upgradeEnabled === false && (
                   <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-300">
-                    {isDockerDeployment ? translateText("Docker 部署请复制下方一键脚本到服务器执行{0}。", [panelVersionActionLabel]) : translateText("当前环境未配置自动{0}命令，无法在面板内一键{1}。", [panelVersionActionLabel, panelVersionActionLabel])}
+                    {translateText("当前环境未配置自动{0}命令，无法在面板内一键{1}。", [panelVersionActionLabel, panelVersionActionLabel])}
                   </div>
                 )}
 
-                {isDockerDeployment && (
-                  <div className="space-y-3 rounded-lg border border-border/40 bg-background/60 p-3">
-                    {updateInfo?.pendingReason && !updateInfo.error && (
-                      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-5 text-amber-700 dark:text-amber-300">
-                        {updateInfo.pendingReason}
-                      </div>
-                    )}
-                    <code className="block max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg border bg-muted/30 p-3 font-mono text-xs leading-relaxed">
-                      {dockerUpgradeCommand}
-                    </code>
+                {isDockerDeployment && updateInfo?.pendingReason && !updateInfo.error && (
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-5 text-amber-700 dark:text-amber-300">
+                    {updateInfo.pendingReason}
                   </div>
                 )}
 
@@ -1787,11 +1776,7 @@ function DashboardLayoutContent({
             );
           })()}
           <DialogFooter className="gap-2">
-            <Button className="w-full gap-2 sm:w-auto" variant="ghost" asChild>
-              <a href={upgradeChangelogUrl} target="_blank" rel="noopener noreferrer">
-                <ExternalLink className="h-4 w-4" />
-                {panelVersionActionLabel}{translateText("日志")}</a>
-            </Button>
+            <PanelChangelogButton version={upgradeTargetVersion} rollback={isPanelRollbackTask} className="w-full sm:w-auto" />
             {canDismissPanelUpdateNotice && (
               <Button className="w-full gap-2 sm:w-auto" variant="outline" onClick={dismissPanelUpdateNotice}>
                 <BellOff className="h-4 w-4" />{translateText("不再提醒")}</Button>

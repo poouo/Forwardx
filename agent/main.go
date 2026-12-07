@@ -186,6 +186,7 @@ var upgradeStarted int32
 var upgradeStartedAt int64
 var fxpMu sync.Mutex
 var fxpServers = map[string]*fxpProcess{}
+var fxpRuntimeDir = "/run/forwardx-agent"
 var fxpControlMu sync.Mutex
 var fxpWireGuardRefSequence uint64
 var fxpEndpointEventMu sync.Mutex
@@ -7836,11 +7837,11 @@ func unknownManagedListenerCleanupNeeded(port int, protocol string) bool {
 			}
 		}
 	}
-	configs, _ := filepath.Glob(fmt.Sprintf("/run/forwardx-agent/fxp-*-%d.json", port))
+	configs, _ := filepath.Glob(fmt.Sprintf("%s/fxp-*-%d.json", fxpRuntimeDir, port))
 	if len(configs) > 0 {
 		return true
 	}
-	groupConfigs, _ := filepath.Glob("/run/forwardx-agent/fxp-entry-group-*-*.json")
+	groupConfigs, _ := filepath.Glob(fxpRuntimeDir + "/fxp-entry-group-*-*.json")
 	for _, path := range groupConfigs {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -9550,10 +9551,10 @@ func fxpServerSignature(spec fxpSpec) string {
 
 func fxpConfigPath(spec fxpSpec) string {
 	if isFXPEntryGroup(spec) || isSharedFXPEntry(spec) {
-		return fmt.Sprintf("/run/forwardx-agent/fxp-entry-group-%s-%d.json", normalizeFXPTransportVersion(spec.TransportVersion), spec.TunnelID)
+		return fmt.Sprintf("%s/fxp-entry-group-%s-%d.json", fxpRuntimeDir, normalizeFXPTransportVersion(spec.TransportVersion), spec.TunnelID)
 	}
 	role := strings.ToLower(strings.TrimSpace(spec.Role))
-	return fmt.Sprintf("/run/forwardx-agent/fxp-%s-%d-%d-%d.json", role, spec.TunnelID, spec.RuleID, spec.ListenPort)
+	return fmt.Sprintf("%s/fxp-%s-%d-%d-%d.json", fxpRuntimeDir, role, spec.TunnelID, spec.RuleID, spec.ListenPort)
 }
 
 func fxpProcessActive(process *fxpProcess) bool {
@@ -9819,7 +9820,7 @@ func fxpRuntimeReadyForRulePort(ruleID int, port int, protocol string, listenSna
 		}
 	}
 
-	pattern := fmt.Sprintf("/run/forwardx-agent/fxp-*-*-%d-%d.json", ruleID, port)
+	pattern := fmt.Sprintf("%s/fxp-*-*-%d-%d.json", fxpRuntimeDir, ruleID, port)
 	paths, _ := filepath.Glob(pattern)
 	for _, path := range paths {
 		raw, err := os.ReadFile(path)
@@ -9838,7 +9839,7 @@ func fxpRuntimeReadyForRulePort(ruleID int, port int, protocol string, listenSna
 			}
 		}
 	}
-	groupPaths, _ := filepath.Glob("/run/forwardx-agent/fxp-entry-group-*-*.json")
+	groupPaths, _ := filepath.Glob(fxpRuntimeDir + "/fxp-entry-group-*-*.json")
 	for _, path := range groupPaths {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -9910,7 +9911,7 @@ func fxpRuntimeReadyForTunnelPort(tunnelID int, port int, listenSnapshot *runtim
 		}
 	}
 
-	pattern := fmt.Sprintf("/run/forwardx-agent/fxp-*-%d-*-%d.json", tunnelID, port)
+	pattern := fmt.Sprintf("%s/fxp-*-%d-*-%d.json", fxpRuntimeDir, tunnelID, port)
 	paths, _ := filepath.Glob(pattern)
 	for _, path := range paths {
 		raw, err := os.ReadFile(path)
@@ -10065,7 +10066,7 @@ func stopConflictingFXPRuntime(spec fxpSpec) []fxpSpec {
 	}
 	fxpMu.Unlock()
 
-	paths, _ := filepath.Glob("/run/forwardx-agent/fxp-*.json")
+	paths, _ := filepath.Glob(fxpRuntimeDir + "/fxp-*.json")
 	for _, path := range paths {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -10133,7 +10134,9 @@ func restoreFXPTransitionLockedWithStarter(cfg Config, desired fxpSpec, desiredS
 	for _, replacement := range replacements {
 		stopFXPRuntime(replacement)
 	}
-	if persistenceEnabled && previousSame == nil {
+	// A failed launch before the snapshot write leaves the last-known-good
+	// snapshot in place, even if the earlier process has already exited.
+	if persistenceEnabled && desiredStarted && previousSame == nil {
 		removePersistedFXPSpec(desired)
 	}
 	if start == nil {
@@ -10196,6 +10199,15 @@ func startFXPProcessLocked(cfg Config, spec fxpSpec, actionMessage *actionMessag
 }
 
 func startFXPProcessLockedWithPersistence(cfg Config, spec fxpSpec, actionMessage *actionMessage, persistenceEnabled bool) bool {
+	return launchFXPProcessLocked(cfg, spec, actionMessage, fxpLaunchOptions{persist: persistenceEnabled})
+}
+
+type fxpLaunchOptions struct {
+	persist    bool
+	recovering bool
+}
+
+func launchFXPProcessLocked(cfg Config, spec fxpSpec, actionMessage *actionMessage, options fxpLaunchOptions) bool {
 	spec = normalizeFXPSpec(spec)
 	if err := validateFXPTransport(spec); err != nil {
 		actionMessage.set("fxp transport config rejected version=%s: %v", spec.TransportVersion, err)
@@ -10231,6 +10243,9 @@ func startFXPProcessLockedWithPersistence(cfg Config, spec fxpSpec, actionMessag
 		previousSame = &copy
 	}
 	fxpMu.Unlock()
+	if options.recovering && existingActive {
+		return true // A newer apply or recovery already owns this runtime.
+	}
 	if existingMatches {
 		existingMatches = fxpProcessUsesCurrentExecutable(existing) &&
 			fxpProcessUsesPanelCredentialDigest(existing, expectedCredentialDigest)
@@ -10246,7 +10261,7 @@ func startFXPProcessLockedWithPersistence(cfg Config, spec fxpSpec, actionMessag
 		// after a handoff or a partial state-directory cleanup). Refresh the
 		// last-known-good plan while reusing the healthy listener so the next
 		// Agent restart can restore it without disrupting traffic now.
-		if persistenceEnabled {
+		if options.persist {
 			if err := persistFXPSpec(originalSpec); err != nil {
 				logf("fxp persistent snapshot refresh failed tunnel=%d rule=%d port=%d: %v", originalSpec.TunnelID, originalSpec.RuleID, originalSpec.ListenPort, err)
 			}
@@ -10258,13 +10273,13 @@ func startFXPProcessLockedWithPersistence(cfg Config, spec fxpSpec, actionMessag
 	if existingActive && (fxpIsIncrementalUpdate(existing.spec, originalSpec) || additiveRecovery) {
 		// An unavailable/old control API must fail this addition, not restart
 		// the process carrying established sibling connections.
-		return syncFXPAdditive(cfg, existing, originalSpec, persistenceEnabled, actionMessage)
+		return syncFXPAdditive(cfg, existing, originalSpec, options.persist, actionMessage)
 	}
 	if existingActive && existing.signature == signature {
 		logf("fxp dependency or listener drift detected; rebuilding role=%s version=%s tunnel=%d rule=%d", spec.Role, spec.TransportVersion, spec.TunnelID, spec.RuleID)
 	}
 	if adoptExistingFXP(spec, signature, configPath, expectedCredentialDigest) {
-		if persistenceEnabled {
+		if options.persist {
 			if err := persistFXPSpec(originalSpec); err != nil {
 				logf("fxp persistent snapshot refresh failed tunnel=%d rule=%d port=%d: %v", originalSpec.TunnelID, originalSpec.RuleID, originalSpec.ListenPort, err)
 				return false
@@ -10274,26 +10289,33 @@ func startFXPProcessLockedWithPersistence(cfg Config, spec fxpSpec, actionMessag
 	}
 	// The persistent snapshot belongs to the desired runtime and must survive
 	// this in-process replacement. Explicit remove paths call stopFXP instead.
-	stopFXPRuntime(spec)
-	conflictingSpecs := stopConflictingFXPRuntime(spec)
+	var conflictingSpecs []fxpSpec
+	if !options.recovering {
+		stopFXPRuntime(spec)
+		conflictingSpecs = stopConflictingFXPRuntime(spec)
+	}
 	transitionCommitted := false
 	desiredStarted := false
 	replacementSpecs := make([]fxpSpec, 0, len(conflictingSpecs))
 	defer func() {
 		if !transitionCommitted {
-			restoreFXPTransitionLocked(cfg, originalSpec, desiredStarted, previousSame, conflictingSpecs, replacementSpecs, persistenceEnabled)
+			restoreFXPTransitionLocked(cfg, originalSpec, desiredStarted, previousSame, conflictingSpecs, replacementSpecs, options.persist)
 		}
 	}()
 	// When mimic is enabled, UDPListenPort (mimicPort) differs from ListenPort (TCP port).
 	// fxpPortCleanupCmds matches by config filename which always ends in ListenPort, so
 	// using it with mimicPort would never match. Kill the UDP port occupant directly via ss.
-	if spec.UDPListenPort > 0 && spec.UDPListenPort != spec.ListenPort {
+	if !options.recovering && spec.UDPListenPort > 0 && spec.UDPListenPort != spec.ListenPort {
 		port := strconv.Itoa(spec.UDPListenPort)
 		_ = runShell("for pid in $(ss -Hlnup 'sport = :" + port + "' 2>/dev/null | " +
 			"awk '{match($0,/pid=([0-9]+)/,a); if(a[1]!=\"\" && a[1]!=\"$$\" && a[1]!=\"$PPID\") print a[1]}' | sort -u || true); " +
 			"do kill \"$pid\" 2>/dev/null || true; done")
 	}
 	if ready, lane, owner := waitForFXPListenEndpointsFree(spec); !ready {
+		if options.recovering {
+			actionMessage.set("fxp recovery listener busy lane=%s owner=%s", lane, owner)
+			return false
+		}
 		staleConfigPaths := []string{configPath}
 		for _, conflicting := range conflictingSpecs {
 			staleConfigPaths = append(staleConfigPaths, fxpConfigPath(conflicting))
@@ -10321,7 +10343,7 @@ func startFXPProcessLockedWithPersistence(cfg Config, spec fxpSpec, actionMessag
 		}
 	}
 
-	if err := os.MkdirAll("/run/forwardx-agent", 0700); err != nil {
+	if err := os.MkdirAll(fxpRuntimeDir, 0700); err != nil {
 		releaseWireGuardRef()
 		actionMessage.set("fxp create runtime dir failed: %v", err)
 		return false
@@ -10394,15 +10416,15 @@ func startFXPProcessLockedWithPersistence(cfg Config, spec fxpSpec, actionMessag
 		return false
 	case <-time.After(300 * time.Millisecond):
 	}
-	if isFXPEntryGroup(originalSpec) && !waitForFXPListenEndpointsReady(originalSpec, 3*time.Second) {
+	if (isFXPEntryGroup(originalSpec) || options.recovering) && !waitForFXPListenEndpointsReady(spec, 3*time.Second) {
 		_ = cmd.Process.Kill()
 		releaseWireGuardRef()
 		_ = os.Remove(configPath)
-		actionMessage.set("fxp entry group listeners not ready tunnel=%d entries=%d", originalSpec.TunnelID, len(originalSpec.Entries))
+		actionMessage.set("fxp listeners not ready role=%s tunnel=%d rule=%d", originalSpec.Role, originalSpec.TunnelID, originalSpec.RuleID)
 		return false
 	}
 
-	if persistenceEnabled {
+	if options.persist {
 		if err := persistFXPSpec(originalSpec); err != nil {
 			logf("fxp persistent snapshot write failed tunnel=%d rule=%d port=%d: %v", originalSpec.TunnelID, originalSpec.RuleID, originalSpec.ListenPort, err)
 			_ = cmd.Process.Kill()
@@ -10429,10 +10451,11 @@ func startFXPProcessLockedWithPersistence(cfg Config, spec fxpSpec, actionMessag
 	go func() {
 		err := <-exited
 		fxpMu.Lock()
-		current := fxpServers[id]
-		if current != nil && current.cmd == cmd {
+		unexpectedExit := fxpServers[id] == processState
+		if unexpectedExit {
 			delete(fxpServers, id)
 		}
+		exitedSpec := processState.spec
 		additiveRefID := processState.wireGuardAdditiveRefID
 		fxpMu.Unlock()
 		if err != nil {
@@ -10442,6 +10465,11 @@ func startFXPProcessLockedWithPersistence(cfg Config, spec fxpSpec, actionMessag
 		if additiveRefID != "" {
 			releaseWireGuardRuntimeRef(originalSpec.TunnelID, additiveRefID)
 		}
+		if unexpectedExit {
+			requestLocalRuntimeStateUpload()
+			wakeHeartbeat()
+			recoverExitedFXPProcess(cfg, exitedSpec)
+		}
 	}()
 	for _, conflicting := range conflictingSpecs {
 		replacement, hasRemaining := fxpSpecWithoutListenConflicts(conflicting, originalSpec)
@@ -10449,13 +10477,13 @@ func startFXPProcessLockedWithPersistence(cfg Config, spec fxpSpec, actionMessag
 			continue
 		}
 		message := newActionMessage()
-		if !startFXPProcessLockedWithPersistence(cfg, replacement, message, persistenceEnabled) {
+		if !startFXPProcessLockedWithPersistence(cfg, replacement, message, options.persist) {
 			actionMessage.set("fxp conflicting entry group rebuild failed tunnel=%d: %s", replacement.TunnelID, message.get())
 			return false
 		}
 		replacementSpecs = append(replacementSpecs, replacement)
 	}
-	if persistenceEnabled {
+	if options.persist {
 		for _, conflicting := range conflictingSpecs {
 			if _, hasRemaining := fxpSpecWithoutListenConflicts(conflicting, originalSpec); !hasRemaining {
 				removePersistedFXPSpec(conflicting)
@@ -10898,7 +10926,7 @@ func fxpSpecsForSelectorLockedWithLiveFilter(selector fxpRuntimeSelector, liveFi
 	}
 
 	runtimeSpecs := make([]fxpSpec, 0)
-	paths, _ := filepath.Glob("/run/forwardx-agent/fxp-*.json")
+	paths, _ := filepath.Glob(fxpRuntimeDir + "/fxp-*.json")
 	for _, path := range paths {
 		if !fxpRuntimeProcessExists(path) {
 			continue
@@ -11121,13 +11149,22 @@ func waitForFXPListenEndpointsFree(spec fxpSpec) (bool, string, string) {
 }
 
 func waitForFXPListenEndpointsReady(spec fxpSpec, timeout time.Duration) bool {
-	endpoints := fxpListenEndpoints(spec)
+	type endpoint struct {
+		protocol string
+		host     string
+		port     int
+	}
+	var endpoints []endpoint
+	for _, candidate := range fxpRuleReadinessCandidates(spec) {
+		for protocol, port := range fxpListenEndpoints(candidate) {
+			endpoints = append(endpoints, endpoint{protocol: protocol, host: candidate.ListenHost, port: port})
+		}
+	}
 	deadline := time.Now().Add(timeout)
 	for {
 		ready := len(endpoints) > 0
-		for lane, port := range endpoints {
-			protocol := strings.SplitN(lane, ":", 2)[0]
-			if !listenPortBusy(protocol, port) {
+		for _, listener := range endpoints {
+			if !listenPortBusyAt(listener.protocol, listener.host, listener.port) {
 				ready = false
 				break
 			}
@@ -11183,19 +11220,24 @@ func waitForFXPListenPortFree(spec *fxpSpec, listenPort int, timeout time.Durati
 }
 
 func listenPortBusy(proto string, port int) bool {
+	return listenPortBusyAt(proto, "", port)
+}
+
+func listenPortBusyAt(proto, host string, port int) bool {
 	if port <= 0 {
 		return false
 	}
+	address := net.JoinHostPort(host, strconv.Itoa(port))
 	switch proto {
 	case "udp":
-		conn, err := net.ListenPacket("udp", ":"+strconv.Itoa(port))
+		conn, err := net.ListenPacket("udp", address)
 		if err != nil {
 			return true
 		}
 		_ = conn.Close()
 		return false
 	default:
-		ln, err := net.Listen("tcp", ":"+strconv.Itoa(port))
+		ln, err := net.Listen("tcp", address)
 		if err != nil {
 			return true
 		}

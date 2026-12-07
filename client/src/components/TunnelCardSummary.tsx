@@ -2,17 +2,13 @@ import type { ReactNode } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { ChevronRight } from "lucide-react";
 import { t } from "@/i18n";
+import type { TunnelLatencyItem } from "@/lib/tunnelDisplay";
 import { LatencyRating } from "./LatencyRating";
 import { useOverlayContainer } from "./ui/overlay-root";
 import { Badge } from "./ui/badge";
 import { Dialog, DialogTrigger, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "./ui/dialog";
 
-export type TunnelLatencyItem = {
-  key: string;
-  label: string;
-  latencyMs: number | null;
-  isTimeout: boolean;
-};
+export type { TunnelLatencyItem } from "@/lib/tunnelDisplay";
 
 function SummaryDetails({ label, trigger, children }: { label: string; trigger: ReactNode; children: ReactNode }) {
   const container = useOverlayContainer();
@@ -67,7 +63,7 @@ export function TunnelCardLatency({ items }: { items: TunnelLatencyItem[] }) {
           <ChevronRight className="h-3 w-3" aria-hidden="true" />
         </button>
       }>
-        <TunnelLatencyDetails items={items} />
+        <TunnelLatencyDetails items={details} />
       </SummaryDetails>}
     </div>
   </div>;

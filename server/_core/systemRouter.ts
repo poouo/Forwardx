@@ -36,6 +36,8 @@ import { pushAgentRefresh, pushAgentSupportBundle, pushAgentUpgrade, requestHost
 import { resolveAgentAdvertisedPanelUrl } from "../agentPanelUrl";
 import { createSupportBundleTask, failSupportBundleHost, getSupportBundleTask } from "../supportBundle";
 import { withKeyedTaskLock } from "../keyedTaskLock";
+import { createQueryCache } from "../queryCache";
+import { getPanelChangelogEntry, hasPanelChangelogEntries, PANEL_CHANGELOG_VERSION } from "../panelChangelog";
 import { AGENT_ASSET_NAMES } from "../agentAssets";
 import { maskSecret } from "../ddns";
 import { reconcileHostDdnsRecords } from "../hostDdns";
@@ -371,6 +373,7 @@ type UpgradeJob = {
 };
 
 let lastUpdateInfo: UpdateInfo | null = null;
+const panelChangelogCache = createQueryCache(4);
 let updateCheckInFlight: Promise<UpdateInfo> | null = null;
 let rollbackVersionInfo: RollbackVersionInfo | null = null;
 let rollbackVersionCheckInFlight: Promise<RollbackVersionInfo> | null = null;
@@ -575,6 +578,7 @@ async function fetchTextNoCache(
   url: string,
   accelerator?: GithubAcceleratorConfig | null,
   validate?: (text: string) => boolean,
+  timeoutMs?: number,
 ): Promise<string> {
   const candidates = githubDownloadCandidates(url, accelerator);
   let lastError: unknown = null;
@@ -582,6 +586,7 @@ async function fetchTextNoCache(
     try {
       const res = await fetch(noCacheUrl(candidate), {
         cache: "no-store",
+        signal: timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs),
         headers: {
           "Cache-Control": "no-cache",
           "Pragma": "no-cache",
@@ -2871,6 +2876,19 @@ export const systemRouter = router({
     }
     return info;
   }),
+
+  panelChangelog: adminProcedure
+    .input(z.object({ version: z.string().trim().max(64).regex(PANEL_CHANGELOG_VERSION).optional(), language: z.enum(["zh-CN", "en"]) }))
+    .query(async ({ input }) => {
+      const version = normalizeVersion(input.version || APP_VERSION);
+      const file = input.language === "en" ? "CHANGELOG.en.md" : "CHANGELOG.md";
+      const accelerator = await readPanelUpdateAccelerator();
+      const url = githubRawMainUrl(REPO_URL, file);
+      const markdown = await panelChangelogCache.get(JSON.stringify([url, accelerator]), { ttlMs: 5 * 60_000 }, () =>
+        fetchTextNoCache(url, accelerator, hasPanelChangelogEntries, 8_000),
+      );
+      return { version, notes: getPanelChangelogEntry(markdown, version) };
+    }),
 
   /** 获取上次检查结果和升级任务状态 */
   upgradeStatus: adminProcedure.query(async () => {

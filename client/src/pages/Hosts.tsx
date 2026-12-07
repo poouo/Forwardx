@@ -31,6 +31,7 @@ import HostStatusNotificationSetting from "@/components/hosts/HostStatusNotifica
 import HostAgentPanelUrlSetting from "@/components/hosts/HostAgentPanelUrlSetting";
 import { normalizeAgentPanelUrl } from "@shared/agentPanelUrl";
 import { normalizeHostCountryOverride } from "@shared/hostCountry";
+import { HOST_PORT_ALLOWLIST_ERROR, parseHostPortAllowlist } from "@shared/hostPortAllowlist";
 import HostReminderSettings from "@/components/hosts/HostReminderSettings";
 import HostTrafficShutdownSetting from "@/components/hosts/HostTrafficShutdownSetting";
 import HostAddressSelectors from "@/components/hosts/HostAddressSelectors";
@@ -142,32 +143,6 @@ const HOST_GLOBE_CLUSTER_DISTANCE_DEGREES = 2.4;
 const HOST_GLOBE_LABEL_PULL_DEGREES = 8.2;
 const HOST_GLOBE_LABEL_ROW_DEGREES = 3.8;
 const HOST_GLOBE_MAX_LABELS_PER_COLUMN = 6;
-
-function parseCustomPortsInput(value: string) {
-  const text = String(value || "").trim();
-  if (!text) return { ports: [] as number[], invalid: [] as string[], normalized: "" };
-  const tokens = text.split(",").map((item) => item.trim());
-  const invalid: string[] = [];
-  const ports: number[] = [];
-  for (const token of tokens) {
-    if (!token || !/^\d+$/.test(token)) {
-      invalid.push(token || translateText("空值"));
-      continue;
-    }
-    const port = Number(token);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      invalid.push(token);
-      continue;
-    }
-    ports.push(port);
-  }
-  const normalizedPorts = Array.from(new Set(ports)).sort((a, b) => a - b);
-  return {
-    ports: normalizedPorts,
-    invalid,
-    normalized: normalizedPorts.join(","),
-  };
-}
 
 function usePageVisible() {
   const [visible, setVisible] = useState(() => typeof document === "undefined" || document.visibilityState === "visible");
@@ -1832,9 +1807,9 @@ function HostsContent() {
       if (ps < 1 || ps > 65535 || pe < 1 || pe > 65535) { toast.error(translateText("端口区间必须在 1-65535 之间")); return; }
       if (ps > pe) { toast.error(translateText("端口区间起始值不能大于结束值")); return; }
     }
-    const customPorts = parseCustomPortsInput(form.portAllowlist);
-    if (customPorts.invalid.length > 0) {
-      toast.error(translateText("自定义端口只能填写 1-65535 的整数，多个端口请使用英文逗号分隔"));
+    const customPorts = parseHostPortAllowlist(form.portAllowlist);
+    if (customPorts.invalid) {
+      toast.error(translateText(HOST_PORT_ALLOWLIST_ERROR));
       return;
     }
 
@@ -1959,7 +1934,7 @@ function HostsContent() {
     }
   };
   const isPending = createMutation.isPending || updateMutation.isPending;
-  const customPortInputState = useMemo(() => parseCustomPortsInput(form.portAllowlist), [form.portAllowlist]);
+  const customPortInputState = useMemo(() => parseHostPortAllowlist(form.portAllowlist), [form.portAllowlist]);
   const onlineCount = Number(hostPageQuery.data?.onlineItems ?? filteredDisplayHosts.filter((host: any) => !!host.isOnline).length);
   const displayedHostTotal = Number(hostPageQuery.data?.totalItems ?? (isHostMapView ? mapHostTotal : filteredDisplayHosts.length));
   const updateCount = Number(hostPageQuery.data?.outdatedItems || 0);
@@ -3158,18 +3133,18 @@ function HostsContent() {
                   <div className="mt-2.5 space-y-1">
                     <div className="flex items-center justify-between gap-3">
                       <Label className="text-xs text-muted-foreground">{translateText("自定义端口")}</Label>
-                      {customPortInputState.invalid.length === 0 && customPortInputState.ports.length > 0 ? (
-                        <span className="text-xs text-muted-foreground">{customPortInputState.ports.length}{translateText(" 个")}</span>
+                      {!customPortInputState.invalid && customPortInputState.portCount > 0 ? (
+                        <span className="text-xs text-muted-foreground">{customPortInputState.portCount}{translateText(" 个")}</span>
                       ) : null}
                     </div>
                     <Input
-                      placeholder={translateText("例如: 80,443,65095")}
+                      placeholder={translateText("例如 1000-10030,10050")}
                       value={form.portAllowlist}
                       onChange={(e) => setForm({ ...form, portAllowlist: e.target.value })}
-                      className={`h-8 ${customPortInputState.invalid.length > 0 ? "border-destructive focus-visible:ring-destructive" : ""}`}
+                      className={`h-8 ${customPortInputState.invalid ? "border-destructive focus-visible:ring-destructive" : ""}`}
                     />
-                    {customPortInputState.invalid.length > 0 ? (
-                      <p className="text-xs text-destructive">{translateText("自定义端口只能填写 1-65535 的整数，多个端口使用英文逗号分隔")}</p>
+                    {customPortInputState.invalid ? (
+                      <p className="text-xs text-destructive">{translateText(HOST_PORT_ALLOWLIST_ERROR)}</p>
                     ) : null}
                   </div>
                   {form.portRangeStart != null && form.portRangeEnd != null && form.portRangeStart > form.portRangeEnd && (
