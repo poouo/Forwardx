@@ -1,4 +1,5 @@
 export type LinkSpeedProtocol = "tcp" | "udp";
+export const LINK_SPEED_SAMPLE_INTERVAL_MS = 1000;
 export type LinkSpeedDirection = "upload" | "download";
 export type LinkSpeedState =
   | "preparing"

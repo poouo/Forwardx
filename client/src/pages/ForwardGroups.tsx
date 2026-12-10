@@ -80,6 +80,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { GlobeEditor } from "@/components/GlobeWorkspace";
 import { ContentTransition } from "@/components/ui/content-transition";
 import { toast } from "@/lib/localizedToast";
 import {
@@ -275,8 +276,7 @@ type ForwardGroupsContentProps = {
   onViewModeChange?: (viewMode: ForwardGroupViewMode) => void;
   hideHeaderActions?: boolean;
   createRequestKey?: number;
-  editRequest?: { id: number; requestKey: number } | null;
-  onEditRequestConsumed?: () => void;
+  inlineEditor?: { id: number; name: string; onClose: () => void };
   searchQuery?: string;
 };
 
@@ -755,8 +755,7 @@ export function ForwardGroupsContent({
   onViewModeChange,
   hideHeaderActions = false,
   createRequestKey,
-  editRequest,
-  onEditRequestConsumed,
+  inlineEditor,
   searchQuery = "",
 }: ForwardGroupsContentProps) {
   const utils = trpc.useUtils();
@@ -796,7 +795,6 @@ export function ForwardGroupsContent({
   const [resetTrafficGroup, setResetTrafficGroup] = useState<any | null>(null);
   const [advancedSettingsOpen, setAdvancedSettingsOpen] = useState(false);
   const lastCreateRequestKeyRef = useRef(createRequestKey ?? 0);
-  const lastEditRequestKeyRef = useRef(0);
   const closeResetTimerRef = useRef<number | null>(null);
   const activeGroupMode = mode;
   const viewMode = controlledViewMode ?? internalViewMode;
@@ -815,12 +813,13 @@ export function ForwardGroupsContent({
     search: searchQuery,
   } as const;
   const groupPageQuery = trpc.forwardGroups.listPage.useQuery(groupPageInput, {
+    enabled: !inlineEditor,
     refetchInterval: adaptivePollingInterval(pollingInterval("normal")),
     staleTime: 10_000,
     refetchOnWindowFocus: false,
     placeholderData: (previousData) => previousData,
   });
-  const needsFullGroupList = showDialog || !!latencyGroup || !!testGroup || !!editRequest;
+  const needsFullGroupList = showDialog || !!latencyGroup || !!testGroup || !!inlineEditor;
   const fullGroupQuery = trpc.forwardGroups.options.useQuery(undefined, {
     enabled: needsFullGroupList,
     refetchInterval: adaptivePollingInterval(pollingInterval("normal")),
@@ -953,6 +952,10 @@ export function ForwardGroupsContent({
   };
 
   const closeDialog = () => {
+    if (inlineEditor) {
+      inlineEditor.onClose();
+      return;
+    }
     setShowDialog(false);
     clearCloseResetTimer();
     closeResetTimerRef.current = window.setTimeout(() => {
@@ -1070,14 +1073,10 @@ export function ForwardGroupsContent({
   };
 
   useEffect(() => {
-    if (!editRequest || editRequest.requestKey === lastEditRequestKeyRef.current) return;
-    const group = groups.find((item: any) => Number(item.id) === Number(editRequest.id));
-    if (group) {
-      lastEditRequestKeyRef.current = editRequest.requestKey;
-      openEdit(group);
-      onEditRequestConsumed?.();
-    }
-  }, [editRequest?.id, editRequest?.requestKey, groups, onEditRequestConsumed]);
+    if (!inlineEditor || editingId === inlineEditor.id) return;
+    const group = fullGroupQuery.data?.find((item: any) => Number(item.id) === inlineEditor.id);
+    if (group) openEdit(group);
+  }, [inlineEditor?.id, editingId, fullGroupQuery.data]);
 
   const createMutation = trpc.forwardGroups.create.useMutation({
     onSuccess: () => {
@@ -1767,6 +1766,589 @@ export function ForwardGroupsContent({
   const dialogTitle = editingId ? translateText("编辑{0}", [currentModeMeta.title]) : translateText("添加{0}", [currentModeMeta.title]);
   const contentTransitionKey = `${activeGroupMode}-${viewMode}-${normalizedSearchQuery || "all"}`;
 
+  const renderGroupFields = () => (
+    <div className="min-h-0 touch-pan-y space-y-3 overflow-y-auto overscroll-contain pb-2 pr-1">
+      <div className={"grid gap-3 " + (isPortMode ? "sm:grid-cols-2" : isChainMode ? "sm:grid-cols-1" : "sm:grid-cols-2")}>
+        <div className="space-y-2">
+          <Label>{isPortMode ? translateText("端口转发名称") : isChainMode ? translateText("转发链名称") : translateText("组名称")}</Label>
+          <Input
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            placeholder={isPortMode ? translateText("例如: 洛杉矶-备用入口") : isChainMode ? translateText("例如: 华东-香港转发链") : activeGroupMode === "exit" ? translateText("例如: Web 高可用出口") : translateText("例如: Web 高可用入口")}
+          />
+        </div>
+
+        {isPortMode && (
+          <div className="space-y-2">
+            <Label>{translateText("入口类型")}</Label>
+            <Select value={form.entryGroupId ? "group" : "host"} onValueChange={(value) => setForm(prev => ({
+              ...prev, entryGroupId: value === "group" ? Number(usableEntryGroups[0]?.id) || null : null,
+              members: value === "group" ? [] : prev.members.slice(0, 1),
+            }))}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="host">{translateText("单台主机")}</SelectItem>
+                <SelectItem value="group" disabled={!usableEntryGroups.length}>{translateText("入口组")}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+        {isPortMode && !form.entryGroupId && (
+          <div className="space-y-2">
+            <Label>{translateText("所属主机")}</Label>
+            <Select
+              value={form.members[0]?.hostId ? String(form.members[0].hostId) : ""}
+              onValueChange={(value) => setPortHost(Number(value))}
+            >
+              <SelectTrigger>
+                <SelectValue placeholder={translateText("选择所属主机")}>
+                  {form.members[0]?.hostId ? (
+                    <HostStatusLabel
+                      host={hostById.get(Number(form.members[0].hostId))}
+                      label={memberLabel(form.members[0])}
+                      className="min-w-0"
+                      labelClassName="truncate"
+                    />
+                  ) : null}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {availableMemberOptions.map((item: any) => (
+                  <SelectItem key={item.id} value={String(item.id)} textValue={item.label}>
+                    <HostStatusLabel host={item.host} label={item.label} />
+                  </SelectItem>
+                ))}
+                {availableMemberOptions.length === 0 && (
+                  <SelectItem value="__empty" disabled>{translateText("没有可选主机")}</SelectItem>
+                )}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+
+        {false && form.groupMode === "failover" && (
+          <div className="space-y-2">
+            <Label>{translateText("组类型")}</Label>
+            <Select
+              value={form.groupType}
+              onValueChange={(v) => {
+                const newType = v as GroupType;
+                savedMembersRef.current[form.groupType] = form.members;
+                const restored = savedMembersRef.current[newType] || [];
+                setForm({ ...form, groupType: newType, members: restored });
+              }}
+            >
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="host">{translateText("主机端口转发组")}</SelectItem>
+                <SelectItem value="tunnel">{translateText("隧道转发组")}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+
+        {isCollectionMode(form.groupMode) && (
+          <label className="flex h-10 items-center justify-between rounded-md border border-border/60 px-3 sm:self-end">
+            <span className="text-sm">{translateText("启用")}</span>
+            <Switch checked={form.isEnabled} onCheckedChange={(isEnabled) => setForm({ ...form, isEnabled })} />
+          </label>
+        )}
+      </div>
+
+      {form.groupMode === "exit" && (
+        <div className="grid gap-2 rounded-md border border-border/60 bg-muted/15 p-3 sm:grid-cols-[120px_minmax(0,1fr)] sm:items-center">
+          <Label>{translateText("出口策略")}</Label>
+          <div className="space-y-1.5">
+            <Select
+              value={form.exitStrategy}
+              onValueChange={(value) => setForm({ ...form, exitStrategy: normalizeExitGroupStrategy(value) })}
+            >
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {Object.entries(EXIT_GROUP_STRATEGY_LABELS).map(([value, label]) => (
+                  <SelectItem key={value} value={value}>{label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">
+              {form.exitStrategy === "none"
+                ? translateText("仅使用顺序第一台已启用主机。")
+                : form.exitStrategy === "fallback"
+                  ? translateText("按顺序优先使用主出口，故障时切换到下一台。")
+                  : translateText("按当前策略为新连接选择已启用的出口主机。")}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {(form.groupMode === "failover" || form.groupMode === "entry") && (
+        <>
+          <div className={"grid gap-3 " + (form.groupMode === "entry" ? "md:grid-cols-[minmax(0,1fr)_160px_140px]" : "sm:grid-cols-[minmax(0,1fr)_160px]")}>
+            <div className="space-y-2">
+              <Label>{form.groupMode === "entry" ? translateText("入口域名") : translateText("DDNS 域名")}</Label>
+              <Input value={form.domain} onChange={(e) => setForm({ ...form, domain: e.target.value })} placeholder={translateText("例如 app.example.com")} />
+            </div>
+            <div className="space-y-2">
+              <Label>{translateText("记录类型")}</Label>
+              <Select value={form.recordType} onValueChange={(v) => setForm({ ...form, recordType: v as GroupForm["recordType"] })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="A">IPv4 / A</SelectItem>
+                  <SelectItem value="AAAA">IPv6 / AAAA</SelectItem>
+                  <SelectItem value="BOTH">A + AAAA</SelectItem>
+                  {form.recordType === "CNAME" && <SelectItem value="CNAME">{translateText("CNAME（旧配置）")}</SelectItem>}
+                </SelectContent>
+              </Select>
+            </div>
+            {form.groupMode === "entry" && (
+              <label className="flex h-10 items-center justify-between rounded-md border border-border/60 px-3 sm:self-end">
+                <span className="text-sm">{translateText("自动解析")}</span>
+                <Switch checked={form.ddnsAutoResolveEnabled} onCheckedChange={(ddnsAutoResolveEnabled) => setForm({ ...form, ddnsAutoResolveEnabled })} />
+              </label>
+            )}
+          </div>
+
+          {false && form.groupMode === "failover" && (
+            <div className="space-y-2">
+              <p className="text-xs text-muted-foreground">{translateText("单位：秒，范围 10-3600。")}</p>
+              <div className="grid gap-3 sm:grid-cols-[minmax(0,130px)_minmax(0,130px)_minmax(0,1fr)]">
+                <div className="space-y-2">
+                  <Label>{translateText("故障转移时间")}</Label>
+                  <Input type="number" min={10} max={3600} value={form.failoverSeconds} onChange={(e) => setForm({ ...form, failoverSeconds: e.target.value })} placeholder="60" />
+                </div>
+                <div className="space-y-2">
+                  <Label>{translateText("恢复观察时间")}</Label>
+                  <Input type="number" min={10} max={3600} value={form.recoverSeconds} onChange={(e) => setForm({ ...form, recoverSeconds: e.target.value })} placeholder="120" />
+                </div>
+                <div className="flex items-end gap-2">
+                  <label className="flex h-10 min-w-[128px] flex-1 items-center justify-between gap-3 rounded-md border border-border/60 px-3">
+                    <span className="whitespace-nowrap text-sm">{translateText("恢复后切回")}</span>
+                    <Switch checked={form.autoFailback} onCheckedChange={(autoFailback) => setForm({ ...form, autoFailback })} />
+                  </label>
+                  <label className="flex h-10 min-w-[92px] flex-1 items-center justify-between gap-3 rounded-md border border-border/60 px-3">
+                    <span className="whitespace-nowrap text-sm">{translateText("启用")}</span>
+                    <Switch checked={form.isEnabled} onCheckedChange={(isEnabled) => setForm({ ...form, isEnabled })} />
+                  </label>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {form.groupMode === "entry" && (
+          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,200px)]">
+            <div className="space-y-1.5">
+              <Input
+                aria-label={translateText("入口健康度 TCPing 目标，留空默认 www.189.cn:80")}
+                disabled={!form.chinaHealthCheckEnabled}
+                value={form.chinaHealthCheckTarget}
+                onChange={(e) => setForm({ ...form, chinaHealthCheckTarget: e.target.value })}
+                placeholder={translateText("留空默认 www.189.cn:80，IPv6 用 [地址]:端口")}
+              />
+              <p className="text-xs text-muted-foreground">{translateText("使用 TCPing 检查成员。IPv6 格式：[地址]:端口。")}</p>
+            </div>
+            <div className="space-y-2">
+              <label className="flex h-10 items-center justify-between rounded-md border border-border/60 px-3">
+                <span className="text-sm">{translateText("入口健康度检测")}</span>
+                <Switch checked={form.chinaHealthCheckEnabled} onCheckedChange={(chinaHealthCheckEnabled) => setForm({ ...form, chinaHealthCheckEnabled })} />
+              </label>
+              <label className="flex min-h-10 items-center justify-between gap-3 rounded-md border border-border/60 px-3 py-2">
+                <span className="text-sm">{translateText("切换告警")}</span>
+                <HintSwitch
+                  aria-label={translateText("切换告警")}
+                  hint={telegramReady ? translateText("仅在自动切换时通过所选通知渠道发送告警。") : telegramSettingsLoaded ? translateText("请先在系统设置中配置并启用所选通知渠道。") : translateText("正在确认通知渠道配置。")}
+                  checked={form.telegramSwitchNotifyEnabled}
+                  disabled={!telegramReady && !form.telegramSwitchNotifyEnabled}
+                  onCheckedChange={(telegramSwitchNotifyEnabled) => {
+                    if (telegramSwitchNotifyEnabled && telegramSettingsLoaded && !telegramReady) {
+                      toast.error(translateText("请先在系统设置中配置并启用所选通知渠道"));
+                      return;
+                    }
+                    setForm({ ...form, telegramSwitchNotifyEnabled });
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+          )}
+        </>
+      )}
+
+      {(form.groupMode === "chain" || (isPortMode && !!form.entryGroupId)) && (
+        <div className="space-y-2">
+          <Label>{translateText("入口组")}</Label>
+          <Select
+            value={form.entryGroupId ? String(form.entryGroupId) : "none"}
+            onValueChange={(value) => setForm((prev) => isPortMode
+              ? { ...prev, entryGroupId: value === "none" ? null : Number(value), members: [] }
+              : applyEntryGroupToChainForm(prev, value === "none" ? null : Number(value)))}
+          >
+            <SelectTrigger>
+              <SelectValue placeholder={translateText("选择已保存入口组")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">{translateText("不使用入口组")}</SelectItem>
+              {usableEntryGroups.length === 0 ? (
+                <div className="px-2 py-4 text-center text-xs text-muted-foreground">{translateText("暂无可用入口组")}</div>
+              ) : usableEntryGroups.map((group: any) => (
+                <SelectItem key={group.id} value={String(group.id)} textValue={group.name}>
+                  <span className="inline-flex min-w-0 flex-col">
+                    <span className="truncate">{group.name}</span>
+                    <span className="truncate text-xs text-muted-foreground">{String(group.domain || "-")}</span>
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {isPortMode && <p className="text-xs text-muted-foreground">{translateText("所有入口同时直连目标，成员自动同步；限速按每个节点生效。")}</p>}
+        </div>
+      )}
+
+      {runtimeConfigMode && (
+        <div className="space-y-2.5 border-t border-border/60 pt-3">
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-sm font-medium">{translateText("运行配置")}</p>
+            <p id="forward-group-rate-limit-help" className="text-xs text-muted-foreground">{translateText("0 表示不限速")}</p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(132px,160px)_112px] sm:items-end">
+            <div className="space-y-2">
+              <Label>{translateText("转发工具")}</Label>
+              <Select
+                value={form.forwardType}
+                disabled={availableForwardTypes.length === 0}
+                onValueChange={(value) => {
+                  const forwardType = value as ForwardType;
+                  const tcpSupported = form.protocol !== "udp";
+                  setForm({
+                    ...form,
+                    forwardType,
+                    proxyProtocolReceive: tcpSupported && (forwardType === "gost" || forwardType === "realm") && form.proxyProtocolReceive,
+                    proxyProtocolSend: tcpSupported && (forwardType === "gost" || forwardType === "realm") && form.proxyProtocolSend,
+                    tcpFastOpen: false,
+                    zeroCopy: false,
+                  });
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder={translateText("选择转发工具")} />
+                </SelectTrigger>
+                <SelectContent>
+                  {availableForwardTypes.map((type) => (
+                    <SelectItem key={type} value={type}>{FORWARD_TYPE_LABELS[type]}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="forward-group-rate-limit">{translateText("资源限速")}</Label>
+              <div className="flex h-10 min-w-0 overflow-hidden rounded-md border border-input bg-background focus-within:border-ring focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
+                <Input
+                  id="forward-group-rate-limit"
+                  aria-describedby="forward-group-rate-limit-help"
+                  className="h-10 min-w-0 flex-1 rounded-none border-0 bg-transparent px-3 tabular-nums focus-visible:border-0 focus-visible:ring-0"
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  max={1000000}
+                  step={1}
+                  value={form.rateLimitMbps}
+                  onChange={(event) => setForm({ ...form, rateLimitMbps: event.target.value })}
+                  placeholder="0"
+                />
+                <span translate="no" className="notranslate flex h-full shrink-0 items-center border-l border-border/60 bg-muted/50 px-2.5 text-xs text-muted-foreground">Mbps</span>
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label>{translateText("流量倍率")}</Label>
+              <Input
+                className="tabular-nums"
+                type="number"
+                min={0.01}
+                max={50}
+                step={0.01}
+                value={form.trafficMultiplier}
+                onChange={(event) => setForm({ ...form, trafficMultiplier: event.target.value })}
+                placeholder="1"
+              />
+            </div>
+          </div>
+          {isPortMode && (
+            <div className="rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="port-forward-tool-preflight">
+              {toolPreflight.isError ? translateText("工具检查失败，保存时将再次校验")
+                : !toolPreflight.data ? translateText("正在检查入口工具…")
+                  : toolPreflight.data.some((host) => host.status === "missing")
+                    ? <span className="font-medium text-amber-700 dark:text-amber-300">{translateText("缺少 {0}：{1}", [form.forwardType, toolPreflight.data.filter((host) => host.status === "missing").map((host) => host.hostName || `#${host.hostId}`).join("、")])}</span>
+                    : toolPreflight.data.some((host) => host.status === "unknown") ? translateText("部分入口工具未确认（离线、旧版 Agent 或上报过期），允许保存")
+                      : toolPreflight.data.length ? translateText("所选入口均已检测到工具") : translateText("请先选择入口")}
+              {toolPreflight.data?.some((host) => host.status === "missing") && <p className="mt-1">{translateText("请先在入口主机安装所选工具，或更换转发工具后保存。")}</p>}
+            </div>
+          )}
+        </div>
+      )}
+
+      {runtimeConfigMode && (
+        <div className="rounded-lg border border-border/60 bg-muted/20">
+          <button
+            type="button"
+            className="flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left"
+            onClick={() => setAdvancedSettingsOpen((open) => !open)}
+          >
+            <div className="min-w-0">
+              <div className="text-sm font-medium">{translateText("高级设置")}</div>
+              <div className="text-xs text-muted-foreground">PROXY Protocol</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge variant={advancedSettingsConfigured ? "secondary" : "outline"} className="h-5 px-1.5 text-[11px] font-normal">
+                {advancedSettingsConfigured ? translateText("已配置") : translateText("可选")}
+              </Badge>
+              <ChevronRight className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 ${advancedSettingsOpen ? "rotate-90" : ""}`} />
+            </div>
+          </button>
+          {advancedSettingsOpen && (
+            <div className="space-y-3 border-t border-border/50 px-3 pb-3 pt-2">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <Label className="text-sm">PROXY Protocol</Label>
+                  <Select
+                    value={String(form.proxyProtocolVersion)}
+                    onValueChange={(value) => setForm({ ...form, proxyProtocolVersion: Number(value) === 2 ? 2 : 1 })}
+                    disabled={!runtimeProxyProtocolSupported}
+                  >
+                    <SelectTrigger className="h-8 w-20 shrink-0"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="1">v1</SelectItem>
+                      <SelectItem value="2">v2</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="grid min-w-0 grid-cols-2 gap-2 [&>*]:min-w-0">
+                  <label className="flex min-h-10 items-center justify-between gap-2 rounded-md border border-border/50 bg-background/55 px-2.5 py-2 [&>button]:shrink-0">
+                    <span className="text-sm">{translateText("接收 PROXY")}</span>
+                    <Switch checked={runtimeProxyProtocolSupported && form.proxyProtocolReceive} disabled={!runtimeProxyProtocolSupported} onCheckedChange={(checked) => setForm({ ...form, proxyProtocolReceive: checked })} />
+                  </label>
+                  <label className="flex min-h-10 items-center justify-between gap-2 rounded-md border border-border/50 bg-background/55 px-2.5 py-2 [&>button]:shrink-0">
+                    <span className="text-sm">{translateText("发送 PROXY")}</span>
+                    <Switch checked={runtimeProxyProtocolSupported && form.proxyProtocolSend} disabled={!runtimeProxyProtocolSupported} onCheckedChange={(checked) => setForm({ ...form, proxyProtocolSend: checked })} />
+                  </label>
+                </div>
+                {!runtimeProxyProtocolSupported && <p className="text-xs text-muted-foreground">{translateText("PROXY Protocol 仅支持 TCP 且转发工具为 GOST 或 Realm。")}</p>}
+              </div>
+
+            </div>
+          )}
+        </div>
+      )}
+
+      {!isPortMode && (
+        <div className={form.groupMode === "chain" ? "space-y-2" : "space-y-3 rounded-lg border border-border/60 p-3"}>
+          <Label>{form.groupMode === "chain" ? translateText("链路主机顺序") : form.groupMode === "entry" ? translateText("入口主机") : form.groupMode === "exit" ? translateText("出口主机") : translateText("成员优先级")}</Label>
+          {form.groupMode === "chain" ? (
+            <MultiHopEditor
+              hosts={hosts || []}
+              initialHopIds={form.members.map((member) => Number(member.hostId || 0)).filter(Boolean)}
+              initialHopConnectHosts={form.members.map((member) => member.connectHost || null)}
+              maxHops={MAX_FORWARD_GROUP_MEMBERS}
+              externalEntry={!!form.entryGroupId}
+              excludedHostIds={entryGroupHostIds(form.entryGroupId)}
+              onChange={updateChainMemberIds}
+              onConnectHostsChange={updateChainConnectHosts}
+            />
+          ) : (
+            <>
+              <div className="flex justify-end">
+                <Select onValueChange={(v) => addMember(Number(v))}>
+                  <SelectTrigger className="w-full sm:w-64">
+                    <SelectValue placeholder={effectiveGroupType === "host" ? translateText("添加主机成员") : translateText("添加隧道成员")} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {availableMemberOptions.map((item: any) => (
+                      <SelectItem key={item.id} value={String(item.id)} textValue={item.label}>
+                        {effectiveGroupType === "host" ? (
+                          <HostStatusLabel host={item.host} label={item.label} />
+                        ) : (
+                          <span>{item.label} {item.meta ? "/ " + item.meta : ""}</span>
+                        )}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                {form.members.length > 0 && (
+                  <>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-muted/35 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                      <span className="font-medium text-foreground/70">{translateText("开关说明")}</span>
+                      {showExitAddressColumns && (
+                        <>
+                          <span>{translateText("内网：使用该主机内网 IP")}</span>
+                          <span>{translateText("IPv6：使用该主机 IPv6")}</span>
+                          <span>{translateText("两者互斥，未配置时不可开启")}</span>
+                        </>
+                      )}
+                      <span>{translateText("启用：关闭后该成员不参与当前组")}</span>
+                    </div>
+                    <div className={"hidden items-center gap-1.5 px-2.5 text-[11px] text-muted-foreground sm:grid " + (showExitAddressColumns ? "sm:grid-cols-[auto_auto_minmax(8rem,1fr)_56px_56px_52px_36px]" : "sm:grid-cols-[auto_auto_minmax(8rem,1fr)_52px_36px]")}>
+                      <span className="col-span-2">{translateText("顺序")}</span>
+                      <span>{effectiveGroupType === "host" ? translateText("主机") : translateText("隧道")}</span>
+                      {showExitAddressColumns && (
+                        <>
+                          <span className="text-center">{translateText("内网")}</span>
+                          <span className="text-center">IPv6</span>
+                        </>
+                      )}
+                      <span className="text-center">{translateText("启用")}</span>
+                      <span className="text-right">{translateText("操作")}</span>
+                    </div>
+                  </>
+                )}
+                {form.members.map((member, index) => (
+                  <div
+                    key={member.key}
+                    draggable
+                    onDragStart={() => setDragMemberKey(member.key)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => {
+                      if (dragMemberKey) moveMember(dragMemberKey, member.key);
+                      setDragMemberKey(null);
+                    }}
+                    className={"flex flex-wrap items-center gap-2 rounded-md border border-border/60 bg-background/70 px-3 py-2 sm:grid sm:gap-1.5 " + (showExitAddressColumns ? "sm:grid-cols-[auto_auto_minmax(8rem,1fr)_56px_56px_52px_36px]" : "sm:grid-cols-[auto_auto_minmax(8rem,1fr)_52px_36px]")}
+                  >
+                    <GripVertical className="h-4 w-4 cursor-grab text-muted-foreground" />
+                    <span className="flex h-6 w-6 items-center justify-center rounded bg-muted text-xs">{index + 1}</span>
+                    {member.memberType === "host" ? (
+                      <HostStatusLabel
+                        host={hostById.get(Number(member.hostId))}
+                        label={memberLabel(member)}
+                        className="min-w-0 flex-1 text-sm font-medium"
+                        labelClassName="truncate"
+                      />
+                    ) : (
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Route className="h-4 w-4 text-primary" />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium">{memberLabel(member)}</p>
+                        </div>
+                      </div>
+                    )}
+                    {form.groupMode === "exit" && member.memberType === "host" && (
+                      <>
+                        <div className="flex h-7 w-[56px] items-center justify-center">
+                          <Switch
+                            checked={!!hostPrivateAddress(hostById.get(Number(member.hostId || 0))) && sameAddress(member.connectHost, hostPrivateAddress(hostById.get(Number(member.hostId || 0))))}
+                            disabled={!hostPrivateAddress(hostById.get(Number(member.hostId || 0)))}
+                            onCheckedChange={(checked) => updateExitMemberUsePrivate(member.key, checked)}
+                            aria-label={translateText("为") + memberLabel(member) + translateText("使用内网IP")}
+                          />
+                        </div>
+                        <div className="flex h-7 w-[56px] items-center justify-center">
+                          <Switch
+                            checked={!!hostIpv6Address(hostById.get(Number(member.hostId || 0))) && sameAddress(member.connectHost, hostIpv6Address(hostById.get(Number(member.hostId || 0))))}
+                            disabled={!hostIpv6Address(hostById.get(Number(member.hostId || 0)))}
+                            onCheckedChange={(checked) => updateExitMemberUseIpv6(member.key, checked)}
+                            aria-label={translateText("为") + memberLabel(member) + translateText("使用IPv6转发")}
+                          />
+                        </div>
+                      </>
+                    )}
+                    <div className="flex h-7 w-[52px] items-center justify-center">
+                      <Switch checked={member.isEnabled} onCheckedChange={(checked) => {
+                        setForm({ ...form, members: form.members.map((m) => m.key === member.key ? { ...m, isEnabled: checked } : m) });
+                      }} title={member.isEnabled ? translateText("关闭后该成员不参与转发组切换") : translateText("开启后该成员可参与转发组切换")} />
+                    </div>
+                    <div className="flex h-7 w-9 items-center justify-end">
+                      <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => removeMember(member.key)}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+                {form.members.length === 0 && (
+                  <div className="rounded-md border border-dashed border-border/70 p-6 text-center text-sm text-muted-foreground">{translateText("还没有成员")}</div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {form.groupMode === "failover" && (
+        <div className="space-y-3">
+          <div className="space-y-2">
+            <p className="text-xs text-muted-foreground">{translateText("单位：秒，范围 10-3600。")}</p>
+            <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-[minmax(0,130px)_minmax(0,130px)_minmax(0,1fr)] [&>*]:min-w-0">
+              <div className="space-y-2">
+                <Label>{translateText("故障转移时间")}</Label>
+                <Input type="number" min={10} max={3600} value={form.failoverSeconds} onChange={(e) => setForm({ ...form, failoverSeconds: e.target.value })} placeholder="60" />
+              </div>
+              <div className="space-y-2">
+                <Label>{translateText("恢复观察时间")}</Label>
+                <Input type="number" min={10} max={3600} value={form.recoverSeconds} onChange={(e) => setForm({ ...form, recoverSeconds: e.target.value })} placeholder="120" />
+              </div>
+              <div className="col-span-2 grid grid-cols-2 items-end gap-2 sm:col-span-1">
+                <label className="flex min-h-10 min-w-0 items-center justify-between gap-2 rounded-md border border-border/60 px-3 py-2">
+                  <span className="min-w-0 text-sm">{translateText("恢复后切回")}</span>
+                  <Switch checked={form.autoFailback} onCheckedChange={(autoFailback) => setForm({ ...form, autoFailback })} />
+                </label>
+                <label className="flex min-h-10 min-w-0 items-center justify-between gap-2 rounded-md border border-border/60 px-3 py-2">
+                  <span className="min-w-0 text-sm">{translateText("启用")}</span>
+                  <Switch checked={form.isEnabled} onCheckedChange={(isEnabled) => setForm({ ...form, isEnabled })} />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,200px)]">
+            <div className="space-y-1.5">
+              <Input
+                aria-label={translateText("入口健康度 TCPing 目标，留空默认 www.189.cn:80")}
+                disabled={!form.chinaHealthCheckEnabled}
+                value={form.chinaHealthCheckTarget}
+                onChange={(e) => setForm({ ...form, chinaHealthCheckTarget: e.target.value })}
+                placeholder={translateText("留空默认 www.189.cn:80，IPv6 请写 [地址]:端口")}
+              />
+              <p className="text-xs text-muted-foreground">{translateText("使用 TCPing 检查成员。IPv6 格式：[地址]:端口。")}</p>
+            </div>
+            <div className="space-y-2">
+              <label className="flex h-10 items-center justify-between rounded-md border border-border/60 px-3">
+                <span className="text-sm">{translateText("入口健康度检测")}</span>
+                <Switch checked={form.chinaHealthCheckEnabled} onCheckedChange={(chinaHealthCheckEnabled) => setForm({ ...form, chinaHealthCheckEnabled })} />
+              </label>
+              <label className="flex min-h-10 items-center justify-between gap-3 rounded-md border border-border/60 px-3 py-2">
+                <span className="text-sm">{translateText("切换告警")}</span>
+                <HintSwitch
+                  aria-label={translateText("切换告警")}
+                  hint={telegramReady ? translateText("仅在自动切换时通过所选通知渠道发送告警。") : telegramSettingsLoaded ? translateText("请先在系统设置中配置并启用所选通知渠道。") : translateText("正在确认通知渠道配置。")}
+                  checked={form.telegramSwitchNotifyEnabled}
+                  disabled={!telegramReady && !form.telegramSwitchNotifyEnabled}
+                  onCheckedChange={(telegramSwitchNotifyEnabled) => {
+                    if (telegramSwitchNotifyEnabled && telegramSettingsLoaded && !telegramReady) {
+                      toast.error(translateText("请先在系统设置中配置并启用所选通知渠道"));
+                      return;
+                    }
+                    setForm({ ...form, telegramSwitchNotifyEnabled });
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const groupFormActions = <>
+    <Button variant="outline" onClick={closeDialog} disabled={!!inlineEditor && isPending}>{translateText("取消")}</Button>
+    <Button onClick={handleSubmit} disabled={isPending}>{isPending ? translateText("保存中...") : editingId ? translateText("保存") : translateText("创建")}</Button>
+  </>;
+  if (inlineEditor) {
+    const loaded = editingId === inlineEditor.id;
+    return <GlobeEditor title={translateText("编辑{0}", [currentModeMeta.title])} name={inlineEditor.name} pending={isPending}
+      onClose={closeDialog} actions={loaded && <div className="flex flex-wrap justify-end gap-2">{groupFormActions}</div>}>
+      {loaded ? renderGroupFields()
+        : fullGroupQuery.isFetching ? <DataSectionLoading label={loadingLabel} />
+        : <p role="alert" className="text-sm text-destructive">{fullGroupQuery.error?.message || translateText("暂无数据")}</p>}
+    </GlobeEditor>;
+  }
+
   return (
     <div className="space-y-6">
       <div className={`${embedded ? "" : "pearl-page-header "}flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between`}>
@@ -2104,575 +2686,9 @@ export function ForwardGroupsContent({
           <DialogHeader>
             <DialogTitle>{dialogTitle}</DialogTitle>
           </DialogHeader>
-          <div className="min-h-0 touch-pan-y space-y-3 overflow-y-auto overscroll-contain pb-2 pr-1">
-            <div className={"grid gap-3 " + (isPortMode ? "sm:grid-cols-2" : isChainMode ? "sm:grid-cols-1" : "sm:grid-cols-2")}>
-              <div className="space-y-2">
-                <Label>{isPortMode ? translateText("端口转发名称") : isChainMode ? translateText("转发链名称") : translateText("组名称")}</Label>
-                <Input
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder={isPortMode ? translateText("例如: 洛杉矶-备用入口") : isChainMode ? translateText("例如: 华东-香港转发链") : activeGroupMode === "exit" ? translateText("例如: Web 高可用出口") : translateText("例如: Web 高可用入口")}
-                />
-              </div>
-
-              {isPortMode && (
-                <div className="space-y-2">
-                  <Label>{translateText("入口类型")}</Label>
-                  <Select value={form.entryGroupId ? "group" : "host"} onValueChange={(value) => setForm(prev => ({
-                    ...prev, entryGroupId: value === "group" ? Number(usableEntryGroups[0]?.id) || null : null,
-                    members: value === "group" ? [] : prev.members.slice(0, 1),
-                  }))}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="host">{translateText("单台主机")}</SelectItem>
-                      <SelectItem value="group" disabled={!usableEntryGroups.length}>{translateText("入口组")}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-              {isPortMode && !form.entryGroupId && (
-                <div className="space-y-2">
-                  <Label>{translateText("所属主机")}</Label>
-                  <Select
-                    value={form.members[0]?.hostId ? String(form.members[0].hostId) : ""}
-                    onValueChange={(value) => setPortHost(Number(value))}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder={translateText("选择所属主机")}>
-                        {form.members[0]?.hostId ? (
-                          <HostStatusLabel
-                            host={hostById.get(Number(form.members[0].hostId))}
-                            label={memberLabel(form.members[0])}
-                            className="min-w-0"
-                            labelClassName="truncate"
-                          />
-                        ) : null}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {availableMemberOptions.map((item: any) => (
-                        <SelectItem key={item.id} value={String(item.id)} textValue={item.label}>
-                          <HostStatusLabel host={item.host} label={item.label} />
-                        </SelectItem>
-                      ))}
-                      {availableMemberOptions.length === 0 && (
-                        <SelectItem value="__empty" disabled>{translateText("没有可选主机")}</SelectItem>
-                      )}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-
-              {false && form.groupMode === "failover" && (
-                <div className="space-y-2">
-                  <Label>{translateText("组类型")}</Label>
-                  <Select
-                    value={form.groupType}
-                    onValueChange={(v) => {
-                      const newType = v as GroupType;
-                      savedMembersRef.current[form.groupType] = form.members;
-                      const restored = savedMembersRef.current[newType] || [];
-                      setForm({ ...form, groupType: newType, members: restored });
-                    }}
-                  >
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="host">{translateText("主机端口转发组")}</SelectItem>
-                      <SelectItem value="tunnel">{translateText("隧道转发组")}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-
-              {isCollectionMode(form.groupMode) && (
-                <label className="flex h-10 items-center justify-between rounded-md border border-border/60 px-3 sm:self-end">
-                  <span className="text-sm">{translateText("启用")}</span>
-                  <Switch checked={form.isEnabled} onCheckedChange={(isEnabled) => setForm({ ...form, isEnabled })} />
-                </label>
-              )}
-            </div>
-
-            {form.groupMode === "exit" && (
-              <div className="grid gap-2 rounded-md border border-border/60 bg-muted/15 p-3 sm:grid-cols-[120px_minmax(0,1fr)] sm:items-center">
-                <Label>{translateText("出口策略")}</Label>
-                <div className="space-y-1.5">
-                  <Select
-                    value={form.exitStrategy}
-                    onValueChange={(value) => setForm({ ...form, exitStrategy: normalizeExitGroupStrategy(value) })}
-                  >
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {Object.entries(EXIT_GROUP_STRATEGY_LABELS).map(([value, label]) => (
-                        <SelectItem key={value} value={value}>{label}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <p className="text-xs text-muted-foreground">
-                    {form.exitStrategy === "none"
-                      ? translateText("仅使用顺序第一台已启用主机。")
-                      : form.exitStrategy === "fallback"
-                        ? translateText("按顺序优先使用主出口，故障时切换到下一台。")
-                        : translateText("按当前策略为新连接选择已启用的出口主机。")}
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {(form.groupMode === "failover" || form.groupMode === "entry") && (
-              <>
-                <div className={"grid gap-3 " + (form.groupMode === "entry" ? "md:grid-cols-[minmax(0,1fr)_160px_140px]" : "sm:grid-cols-[minmax(0,1fr)_160px]")}>
-                  <div className="space-y-2">
-                    <Label>{form.groupMode === "entry" ? translateText("入口域名") : translateText("DDNS 域名")}</Label>
-                    <Input value={form.domain} onChange={(e) => setForm({ ...form, domain: e.target.value })} placeholder={translateText("例如 app.example.com")} />
-                  </div>
-                  <div className="space-y-2">
-                    <Label>{translateText("记录类型")}</Label>
-                    <Select value={form.recordType} onValueChange={(v) => setForm({ ...form, recordType: v as GroupForm["recordType"] })}>
-                      <SelectTrigger><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="A">IPv4 / A</SelectItem>
-                        <SelectItem value="AAAA">IPv6 / AAAA</SelectItem>
-                        <SelectItem value="BOTH">A + AAAA</SelectItem>
-                        {form.recordType === "CNAME" && <SelectItem value="CNAME">{translateText("CNAME（旧配置）")}</SelectItem>}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  {form.groupMode === "entry" && (
-                    <label className="flex h-10 items-center justify-between rounded-md border border-border/60 px-3 sm:self-end">
-                      <span className="text-sm">{translateText("自动解析")}</span>
-                      <Switch checked={form.ddnsAutoResolveEnabled} onCheckedChange={(ddnsAutoResolveEnabled) => setForm({ ...form, ddnsAutoResolveEnabled })} />
-                    </label>
-                  )}
-                </div>
-
-                {false && form.groupMode === "failover" && (
-                  <div className="space-y-2">
-                    <p className="text-xs text-muted-foreground">{translateText("单位：秒，范围 10-3600。")}</p>
-                    <div className="grid gap-3 sm:grid-cols-[minmax(0,130px)_minmax(0,130px)_minmax(0,1fr)]">
-                      <div className="space-y-2">
-                        <Label>{translateText("故障转移时间")}</Label>
-                        <Input type="number" min={10} max={3600} value={form.failoverSeconds} onChange={(e) => setForm({ ...form, failoverSeconds: e.target.value })} placeholder="60" />
-                      </div>
-                      <div className="space-y-2">
-                        <Label>{translateText("恢复观察时间")}</Label>
-                        <Input type="number" min={10} max={3600} value={form.recoverSeconds} onChange={(e) => setForm({ ...form, recoverSeconds: e.target.value })} placeholder="120" />
-                      </div>
-                      <div className="flex items-end gap-2">
-                        <label className="flex h-10 min-w-[128px] flex-1 items-center justify-between gap-3 rounded-md border border-border/60 px-3">
-                          <span className="whitespace-nowrap text-sm">{translateText("恢复后切回")}</span>
-                          <Switch checked={form.autoFailback} onCheckedChange={(autoFailback) => setForm({ ...form, autoFailback })} />
-                        </label>
-                        <label className="flex h-10 min-w-[92px] flex-1 items-center justify-between gap-3 rounded-md border border-border/60 px-3">
-                          <span className="whitespace-nowrap text-sm">{translateText("启用")}</span>
-                          <Switch checked={form.isEnabled} onCheckedChange={(isEnabled) => setForm({ ...form, isEnabled })} />
-                        </label>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {form.groupMode === "entry" && (
-                <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,200px)]">
-                  <div className="space-y-1.5">
-                    <Input
-                      aria-label={translateText("入口健康度 TCPing 目标，留空默认 www.189.cn:80")}
-                      disabled={!form.chinaHealthCheckEnabled}
-                      value={form.chinaHealthCheckTarget}
-                      onChange={(e) => setForm({ ...form, chinaHealthCheckTarget: e.target.value })}
-                      placeholder={translateText("留空默认 www.189.cn:80，IPv6 用 [地址]:端口")}
-                    />
-                    <p className="text-xs text-muted-foreground">{translateText("使用 TCPing 检查成员。IPv6 格式：[地址]:端口。")}</p>
-                  </div>
-                  <div className="space-y-2">
-                    <label className="flex h-10 items-center justify-between rounded-md border border-border/60 px-3">
-                      <span className="text-sm">{translateText("入口健康度检测")}</span>
-                      <Switch checked={form.chinaHealthCheckEnabled} onCheckedChange={(chinaHealthCheckEnabled) => setForm({ ...form, chinaHealthCheckEnabled })} />
-                    </label>
-                    <label className="flex min-h-10 items-center justify-between gap-3 rounded-md border border-border/60 px-3 py-2">
-                      <span className="text-sm">{translateText("切换告警")}</span>
-                      <HintSwitch
-                        aria-label={translateText("切换告警")}
-                        hint={telegramReady ? translateText("仅在自动切换时通过所选通知渠道发送告警。") : telegramSettingsLoaded ? translateText("请先在系统设置中配置并启用所选通知渠道。") : translateText("正在确认通知渠道配置。")}
-                        checked={form.telegramSwitchNotifyEnabled}
-                        disabled={!telegramReady && !form.telegramSwitchNotifyEnabled}
-                        onCheckedChange={(telegramSwitchNotifyEnabled) => {
-                          if (telegramSwitchNotifyEnabled && telegramSettingsLoaded && !telegramReady) {
-                            toast.error(translateText("请先在系统设置中配置并启用所选通知渠道"));
-                            return;
-                          }
-                          setForm({ ...form, telegramSwitchNotifyEnabled });
-                        }}
-                      />
-                    </label>
-                  </div>
-                </div>
-                )}
-              </>
-            )}
-
-            {(form.groupMode === "chain" || (isPortMode && !!form.entryGroupId)) && (
-              <div className="space-y-2">
-                <Label>{translateText("入口组")}</Label>
-                <Select
-                  value={form.entryGroupId ? String(form.entryGroupId) : "none"}
-                  onValueChange={(value) => setForm((prev) => isPortMode
-                    ? { ...prev, entryGroupId: value === "none" ? null : Number(value), members: [] }
-                    : applyEntryGroupToChainForm(prev, value === "none" ? null : Number(value)))}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder={translateText("选择已保存入口组")} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">{translateText("不使用入口组")}</SelectItem>
-                    {usableEntryGroups.length === 0 ? (
-                      <div className="px-2 py-4 text-center text-xs text-muted-foreground">{translateText("暂无可用入口组")}</div>
-                    ) : usableEntryGroups.map((group: any) => (
-                      <SelectItem key={group.id} value={String(group.id)} textValue={group.name}>
-                        <span className="inline-flex min-w-0 flex-col">
-                          <span className="truncate">{group.name}</span>
-                          <span className="truncate text-xs text-muted-foreground">{String(group.domain || "-")}</span>
-                        </span>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {isPortMode && <p className="text-xs text-muted-foreground">{translateText("所有入口同时直连目标，成员自动同步；限速按每个节点生效。")}</p>}
-              </div>
-            )}
-
-            {runtimeConfigMode && (
-              <div className="space-y-2.5 border-t border-border/60 pt-3">
-                <div className="flex items-center justify-between gap-3">
-                  <p className="text-sm font-medium">{translateText("运行配置")}</p>
-                  <p id="forward-group-rate-limit-help" className="text-xs text-muted-foreground">{translateText("0 表示不限速")}</p>
-                </div>
-                <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(132px,160px)_112px] sm:items-end">
-                  <div className="space-y-2">
-                    <Label>{translateText("转发工具")}</Label>
-                    <Select
-                      value={form.forwardType}
-                      disabled={availableForwardTypes.length === 0}
-                      onValueChange={(value) => {
-                        const forwardType = value as ForwardType;
-                        const tcpSupported = form.protocol !== "udp";
-                        setForm({
-                          ...form,
-                          forwardType,
-                          proxyProtocolReceive: tcpSupported && (forwardType === "gost" || forwardType === "realm") && form.proxyProtocolReceive,
-                          proxyProtocolSend: tcpSupported && (forwardType === "gost" || forwardType === "realm") && form.proxyProtocolSend,
-                          tcpFastOpen: false,
-                          zeroCopy: false,
-                        });
-                      }}
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder={translateText("选择转发工具")} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {availableForwardTypes.map((type) => (
-                          <SelectItem key={type} value={type}>{FORWARD_TYPE_LABELS[type]}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="forward-group-rate-limit">{translateText("资源限速")}</Label>
-                    <div className="flex h-10 min-w-0 overflow-hidden rounded-md border border-input bg-background focus-within:border-ring focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
-                      <Input
-                        id="forward-group-rate-limit"
-                        aria-describedby="forward-group-rate-limit-help"
-                        className="h-10 min-w-0 flex-1 rounded-none border-0 bg-transparent px-3 tabular-nums focus-visible:border-0 focus-visible:ring-0"
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
-                        max={1000000}
-                        step={1}
-                        value={form.rateLimitMbps}
-                        onChange={(event) => setForm({ ...form, rateLimitMbps: event.target.value })}
-                        placeholder="0"
-                      />
-                      <span translate="no" className="notranslate flex h-full shrink-0 items-center border-l border-border/60 bg-muted/50 px-2.5 text-xs text-muted-foreground">Mbps</span>
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <Label>{translateText("流量倍率")}</Label>
-                    <Input
-                      className="tabular-nums"
-                      type="number"
-                      min={0.01}
-                      max={50}
-                      step={0.01}
-                      value={form.trafficMultiplier}
-                      onChange={(event) => setForm({ ...form, trafficMultiplier: event.target.value })}
-                      placeholder="1"
-                    />
-                  </div>
-                </div>
-                {isPortMode && (
-                  <div className="rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="port-forward-tool-preflight">
-                    {toolPreflight.isError ? translateText("工具检查失败，保存时将再次校验")
-                      : !toolPreflight.data ? translateText("正在检查入口工具…")
-                        : toolPreflight.data.some((host) => host.status === "missing")
-                          ? <span className="font-medium text-amber-700 dark:text-amber-300">{translateText("缺少 {0}：{1}", [form.forwardType, toolPreflight.data.filter((host) => host.status === "missing").map((host) => host.hostName || `#${host.hostId}`).join("、")])}</span>
-                          : toolPreflight.data.some((host) => host.status === "unknown") ? translateText("部分入口工具未确认（离线、旧版 Agent 或上报过期），允许保存")
-                            : toolPreflight.data.length ? translateText("所选入口均已检测到工具") : translateText("请先选择入口")}
-                    {toolPreflight.data?.some((host) => host.status === "missing") && <p className="mt-1">{translateText("请先在入口主机安装所选工具，或更换转发工具后保存。")}</p>}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {runtimeConfigMode && (
-              <div className="rounded-lg border border-border/60 bg-muted/20">
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left"
-                  onClick={() => setAdvancedSettingsOpen((open) => !open)}
-                >
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium">{translateText("高级设置")}</div>
-                    <div className="text-xs text-muted-foreground">PROXY Protocol</div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Badge variant={advancedSettingsConfigured ? "secondary" : "outline"} className="h-5 px-1.5 text-[11px] font-normal">
-                      {advancedSettingsConfigured ? translateText("已配置") : translateText("可选")}
-                    </Badge>
-                    <ChevronRight className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 ${advancedSettingsOpen ? "rotate-90" : ""}`} />
-                  </div>
-                </button>
-                {advancedSettingsOpen && (
-                  <div className="space-y-3 border-t border-border/50 px-3 pb-3 pt-2">
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <Label className="text-sm">PROXY Protocol</Label>
-                        <Select
-                          value={String(form.proxyProtocolVersion)}
-                          onValueChange={(value) => setForm({ ...form, proxyProtocolVersion: Number(value) === 2 ? 2 : 1 })}
-                          disabled={!runtimeProxyProtocolSupported}
-                        >
-                          <SelectTrigger className="h-8 w-20 shrink-0"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="1">v1</SelectItem>
-                            <SelectItem value="2">v2</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="grid min-w-0 grid-cols-2 gap-2 [&>*]:min-w-0">
-                        <label className="flex min-h-10 items-center justify-between gap-2 rounded-md border border-border/50 bg-background/55 px-2.5 py-2 [&>button]:shrink-0">
-                          <span className="text-sm">{translateText("接收 PROXY")}</span>
-                          <Switch checked={runtimeProxyProtocolSupported && form.proxyProtocolReceive} disabled={!runtimeProxyProtocolSupported} onCheckedChange={(checked) => setForm({ ...form, proxyProtocolReceive: checked })} />
-                        </label>
-                        <label className="flex min-h-10 items-center justify-between gap-2 rounded-md border border-border/50 bg-background/55 px-2.5 py-2 [&>button]:shrink-0">
-                          <span className="text-sm">{translateText("发送 PROXY")}</span>
-                          <Switch checked={runtimeProxyProtocolSupported && form.proxyProtocolSend} disabled={!runtimeProxyProtocolSupported} onCheckedChange={(checked) => setForm({ ...form, proxyProtocolSend: checked })} />
-                        </label>
-                      </div>
-                      {!runtimeProxyProtocolSupported && <p className="text-xs text-muted-foreground">{translateText("PROXY Protocol 仅支持 TCP 且转发工具为 GOST 或 Realm。")}</p>}
-                    </div>
-
-                  </div>
-                )}
-              </div>
-            )}
-
-            {!isPortMode && (
-              <div className={form.groupMode === "chain" ? "space-y-2" : "space-y-3 rounded-lg border border-border/60 p-3"}>
-                <Label>{form.groupMode === "chain" ? translateText("链路主机顺序") : form.groupMode === "entry" ? translateText("入口主机") : form.groupMode === "exit" ? translateText("出口主机") : translateText("成员优先级")}</Label>
-                {form.groupMode === "chain" ? (
-                  <MultiHopEditor
-                    hosts={hosts || []}
-                    initialHopIds={form.members.map((member) => Number(member.hostId || 0)).filter(Boolean)}
-                    initialHopConnectHosts={form.members.map((member) => member.connectHost || null)}
-                    maxHops={MAX_FORWARD_GROUP_MEMBERS}
-                    externalEntry={!!form.entryGroupId}
-                    excludedHostIds={entryGroupHostIds(form.entryGroupId)}
-                    onChange={updateChainMemberIds}
-                    onConnectHostsChange={updateChainConnectHosts}
-                  />
-                ) : (
-                  <>
-                    <div className="flex justify-end">
-                      <Select onValueChange={(v) => addMember(Number(v))}>
-                        <SelectTrigger className="w-full sm:w-64">
-                          <SelectValue placeholder={effectiveGroupType === "host" ? translateText("添加主机成员") : translateText("添加隧道成员")} />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {availableMemberOptions.map((item: any) => (
-                            <SelectItem key={item.id} value={String(item.id)} textValue={item.label}>
-                              {effectiveGroupType === "host" ? (
-                                <HostStatusLabel host={item.host} label={item.label} />
-                              ) : (
-                                <span>{item.label} {item.meta ? "/ " + item.meta : ""}</span>
-                              )}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="space-y-2">
-                      {form.members.length > 0 && (
-                        <>
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-muted/35 px-2.5 py-1.5 text-[11px] text-muted-foreground">
-                            <span className="font-medium text-foreground/70">{translateText("开关说明")}</span>
-                            {showExitAddressColumns && (
-                              <>
-                                <span>{translateText("内网：使用该主机内网 IP")}</span>
-                                <span>{translateText("IPv6：使用该主机 IPv6")}</span>
-                                <span>{translateText("两者互斥，未配置时不可开启")}</span>
-                              </>
-                            )}
-                            <span>{translateText("启用：关闭后该成员不参与当前组")}</span>
-                          </div>
-                          <div className={"hidden items-center gap-1.5 px-2.5 text-[11px] text-muted-foreground sm:grid " + (showExitAddressColumns ? "sm:grid-cols-[auto_auto_minmax(8rem,1fr)_56px_56px_52px_36px]" : "sm:grid-cols-[auto_auto_minmax(8rem,1fr)_52px_36px]")}>
-                            <span className="col-span-2">{translateText("顺序")}</span>
-                            <span>{effectiveGroupType === "host" ? translateText("主机") : translateText("隧道")}</span>
-                            {showExitAddressColumns && (
-                              <>
-                                <span className="text-center">{translateText("内网")}</span>
-                                <span className="text-center">IPv6</span>
-                              </>
-                            )}
-                            <span className="text-center">{translateText("启用")}</span>
-                            <span className="text-right">{translateText("操作")}</span>
-                          </div>
-                        </>
-                      )}
-                      {form.members.map((member, index) => (
-                        <div
-                          key={member.key}
-                          draggable
-                          onDragStart={() => setDragMemberKey(member.key)}
-                          onDragOver={(e) => e.preventDefault()}
-                          onDrop={() => {
-                            if (dragMemberKey) moveMember(dragMemberKey, member.key);
-                            setDragMemberKey(null);
-                          }}
-                          className={"flex flex-wrap items-center gap-2 rounded-md border border-border/60 bg-background/70 px-3 py-2 sm:grid sm:gap-1.5 " + (showExitAddressColumns ? "sm:grid-cols-[auto_auto_minmax(8rem,1fr)_56px_56px_52px_36px]" : "sm:grid-cols-[auto_auto_minmax(8rem,1fr)_52px_36px]")}
-                        >
-                          <GripVertical className="h-4 w-4 cursor-grab text-muted-foreground" />
-                          <span className="flex h-6 w-6 items-center justify-center rounded bg-muted text-xs">{index + 1}</span>
-                          {member.memberType === "host" ? (
-                            <HostStatusLabel
-                              host={hostById.get(Number(member.hostId))}
-                              label={memberLabel(member)}
-                              className="min-w-0 flex-1 text-sm font-medium"
-                              labelClassName="truncate"
-                            />
-                          ) : (
-                            <div className="flex min-w-0 items-center gap-2">
-                              <Route className="h-4 w-4 text-primary" />
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-sm font-medium">{memberLabel(member)}</p>
-                              </div>
-                            </div>
-                          )}
-                          {form.groupMode === "exit" && member.memberType === "host" && (
-                            <>
-                              <div className="flex h-7 w-[56px] items-center justify-center">
-                                <Switch
-                                  checked={!!hostPrivateAddress(hostById.get(Number(member.hostId || 0))) && sameAddress(member.connectHost, hostPrivateAddress(hostById.get(Number(member.hostId || 0))))}
-                                  disabled={!hostPrivateAddress(hostById.get(Number(member.hostId || 0)))}
-                                  onCheckedChange={(checked) => updateExitMemberUsePrivate(member.key, checked)}
-                                  aria-label={translateText("为") + memberLabel(member) + translateText("使用内网IP")}
-                                />
-                              </div>
-                              <div className="flex h-7 w-[56px] items-center justify-center">
-                                <Switch
-                                  checked={!!hostIpv6Address(hostById.get(Number(member.hostId || 0))) && sameAddress(member.connectHost, hostIpv6Address(hostById.get(Number(member.hostId || 0))))}
-                                  disabled={!hostIpv6Address(hostById.get(Number(member.hostId || 0)))}
-                                  onCheckedChange={(checked) => updateExitMemberUseIpv6(member.key, checked)}
-                                  aria-label={translateText("为") + memberLabel(member) + translateText("使用IPv6转发")}
-                                />
-                              </div>
-                            </>
-                          )}
-                          <div className="flex h-7 w-[52px] items-center justify-center">
-                            <Switch checked={member.isEnabled} onCheckedChange={(checked) => {
-                              setForm({ ...form, members: form.members.map((m) => m.key === member.key ? { ...m, isEnabled: checked } : m) });
-                            }} title={member.isEnabled ? translateText("关闭后该成员不参与转发组切换") : translateText("开启后该成员可参与转发组切换")} />
-                          </div>
-                          <div className="flex h-7 w-9 items-center justify-end">
-                            <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => removeMember(member.key)}>
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      ))}
-                      {form.members.length === 0 && (
-                        <div className="rounded-md border border-dashed border-border/70 p-6 text-center text-sm text-muted-foreground">{translateText("还没有成员")}</div>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-
-            {form.groupMode === "failover" && (
-              <div className="space-y-3">
-                <div className="space-y-2">
-                  <p className="text-xs text-muted-foreground">{translateText("单位：秒，范围 10-3600。")}</p>
-                  <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-[minmax(0,130px)_minmax(0,130px)_minmax(0,1fr)] [&>*]:min-w-0">
-                    <div className="space-y-2">
-                      <Label>{translateText("故障转移时间")}</Label>
-                      <Input type="number" min={10} max={3600} value={form.failoverSeconds} onChange={(e) => setForm({ ...form, failoverSeconds: e.target.value })} placeholder="60" />
-                    </div>
-                    <div className="space-y-2">
-                      <Label>{translateText("恢复观察时间")}</Label>
-                      <Input type="number" min={10} max={3600} value={form.recoverSeconds} onChange={(e) => setForm({ ...form, recoverSeconds: e.target.value })} placeholder="120" />
-                    </div>
-                    <div className="col-span-2 grid grid-cols-2 items-end gap-2 sm:col-span-1">
-                      <label className="flex min-h-10 min-w-0 items-center justify-between gap-2 rounded-md border border-border/60 px-3 py-2">
-                        <span className="min-w-0 text-sm">{translateText("恢复后切回")}</span>
-                        <Switch checked={form.autoFailback} onCheckedChange={(autoFailback) => setForm({ ...form, autoFailback })} />
-                      </label>
-                      <label className="flex min-h-10 min-w-0 items-center justify-between gap-2 rounded-md border border-border/60 px-3 py-2">
-                        <span className="min-w-0 text-sm">{translateText("启用")}</span>
-                        <Switch checked={form.isEnabled} onCheckedChange={(isEnabled) => setForm({ ...form, isEnabled })} />
-                      </label>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,200px)]">
-                  <div className="space-y-1.5">
-                    <Input
-                      aria-label={translateText("入口健康度 TCPing 目标，留空默认 www.189.cn:80")}
-                      disabled={!form.chinaHealthCheckEnabled}
-                      value={form.chinaHealthCheckTarget}
-                      onChange={(e) => setForm({ ...form, chinaHealthCheckTarget: e.target.value })}
-                      placeholder={translateText("留空默认 www.189.cn:80，IPv6 请写 [地址]:端口")}
-                    />
-                    <p className="text-xs text-muted-foreground">{translateText("使用 TCPing 检查成员。IPv6 格式：[地址]:端口。")}</p>
-                  </div>
-                  <div className="space-y-2">
-                    <label className="flex h-10 items-center justify-between rounded-md border border-border/60 px-3">
-                      <span className="text-sm">{translateText("入口健康度检测")}</span>
-                      <Switch checked={form.chinaHealthCheckEnabled} onCheckedChange={(chinaHealthCheckEnabled) => setForm({ ...form, chinaHealthCheckEnabled })} />
-                    </label>
-                    <label className="flex min-h-10 items-center justify-between gap-3 rounded-md border border-border/60 px-3 py-2">
-                      <span className="text-sm">{translateText("切换告警")}</span>
-                      <HintSwitch
-                        aria-label={translateText("切换告警")}
-                        hint={telegramReady ? translateText("仅在自动切换时通过所选通知渠道发送告警。") : telegramSettingsLoaded ? translateText("请先在系统设置中配置并启用所选通知渠道。") : translateText("正在确认通知渠道配置。")}
-                        checked={form.telegramSwitchNotifyEnabled}
-                        disabled={!telegramReady && !form.telegramSwitchNotifyEnabled}
-                        onCheckedChange={(telegramSwitchNotifyEnabled) => {
-                          if (telegramSwitchNotifyEnabled && telegramSettingsLoaded && !telegramReady) {
-                            toast.error(translateText("请先在系统设置中配置并启用所选通知渠道"));
-                            return;
-                          }
-                          setForm({ ...form, telegramSwitchNotifyEnabled });
-                        }}
-                      />
-                    </label>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
+          {renderGroupFields()}
           <DialogFooter>
-            <Button variant="outline" onClick={closeDialog}>{translateText("取消")}</Button>
-            <Button onClick={handleSubmit} disabled={isPending}>{isPending ? translateText("保存中...") : editingId ? translateText("保存") : translateText("创建")}</Button>
+            {groupFormActions}
           </DialogFooter>
         </DialogContent>
       </Dialog>

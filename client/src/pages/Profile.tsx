@@ -10,10 +10,12 @@ import AnimationPreferencesCard from "@/components/AnimationPreferencesCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { migrateLegacyAvatarValue } from "@/lib/avatar";
+import { isBuiltinAvatarValue } from "@shared/avatar";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { mobileAuth } from "@/lib/mobileAuth";
 import { checkMobileAppUpdate, openMobileReleasePage, type MobileAppUpdateResult } from "@/lib/mobileNotifications";
@@ -30,6 +32,7 @@ import {
   LogOut,
   RefreshCw,
   Send,
+  Settings2,
   Shield,
   UserRound,
 } from "lucide-react";
@@ -67,11 +70,14 @@ function ProfileContent() {
   const isAdmin = user?.role === "admin";
   const { data: discordStatus } = trpc.discord.status.useQuery(undefined, { enabled: !!user, refetchOnWindowFocus: true });
 
-  const { data: avatarQuota } = trpc.users.avatarQuota.useQuery(undefined, {
+  const avatarQuotaQuery = trpc.users.avatarQuota.useQuery(undefined, {
     enabled: !!user,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
     retry: false,
   });
+  const avatarQuota = avatarQuotaQuery.data;
+  const allowAvatarUpload = isAdmin || avatarQuota?.userAvatarUploadEnabled === true;
+  const canSaveAvatar = allowAvatarUpload || isBuiltinAvatarValue(avatarDraft);
   const { data: telegramStatus } = trpc.telegram.status.useQuery(undefined, {
     enabled: !!user,
     refetchInterval: (query) => {
@@ -115,7 +121,20 @@ function ProfileContent() {
       utils.users.avatarQuota.invalidate();
       toast.success(data.quota?.unlimited ? translateText("头像已更新") : translateText("头像已更新，今日剩余 {0} 次", [data.quota?.remaining ?? 0]));
     },
-    onError: (error) => toast.error(error.message || translateText("头像更新失败")),
+    onError: (error) => {
+      if (error.data?.code === "FORBIDDEN") void utils.users.avatarQuota.invalidate();
+      toast.error(error.message || translateText("头像更新失败"));
+    },
+  });
+
+  const setUserAvatarUploadEnabled = trpc.users.setUserAvatarUploadEnabled.useMutation({
+    onSuccess: async (setting) => {
+      await utils.users.avatarQuota.cancel();
+      utils.users.avatarQuota.setData(undefined, (current) => current && { ...current, ...setting });
+      void utils.users.avatarQuota.invalidate();
+      toast.success(translateText("头像设置已保存"));
+    },
+    onError: (error) => toast.error(error.message || translateText("保存失败")),
   });
 
   const randomAvatarMutation = trpc.users.randomAvatar.useMutation({
@@ -366,14 +385,45 @@ function ProfileContent() {
 
   return (
     <div className="space-y-6">
-      <div className="pearl-page-header flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="pearl-page-header flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-2xl font-bold tracking-tight">{translateText("个人资料")}</h1>
         </div>
-        <Badge variant="outline" className="w-fit gap-1.5 px-3 py-1.5">
-          <UserRound className="h-3.5 w-3.5" />
-          {isAdmin ? translateText("管理员") : translateText("用户")}
-        </Badge>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          <Badge variant="outline" className="w-fit gap-1.5 px-3 py-1.5">
+            <UserRound className="h-3.5 w-3.5" />
+            {isAdmin ? translateText("管理员") : translateText("用户")}
+          </Badge>
+          {isAdmin && (
+            <Dialog onOpenChange={(open) => { if (open) void avatarQuotaQuery.refetch(); }}>
+              <DialogTrigger asChild>
+                <Button type="button" variant="outline" size="sm" className="gap-2">
+                  <Settings2 className="h-4 w-4" />{translateText("头像设置")}
+                </Button>
+              </DialogTrigger>
+              <DialogContent className="sm:max-w-md">
+                <DialogTitle>{translateText("头像设置")}</DialogTitle>
+                <DialogDescription>{translateText("关闭后，普通用户只能选择预设头像。")}</DialogDescription>
+                {avatarQuotaQuery.isError ? (
+                  <Button type="button" variant="outline" onClick={() => void avatarQuotaQuery.refetch()}>{translateText("重试")}</Button>
+                ) : avatarQuota ? (
+                  <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
+                    <Label htmlFor="profile-user-avatar-upload">{translateText("允许普通用户上传自定义头像")}</Label>
+                    <Switch
+                      id="profile-user-avatar-upload"
+                      className="shrink-0"
+                      checked={avatarQuota.userAvatarUploadEnabled}
+                      disabled={avatarQuotaQuery.isFetching || setUserAvatarUploadEnabled.isPending}
+                      onCheckedChange={(enabled) => setUserAvatarUploadEnabled.mutate({ enabled })}
+                    />
+                  </div>
+                ) : (
+                  <p role="status" className="text-sm text-muted-foreground">{translateText("加载中")}</p>
+                )}
+              </DialogContent>
+            </Dialog>
+          )}
+        </div>
       </div>
 
       <div className="grid gap-4 xl:grid-cols-2">
@@ -382,7 +432,7 @@ function ProfileContent() {
             <div>
               <CardTitle className="flex items-center gap-2 text-base">
                 <UserRound className="h-4 w-4 text-primary" />{translateText("头像与账号")}</CardTitle>
-              <CardDescription>{translateText("较大图片自动压缩。")}</CardDescription>
+              <CardDescription>{translateText(allowAvatarUpload ? "较大图片自动压缩。" : "仅可选择预设头像。")}</CardDescription>
             </div>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -425,6 +475,7 @@ function ProfileContent() {
                 onChange={setAvatarDraft}
                 fallback={user?.id || user?.username}
                 disabled={avatarBusy || avatarQuotaExhausted}
+                allowUpload={allowAvatarUpload}
                 randomDisabled={avatarQuotaExhausted}
                 randomLoading={randomAvatarMutation.isPending}
                 onRandom={() => randomAvatarMutation.mutate()}
@@ -438,7 +489,7 @@ function ProfileContent() {
                     size="sm"
                     className="gap-2"
                     onClick={handleSaveAvatar}
-                    disabled={avatarBusy || avatarQuotaExhausted}
+                    disabled={avatarBusy || avatarQuotaExhausted || !canSaveAvatar}
                   >
                     {updateAvatarMutation.isPending ? translateText("保存中...") : translateText("保存头像")}
                   </Button>

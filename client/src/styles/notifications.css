@@ -1,0 +1,147 @@
+/* Keep the cards readable in a stack while Sonner controls its hover and expiry states. */
+.pearl-notifications [data-sonner-toast][data-mounted="true"][data-expanded="false"][data-front="false"][data-removed="false"] {
+  --y: translateY(calc(var(--lift) * var(--offset)));
+  height: var(--initial-height);
+}
+
+.pearl-notifications [data-sonner-toast][data-mounted="true"][data-expanded="false"][data-front="false"][data-removed="false"] > * {
+  opacity: 1;
+}
+
+.pearl-notifications [data-sonner-toast][data-expanded="false"][data-front="false"][data-removed="true"][data-swipe-out="false"] {
+  --y: translateY(calc(var(--lift) * (var(--offset) - 16px)));
+  height: var(--initial-height);
+}
+
+.pearl-notifications .pearl-toast[data-styled="true"] {
+  --toast-category: var(--forwardx-toast-system);
+  --toast-accent: var(--pearl-toast-default-accent, #6256db);
+  background: var(--normal-bg);
+  color: var(--normal-text);
+  border: 1px solid var(--normal-border);
+  border-radius: 15px;
+  box-shadow: 0 7px 23px rgb(15 23 42 / 13%);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 12px 14px 13px;
+}
+
+.pearl-notifications[data-theme="dark"] {
+  --pearl-toast-default-accent: #a29bff;
+}
+
+.pearl-notifications[data-theme="dark"] .pearl-toast[data-styled="true"] {
+  box-shadow: 0 8px 24px rgb(0 0 0 / 40%);
+}
+
+.pearl-notifications .pearl-toast[data-type="success"] {
+  --toast-category: var(--forwardx-toast-success);
+  --toast-accent: #16a068;
+}
+
+.pearl-notifications .pearl-toast[data-type="error"] {
+  --toast-category: var(--forwardx-toast-error);
+  --toast-accent: #df4b62;
+}
+
+.pearl-notifications .pearl-toast[data-type="warning"] {
+  --toast-category: var(--forwardx-toast-warning);
+  --toast-accent: #d98313;
+}
+
+.pearl-notifications .pearl-toast[data-type="info"] {
+  --toast-accent: #2881e5;
+}
+
+.pearl-notifications .pearl-toast[data-type="loading"] {
+  --toast-category: var(--forwardx-toast-loading);
+}
+
+.pearl-notifications .pearl-toast[data-styled="true"] [data-icon] {
+  display: none;
+}
+
+.pearl-notifications .pearl-toast[data-styled="true"] [data-content] {
+  gap: 3px;
+  min-width: 0;
+}
+
+.pearl-notifications .pearl-toast[data-styled="true"] [data-content]::before {
+  content: var(--toast-category);
+  align-self: flex-start;
+  margin-inline-end: 22px;
+  padding-inline-start: 16px;
+  background: radial-gradient(circle at 4px center, var(--toast-accent) 0 3.5px, transparent 4px) no-repeat;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 18px;
+}
+
+.pearl-notifications .pearl-toast[data-styled="true"] [data-title] {
+  font-weight: 400;
+  color: color-mix(in srgb, var(--normal-text) 85%, var(--normal-bg));
+}
+
+.pearl-notifications .pearl-toast[data-styled="true"] [data-description] {
+  font-size: 12px;
+  color: color-mix(in srgb, var(--normal-text) 67%, var(--normal-bg));
+}
+
+.pearl-notifications .pearl-toast[data-styled="true"] [data-close-button] {
+  inset: 8px 8px auto auto;
+  transform: none;
+  border: 0;
+  border-radius: 5px;
+  color: color-mix(in srgb, var(--normal-text) 67%, var(--normal-bg));
+  width: 22px;
+  height: 22px;
+}
+
+.pearl-notifications .pearl-toast[data-styled="true"] [data-button] {
+  align-self: flex-end;
+}
+
+.pearl-notifications .pearl-toast[data-styled="true"]:focus-visible {
+  outline: 2px solid var(--toast-accent);
+  outline-offset: 2px;
+}
+
+.pearl-notifications .pearl-toast[data-styled="true"][data-mounted="true"]:not([data-type="loading"]) [data-content]::after {
+  content: "";
+  display: var(--forwardx-toast-countdown-display, block);
+  position: absolute;
+  inset-inline: 14px;
+  bottom: 4px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--toast-accent);
+  opacity: .72;
+  pointer-events: none;
+  transform-origin: left;
+  animation: pearl-toast-expiry var(--forwardx-toast-duration, 4000ms) linear both;
+}
+
+.pearl-notifications[dir="rtl"] .pearl-toast[data-styled="true"] [data-content]::after {
+  transform-origin: right;
+}
+
+.pearl-notifications .pearl-toast[data-expanded="true"] [data-content]::after,
+.pearl-notifications:has([data-swiping="true"]) .pearl-toast [data-content]::after,
+html[data-forwardx-motion-paused] .pearl-notifications .pearl-toast [data-content]::after {
+  animation-play-state: paused !important;
+}
+
+html[data-forwardx-motion-disabled] .pearl-notifications .pearl-toast [data-content]::after {
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pearl-notifications .pearl-toast [data-content]::after { visibility: hidden; }
+}
+
+@keyframes pearl-toast-expiry {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}

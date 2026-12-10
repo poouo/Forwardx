@@ -1,13 +1,28 @@
 import { toast as originalToast } from "sonner";
+import type { CSSProperties } from "react";
 import { translateErrorNotificationText, translateNotificationText } from "../i18n/messages";
 
 function translateArgs(args: unknown[], isError = false) {
   const [message, options, ...rest] = args;
   const translate = isError ? translateErrorNotificationText : translateNotificationText;
-  const translatedOptions = options && typeof options === "object" && "description" in options && typeof options.description === "string"
-    ? { ...options, description: translate(options.description) }
-    : options;
+  let translatedOptions = options;
+  if (options && typeof options === "object") {
+    const toastOptions = options as NonNullable<Parameters<typeof originalToast>[1]>;
+    translatedOptions = {
+      ...toastOptions,
+      ...(typeof toastOptions.description === "string" && { description: translate(toastOptions.description) }),
+      ...(toastOptions.duration && { style: { ...toastOptions.style, ...toastCountdownStyle(toastOptions.duration) } }),
+    };
+  }
   return [typeof message === "string" ? translate(message) : message, translatedOptions, ...rest];
+}
+
+export function toastCountdownStyle(duration: number): CSSProperties {
+  const timed = Number.isFinite(duration) && duration > 0;
+  return {
+    "--forwardx-toast-countdown-display": timed ? "block" : "none",
+    ...(timed && { "--forwardx-toast-duration": `${duration}ms` }),
+  } as CSSProperties;
 }
 
 // Only presentation methods are translated. dismiss IDs, promise results,

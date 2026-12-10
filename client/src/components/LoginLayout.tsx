@@ -55,7 +55,7 @@ export function LoginLayout({ siteTitle, logo, version, mode, subtitle, toolbar,
       </header>
 
       <main className="auth-login-main">
-        <motion.div ref={frameRef} className="auth-login-frame auth-route-enter" initial={false}
+        <motion.div ref={frameRef} className="auth-login-frame" initial={false}
           animate={frameHeight === undefined ? {} : { height: frameHeight }}
           transition={{ duration: reduceMotion ? 0 : .46, ease: [.22, 1, .36, 1] }}>
           <aside data-theme-part="login-hero" className="auth-login-visual">

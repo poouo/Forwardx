@@ -25,6 +25,14 @@ const staffProcedure = adminProcedure.use(async ({ next }) => {
 });
 const id = z.number().int().positive();
 const revision = z.object({ id, version: z.number().int().positive() });
+const ticketBatch = z.array(revision).min(1).max(50);
+
+function orderedTicketBatch(selection: z.infer<typeof ticketBatch>) {
+  if (new Set(selection.map((ticket) => ticket.id)).size !== selection.length)
+    throw new TRPCError({ code: "BAD_REQUEST", message: "工单重复" });
+  return [...selection].sort((a, b) => a.id - b.id);
+}
+
 const attachments = z
   .array(
     z.object({
@@ -171,15 +179,14 @@ export const supportTicketsRouter = router({
   bulkStatus: staffProcedure
     .input(
       z.object({
-        tickets: z.array(revision).min(1).max(50),
+        tickets: ticketBatch,
         status: z.enum(TICKET_STATUSES),
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      if (new Set(input.tickets.map((t) => t.id)).size !== input.tickets.length)
-        throw new TRPCError({ code: "BAD_REQUEST", message: "工单重复" });
+      const selection = orderedTicketBatch(input.tickets);
       await withDatabaseTransaction(async () => {
-        for (const ticket of [...input.tickets].sort((a, b) => a.id - b.id))
+        for (const ticket of selection)
           await tickets.updateSupportTicket(ctx.user, {
             ...ticket,
             status: input.status,
@@ -209,6 +216,20 @@ export const supportTicketsRouter = router({
     );
     return { success: true };
   }),
+  bulkDelete: staffProcedure
+    .input(z.object({ tickets: ticketBatch }))
+    .mutation(async ({ ctx, input }) => {
+      const selection = orderedTicketBatch(input.tickets);
+      await withDatabaseTransaction(async () => {
+        for (const ticket of selection)
+          await tickets.deleteSupportTicket(ctx.user, ticket.id, ticket.version);
+      });
+      appendPanelLog(
+        "info",
+        `[Support] bulk deleted tickets=${selection.map((ticket) => ticket.id).join(",")} user=${ctx.user.id}`,
+      );
+      return { deletedCount: selection.length };
+    }),
   attachment: procedure
     .input(z.object({ id }))
     .query(({ ctx, input }) =>

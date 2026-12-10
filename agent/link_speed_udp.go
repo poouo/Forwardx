@@ -315,12 +315,12 @@ func runSpeedUDP(ctx context.Context, task linkSpeedTask, direction string, emit
 				}
 			}
 		}
-		if time.Since(lastLive) >= speedSampleInterval {
+		if now := time.Now(); now.Sub(lastLive) >= speedSampleInterval {
 			result := stats.result(0, 0)
-			mbps := float64(result.Bytes-lastLiveBytes) * 8 / time.Since(lastLive).Seconds() / 1e6
-			emit(speedSample{Direction: direction, ElapsedMs: min(time.Since(started).Milliseconds(), int64(task.Duration*1000)), Bytes: result.Bytes, Mbps: mbps})
+			mbps := float64(result.Bytes-lastLiveBytes) * 8 / now.Sub(lastLive).Seconds() / 1e6
+			emit(speedSample{Direction: direction, ElapsedMs: now.Sub(started).Milliseconds(), Bytes: result.Bytes, Mbps: mbps})
 			lastLiveBytes = result.Bytes
-			lastLive = time.Now()
+			lastLive = now
 		}
 		if !drainUntil.IsZero() && time.Now().After(drainUntil) {
 			result := stats.result(remote.Result.SentPackets, remote.Result.DurationMs)
@@ -366,7 +366,8 @@ func runSpeedUDPUpload(ctx context.Context, conn *net.UDPConn, task linkSpeedTas
 			return speedMeasurement{}, ctx.Err()
 		default:
 		}
-		if time.Since(lastQuery) >= speedSampleInterval {
+		// Keep retrying control packets even if the live reporting rate changes.
+		if time.Since(lastQuery) >= 100*time.Millisecond {
 			op := byte('S')
 			var count uint64
 			var duration int64
@@ -386,12 +387,12 @@ func runSpeedUDPUpload(ctx context.Context, conn *net.UDPConn, task linkSpeedTas
 				if reply.Done {
 					result = reply.Result
 				}
-				if time.Since(lastSample) >= speedSampleInterval*9/10 && reply.Result.Bytes >= lastBytes {
-					elapsed := time.Since(lastSample).Seconds()
+				if now := time.Now(); now.Sub(lastSample) >= speedSampleInterval && reply.Result.Bytes >= lastBytes {
+					elapsed := now.Sub(lastSample).Seconds()
 					mbps := float64(reply.Result.Bytes-lastBytes) * 8 / elapsed / 1e6
-					emit(speedSample{Direction: "upload", ElapsedMs: min(time.Since(start).Milliseconds(), int64(task.Duration*1000)), Bytes: reply.Result.Bytes, Mbps: mbps})
+					emit(speedSample{Direction: "upload", ElapsedMs: now.Sub(start).Milliseconds(), Bytes: reply.Result.Bytes, Mbps: mbps})
 					lastBytes = reply.Result.Bytes
-					lastSample = time.Now()
+					lastSample = now
 				}
 			}
 		}

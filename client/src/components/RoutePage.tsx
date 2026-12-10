@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { t } from "@/i18n";
-import type { ClientPage } from "../../../shared/clientRoutes";
-import { getRouteModule } from "@/lib/routeModules";
+import type { ClientPage } from "@shared/clientRoutes";
+import { getRouteModule, type LoadablePage } from "@/lib/routeModules";
 
 export function RoutePagePlaceholder() {
   return (
@@ -13,22 +13,31 @@ export function RoutePagePlaceholder() {
   );
 }
 
-export default function RoutePage({ page, pageProps }: { page: ClientPage; pageProps?: Record<string, unknown> }) {
+export function RoutePageError({ retry }: { retry: () => void }) {
+  return (
+    <div role="alert" className="m-4 rounded-xl border p-4 text-sm sm:m-6">
+      <p>{t("页面加载失败，请重试")}</p>
+      <button className="mt-3 rounded-md border px-3 py-1.5 hover:bg-muted" onClick={retry}>{t("重试")}</button>
+      <button className="ml-2 rounded-md border px-3 py-1.5 hover:bg-muted" onClick={() => window.location.reload()}>{t("刷新页面")}</button>
+    </div>
+  );
+}
+
+export function useRouteModule(page: LoadablePage, enabled = true) {
   const resource = getRouteModule(page);
   const snapshot = useSyncExternalStore(resource.subscribe, resource.getSnapshot, resource.getSnapshot);
-  useEffect(() => { void resource.load(); }, [resource]);
+  useEffect(() => { if (enabled) void resource.load(); }, [enabled, resource]);
+  return { resource, snapshot };
+}
+
+export default function RoutePage({ page, pageProps }: { page: ClientPage; pageProps?: Record<string, unknown> }) {
+  const { resource, snapshot } = useRouteModule(page);
   if (snapshot.status === "ready" && snapshot.value) {
     const Component = snapshot.value.default;
     return <Component {...pageProps} />;
   }
   if (snapshot.status === "error") {
-    return (
-      <div role="alert" className="m-4 rounded-xl border p-4 text-sm sm:m-6">
-        <p>{t("页面加载失败，请重试")}</p>
-        <button className="mt-3 rounded-md border px-3 py-1.5 hover:bg-muted" onClick={() => void resource.load()}>{t("重试")}</button>
-        <button className="ml-2 rounded-md border px-3 py-1.5 hover:bg-muted" onClick={() => window.location.reload()}>{t("刷新页面")}</button>
-      </div>
-    );
+    return <RoutePageError retry={() => void resource.load()} />;
   }
   return <RoutePagePlaceholder />;
 }

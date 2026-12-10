@@ -54,8 +54,12 @@ test("offline cards retain their metric layout with and without a last server sa
       assert.match(empty, />--<\/span>/);
       assert.doesNotMatch(empty, />0%<\/span>/);
       assert.equal((empty.match(/role="progressbar"/g) || []).length, 4);
-      assert.ok(snapshot.includes(t("最后上报")));
-      assert.match(snapshot, /datetime="2026-11-22T12:00:00.000Z"/i);
+      assert.ok(!empty.includes(t("最后上报")));
+      const titles = Array.from(snapshot.matchAll(/title="([^"]*)"/g), (match) => match[1]);
+      assert.ok(titles.some((title) => title.includes(t("离线")) && title.includes(t("最后上报"))
+        && title.includes(recordedAt.toLocaleString(getFormatLocale(), { hour12: false }))));
+      assert.ok(!snapshot.replace(/title="[^"]*"/g, "").includes(t("最后上报")));
+      assert.doesNotMatch(snapshot, /<time\b/);
       assert.match(snapshot, />23%<\/span>/);
       assert.match(snapshot, />0%<\/span>/);
       assert.match(snapshot, />4 KB<\/span>/);

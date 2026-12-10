@@ -108,6 +108,10 @@ function statusLabel(status: string, availabilityOnly: boolean) {
       return t("可访问");
     case "partial":
       return t("部分可用");
+    case "entry_reachable":
+      return t("入口可达");
+    case "challenge":
+      return t("验证拦截");
     case "blocked":
     case "no":
       return t("区域受限");
@@ -127,7 +131,7 @@ function statusClass(status: string) {
   if (["dns_unlocked", "dns_region_override", "available", "unlocked", "yes"].includes(status)) {
     return "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400";
   }
-  if (["smart_dns_suspected", "partial", "login", "subscription", "login_required"].includes(status)) {
+  if (["smart_dns_suspected", "partial", "login", "subscription", "login_required", "entry_reachable", "challenge"].includes(status)) {
     return "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400";
   }
   if (["blocked", "no", "error", "failed"].includes(status)) {

@@ -7,6 +7,8 @@ Open **Forwarding Rules → Batch Management → Batch Import**. Upload ny's JSO
 3. Review all destinations, entry ports, PROXY settings, balancing policies and rate limits; acknowledge the experimental limitations before importing.
 4. **All ny rules are imported disabled.** Check them before enabling. Existing rules are never overwritten. Conflicting/out-of-range fixed ports remain failed items instead of being silently reassigned. Only `listen_port: 0` requests allocation under the target resource's port policy. After partial failure, retries contain only failed rules, not successful ones.
 
+Rows that share a fixed port and identical forwarding settings are merged under the first name. Assign separate listening ports if the IPv4 and IPv6 rows use different destinations. Dual-stack listening depends on the selected forwarding method and host configuration.
+
 ## Compatibility
 
 | ny setting | Initial support |

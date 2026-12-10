@@ -145,7 +145,7 @@ test("SQLite quota state survives restart; resets/configuration/rollback retain 
   }
 });
 
-test("real Agent heartbeat routes grouped exits away from exhausted hosts", () => {
+test("real Agent heartbeats skip exhausted or offline group exits and restore recovered exits", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-quota-heartbeat-"));
   const script = String.raw`
     import assert from "node:assert/strict";
@@ -223,6 +223,48 @@ test("real Agent heartbeat routes grouped exits away from exhausted hosts", () =
     assert.ok(modernEntry,JSON.stringify(modern.actions.map(a=>({ruleId:a.ruleId,op:a.op,type:a.forwardType,fxp:a.fxp}))));
     assert.equal(modernEntry.fxp.exitHost,"192.0.2.4");
     assert.equal(modernEntry.fxp.exitPort,22001);
+
+    await runtime.executeRaw('UPDATE hosts SET trafficFailoverExcluded=0');
+    await runtime.executeRaw('UPDATE tunnels SET loadBalanceStrategy=? WHERE id=40',["fallback"]);
+    const runtimeActions = async (mode) => {
+      const result = await beat(1);
+      if (mode === "forwardx") {
+        const fxp = result.actions.find(a => a.ruleId === 50 && a.op === "apply")?.fxp;
+        assert.ok(fxp);
+        return fxp.exits.map(exit => exit.host+":"+exit.port);
+      }
+      return result.actions.flatMap(a => a.managedConfigs || [])
+        .map(c => Buffer.from(c.contentBase64, "base64").toString("utf8")).join("\n");
+    };
+    for (const mode of ["forwardx", "tls", "nginx_stream"]) {
+      await runtime.executeRaw('UPDATE tunnels SET mode=?,isRunning=0 WHERE id=40',[mode]);
+      await runtime.executeRaw('UPDATE forward_rules SET isRunning=0 WHERE id=50');
+      await runtime.executeRaw('UPDATE hosts SET isOnline=0 WHERE id=3');
+      const offline = await runtimeActions(mode);
+      assert.ok(offline.includes("192.0.2.4:22001"),mode+" must dial the backup's existing port");
+      assert.ok(!offline.includes("192.0.2.3:21001"),mode+" must skip the offline primary");
+      await beat(3);
+      const online = await runtimeActions(mode);
+      assert.ok(online.includes("192.0.2.3:21001"),mode+" must restore the recovered primary");
+      assert.ok(online.indexOf("192.0.2.3:21001") < online.indexOf("192.0.2.4:22001"),mode+" must restore priority");
+    }
+
+    await runtime.executeRaw('UPDATE tunnels SET mode=? WHERE id=40',["forwardx"]);
+    for (const [seq,hostId,port] of [[0,1,0],[1,2,21102],[2,3,21001]]) {
+      await insert("tunnel_hops",{tunnelId:40,seq,hostId,listenPort:port});
+    }
+    const relay = async () => (await beat(2)).actions.find(a => a.tunnelId === 40 && a.fxp?.role === "relay")?.fxp;
+    const regularRelay = await relay();
+    const backupExit = regularRelay.exits.find(exit => exit.port === 22001);
+    assert.ok(backupExit);
+    await runtime.executeRaw('UPDATE hosts SET isOnline=0 WHERE id=3');
+    const offlineRelay = await relay();
+    assert.equal(offlineRelay.relayExitHost,"192.0.2.4");
+    assert.equal(offlineRelay.relayExitPort,22001);
+    assert.equal(offlineRelay.relayKey,backupExit.key);
+    await beat(3);
+    assert.equal((await relay()).relayExitPort,21001);
+    assert.deepEqual((await runtime.queryRaw('SELECT entryHostId,exitHostId,listenPort,isEnabled FROM tunnels WHERE id=40'))[0],saved);
     await server.close();process.exit(0);
   `;
   try {

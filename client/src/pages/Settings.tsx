@@ -2175,6 +2175,7 @@ function TelegramBotSettingsCard() {
   const { data: settings, isLoading } = trpc.system.getSettings.useQuery();
   const [telegramEnabled, setTelegramEnabled] = useState(false);
   const [telegramLoginEnabled, setTelegramLoginEnabled] = useState(true);
+  const [telegramUpdateMode, setTelegramUpdateMode] = useState<"polling" | "webhook">("polling");
   const [telegramBotTokenInput, setTelegramBotTokenInput] = useState("");
   const [telegramExpiryReminder, setTelegramExpiryReminder] = useState(false);
   const [telegramTrafficReminder, setTelegramTrafficReminder] = useState(false);
@@ -2186,6 +2187,7 @@ function TelegramBotSettingsCard() {
     if (settings) {
       setTelegramEnabled(!!settings.telegram?.enabled);
       setTelegramLoginEnabled(settings.telegram?.loginEnabled !== false);
+      setTelegramUpdateMode(settings.telegram?.updateMode ?? "polling");
       const telegramReady = !!settings.telegram?.enabled && !!settings.telegram?.configured;
       setTelegramExpiryReminder(telegramReady && !!settings.telegram?.expiryReminder);
       setTelegramTrafficReminder(telegramReady && !!settings.telegram?.trafficReminder);
@@ -2207,6 +2209,18 @@ function TelegramBotSettingsCard() {
     onSuccess: () => toast.success(translateText("测试消息已发送，请查看已绑定的 Telegram")),
     onError: (err) => toast.error(err.message || translateText("测试发送失败")),
   });
+  const checkTelegramWebhook = trpc.telegram.webhookStatus.useMutation({
+    onSuccess: ({ registered, pending, lastError }) => {
+      if (!registered) {
+        toast.error(translateText("Telegram Webhook 尚未注册到此面板，请重新保存配置。"));
+      } else if (lastError) {
+        toast.warning(translateText("Telegram 最近一次投递错误：{0}", [lastError]));
+      } else {
+        toast.success(translateText("Telegram Webhook 已注册，待投递 {0} 条。", [pending]));
+      }
+    },
+    onError: err => toast.error(err.message),
+  });
 
   const handleSaveTelegram = () => {
     const canSubmitToken = !settings?.telegram?.configured && settings?.telegram?.tokenSource !== "env";
@@ -2217,6 +2231,10 @@ function TelegramBotSettingsCard() {
       toast.error(translateText("请先填写 Bot Token"));
       return;
     }
+    if (telegramEnabled && telegramUpdateMode === "webhook" && !settings?.telegram?.webhookUrl) {
+      toast.error(translateText("请先在系统配置填写可公开访问的 HTTPS 面板地址。"));
+      return;
+    }
     if ((telegramExpiryReminder || telegramTrafficReminder || telegramHostStatusNotify) && !remindersReady) {
       toast.error(translateText("请先保存并启用 Telegram 机器人后再开启提醒"));
       return;
@@ -2225,6 +2243,7 @@ function TelegramBotSettingsCard() {
       telegram: {
         enabled: telegramEnabled,
         loginEnabled: telegramLoginEnabled,
+        updateMode: telegramUpdateMode,
         botToken: nextToken || undefined,
         expiryReminder: remindersReady ? telegramExpiryReminder : false,
         trafficReminder: remindersReady ? telegramTrafficReminder : false,
@@ -2326,6 +2345,24 @@ function TelegramBotSettingsCard() {
                 </div>
               </div>
             </div>
+            <div className="space-y-2 rounded-lg border border-border/40 bg-background/50 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label htmlFor="telegram-update-mode">{translateText("消息接收方式")}</Label>
+                <Select value={telegramUpdateMode} onValueChange={value => setTelegramUpdateMode(value === "webhook" ? "webhook" : "polling")}>
+                  <SelectTrigger id="telegram-update-mode" className="w-full sm:w-44"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="polling">{translateText("长轮询（默认）")}</SelectItem>
+                    <SelectItem value="webhook">Webhook</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {telegramUpdateMode === "webhook" && (
+                <>
+                  <p className="text-xs text-muted-foreground">{translateText("Telegram 会主动投递消息。请设置可公开访问的 HTTPS 面板地址，保存后自动注册。")}</p>
+                  {settings?.telegram?.webhookUrl && <code className="block break-all text-xs text-muted-foreground">{settings.telegram.webhookUrl}</code>}
+                </>
+              )}
+            </div>
             <Alert>
               <Globe className="h-4 w-4" />
               <AlertTitle>{translateText("快捷登录需要域名")}</AlertTitle>
@@ -2408,6 +2445,11 @@ function TelegramBotSettingsCard() {
                   !settings?.telegram?.enabled
                 }
               >{translateText("测试发送")}</Button>
+              {settings?.notificationChannel === "telegram" && settings.telegram?.enabled && settings.telegram.updateMode === "webhook" && (
+                <Button variant="outline" onClick={() => checkTelegramWebhook.mutate()} disabled={checkTelegramWebhook.isPending || updateSettingsMutation.isPending}>
+                  {translateText("检查 Webhook")}
+                </Button>
+              )}
               {settings?.telegram?.tokenSource === "database" && (
                 <Button
                   variant="outline"

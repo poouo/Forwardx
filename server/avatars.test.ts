@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-test("avatar defaults, saves and random selection retain quotas and uploaded images", () => {
+test("avatar saves and random selection respect quotas and the administrator upload setting", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-avatars-"));
   const script = String.raw`
     import assert from "node:assert/strict";
@@ -16,6 +16,7 @@ test("avatar defaults, saves and random selection retain quotas and uploaded ima
     const schema = await import(url("server/dbSchema.ts"));
     const users = await import(url("server/repositories/userRepository.ts"));
     const avatars = await import(url("shared/avatar.ts"));
+    const { usersRouter } = await import(url("server/routers/users.ts"));
     try {
       await runtime.connectDatabase({ type: "sqlite", sqlite: { path: process.env.FORWARDX_TEST_DB } });
       await schema.ensureDatabaseSchema();
@@ -42,6 +43,35 @@ test("avatar defaults, saves and random selection retain quotas and uploaded ima
       assert.equal((await users.getUserById(id)).avatar, upload);
       for (let i = 0; i < avatars.AVATAR_RANDOM_WINDOW_LIMIT; i++) users.checkAvatarRandomRateLimit(987654);
       assert.throws(() => users.checkAvatarRandomRateLimit(987654), /过于频繁/);
+
+      const staffId = await users.createUser({ username: "avatar-admin", password: "test-password", role: "admin" });
+      const caller = async (userId) => usersRouter.createCaller({ user: await users.getUserById(userId), req: { headers: {} }, res: {} });
+      const customer = await caller(registeredId);
+      const admin = await caller(staffId);
+      const setting = (enabled) => ({ userAvatarUploadEnabled: enabled });
+      assert.equal((await customer.avatarQuota()).userAvatarUploadEnabled, true);
+      assert.equal((await customer.updateAvatar({ avatar: upload })).quota.used, 1);
+      await assert.rejects(customer.setUserAvatarUploadEnabled({ enabled: false }), { code: "FORBIDDEN" });
+      assert.deepEqual(await admin.setUserAvatarUploadEnabled({ enabled: false }), setting(false));
+      assert.equal((await customer.avatarQuota()).userAvatarUploadEnabled, false);
+
+      for (const avatar of ["data:image/png;base64,Yg==", "avataaars:legacy"]) {
+        await assert.rejects(customer.updateAvatar({ avatar }), { code: "FORBIDDEN" });
+      }
+      assert.equal((await users.getUserById(registeredId)).avatar, upload);
+      assert.equal((await customer.avatarQuota()).used, 1);
+      const preset = avatars.builtinAvatarValue("panda");
+      assert.equal((await customer.updateAvatar({ avatar: preset })).quota.used, 2);
+      const random = await customer.randomAvatar();
+      assert.ok(avatars.isBuiltinAvatarValue(random.avatar));
+      assert.equal(random.quota.used, 3);
+
+      await admin.updateAvatar({ avatar: upload });
+      await admin.updateAvatar({ userId: registeredId, avatar: upload });
+      assert.equal((await users.getUserById(staffId)).avatar, upload);
+      assert.equal((await users.getUserById(registeredId)).avatar, upload);
+      assert.deepEqual(await admin.setUserAvatarUploadEnabled({ enabled: true }), setting(true));
+      assert.equal((await customer.avatarQuota()).userAvatarUploadEnabled, true);
     } finally {
       await runtime.closeDatabase();
     }

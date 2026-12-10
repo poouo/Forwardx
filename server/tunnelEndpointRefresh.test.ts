@@ -24,6 +24,7 @@ test("probe-only refresh and the real rule self-test preserve tunnel readiness",
       const multi = await load("server/tunnelMultiEntryLatencyState.ts");
       const { pushTunnelEndpointRefresh } = await load("server/routers/helpers.ts");
       const { selfTestRulesRouter } = await load("server/routers/rules.selfTest.ts");
+      const { refreshAgentsAffectedByTunnelExitLiveness } = await load("server/hostAddressRuntime.ts");
       const insert = async (table, columns, values) => runtime.executeRaw(
         'INSERT INTO "' + table + '" (' + columns.map((name) => '"' + name + '"').join(',') +
         ') VALUES (' + values.map(() => '?').join(',') + ')', values,
@@ -120,6 +121,17 @@ test("probe-only refresh and the real rule self-test preserve tunnel readiness",
         assert.equal(state.getTunnelRuntimeGeneration(1), before + 1);
       }
       assert.equal(Number((await runtime.queryRaw('SELECT "isRunning" FROM "tunnels" WHERE "id" = 1'))[0].isRunning), 1);
+
+      await runtime.executeRaw('UPDATE tunnels SET loadBalanceEnabled=1, loadBalanceStrategy=? WHERE id=1', ["fallback"]);
+      seedReady();
+      const beforeExitRefresh = state.getTunnelRuntimeGeneration(1);
+      for (const changedHostId of [3, 6]) {
+        responses.forEach((response) => { response.writes.length = 0; });
+        await refreshAgentsAffectedByTunnelExitLiveness(changedHostId);
+        assert.deepEqual([...responses].filter(([, response]) => response.writes.length > 0).map(([id]) => id), [1, 2, 4]);
+        assertReady();
+        assert.equal(state.getTunnelRuntimeGeneration(1), beforeExitRefresh);
+      }
     } finally {
       streams.forEach((stream) => stream.close());
       await runtime.closeDatabase();

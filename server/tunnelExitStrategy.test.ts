@@ -5,7 +5,9 @@ import {
   forwardXExitStrategy,
   gostExitSelector,
   planExitGroupTunnelEndpoints,
+  selectFallbackTunnelDialExits,
   shouldUseFastTunnelFailover,
+  usesFallbackTunnelExits,
 } from "./tunnelExitStrategy";
 
 test("normalizes exit-group strategies without enabling unknown values", () => {
@@ -33,6 +35,26 @@ test("enables fast dialing for every multi-exit strategy", () => {
   assert.equal(shouldUseFastTunnelFailover(1), false);
   assert.equal(shouldUseFastTunnelFailover(2), true);
   assert.equal(shouldUseFastTunnelFailover(1, true), true);
+});
+
+test("fallback keeps endpoint identity and order when a primary goes offline and returns", () => {
+  const exits = [
+    { hostId: 1, port: 20001, key: "primary" },
+    { hostId: 2, port: 20002, key: "backup" },
+    { hostId: 3, port: 20003, key: "other" },
+  ];
+  const online = new Map([[1, false], [2, true]]);
+  const select = () => selectFallbackTunnelDialExits(exits, (exit) => exit.hostId, online);
+  assert.deepEqual(select(), [exits[1], exits[2]]);
+  online.set(2, false);
+  assert.equal(select(), exits, "uncertain or entirely offline status must leave an escape path");
+  online.set(1, true);
+  assert.deepEqual(select(), [exits[0], exits[2]]);
+  online.set(2, true);
+  assert.deepEqual(select(), exits);
+  assert.equal(usesFallbackTunnelExits({ loadBalanceEnabled: "1", loadBalanceStrategy: "fallback" }), true);
+  assert.equal(usesFallbackTunnelExits({ loadBalanceEnabled: "0", loadBalanceStrategy: "fallback" }), false);
+  assert.equal(usesFallbackTunnelExits({ loadBalanceEnabled: true, loadBalanceStrategy: "latency" }), false);
 });
 
 test("reorders exit-group endpoints without changing ports already assigned to a host", () => {

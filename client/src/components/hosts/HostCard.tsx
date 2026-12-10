@@ -386,6 +386,10 @@ export default function HostCard({
   const agentUpgradeTimedOut = isAgentUpgradeTimedOut(host);
   const isOnline = !!host.isOnline;
   const lastMetricDate = !isOnline && lastMetricTime != null ? new Date(lastMetricTime) : null;
+  const statusLabel = translateText(isOnline ? "在线" : "离线");
+  const statusTitle = lastMetricDate
+    ? `${statusLabel}\n${translateText("最后上报")} ${lastMetricDate.toLocaleString(getFormatLocale(), { hour12: false })}`
+    : statusLabel;
   const trafficUsageProgressClass = trafficLimit > 0
     ? metricUsageProgressClass(trafficProgress, isOnline)
     : isOnline
@@ -532,9 +536,9 @@ export default function HostCard({
               <div className="flex min-w-0 items-center gap-2">
                 <span
                   className={`h-2 w-2 shrink-0 rounded-full ${isOnline ? "bg-chart-2 shadow-sm shadow-chart-2/50 animate-pulse" : "bg-destructive shadow-sm shadow-destructive/50"}`}
-                  title={isOnline ? translateText("在线") : translateText("离线")}
+                  title={statusTitle}
                 />
-                <span className="min-w-0 truncate text-sm font-semibold leading-5" title={hostName}>{hostName}</span>
+                <span className="min-w-0 truncate text-sm font-semibold leading-5" title={lastMetricDate ? `${hostName}\n${statusTitle}` : hostName}>{hostName}</span>
                 <span
                   className={`shrink-0 rounded border bg-background/40 px-1.5 py-0.5 font-mono text-[11px] font-normal leading-none text-muted-foreground ${
                     isOnline ? "border-border/50" : "border-muted-foreground/20 bg-muted/20"
@@ -562,7 +566,7 @@ export default function HostCard({
               <div className="flex min-w-0 items-center gap-2">
                 <span
                   className={`h-2 w-2 shrink-0 rounded-full ${isOnline ? "bg-chart-2 shadow-sm shadow-chart-2/50 animate-pulse" : "bg-destructive shadow-sm shadow-destructive/50"}`}
-                  title={isOnline ? translateText("在线") : translateText("离线")}
+                  title={statusTitle}
                 />
                 <span className="min-w-0 truncate text-sm font-semibold leading-5" title={hostName}>{hostName}</span>
                 <span
@@ -588,7 +592,7 @@ export default function HostCard({
             <div className={`flex min-w-0 items-center gap-3 overflow-hidden whitespace-nowrap ${compact ? "text-xs" : "text-sm"}`}>
               <div className="flex shrink-0 items-center gap-1.5">
                 <Activity className="h-3.5 w-3.5 text-muted-foreground" />
-                <span className={isOnline ? "" : "font-medium text-destructive"}>{isOnline ? translateText("在线") : translateText("离线")}</span>
+                <span className={isOnline ? "" : "font-medium text-destructive"} title={lastMetricDate ? statusTitle : undefined}>{statusLabel}</span>
               </div>
               {!compact && <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
                 <Server className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -599,14 +603,6 @@ export default function HostCard({
         )}
 
         <div className="border-t border-border/30 pt-2">
-          {lastMetricDate && (
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 text-[11px] text-muted-foreground">
-              <span>{translateText("最后上报")}</span>
-              <time dateTime={lastMetricDate.toISOString()} className="tabular-nums">
-                {lastMetricDate.toLocaleString(getFormatLocale(), { hour12: false })}
-              </time>
-            </div>
-          )}
           {compact ? (
             <div className="space-y-2">
               <TooltipProvider delayDuration={120}>

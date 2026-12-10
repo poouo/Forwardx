@@ -2,11 +2,14 @@ import type { ComponentType } from "react";
 import { canPrefetchClientRoute, resolveClientRoute, type ClientPage } from "../../../shared/clientRoutes";
 import { createModuleResource } from "./moduleResource";
 
+export type LoadablePage = ClientPage | "PublicHome";
+
 const imports = {
   Setup: () => import("../pages/Setup"),
   Login: () => import("../pages/Login"),
   HomepagePreview: () => import("../pages/HomepagePreview"),
   Home: () => import("../pages/Home"),
+  PublicHome: () => import("../pages/PublicHome"),
   Profile: () => import("../pages/Profile"),
   Hosts: () => import("../pages/Hosts"),
   Rules: () => import("../pages/Rules"),
@@ -30,10 +33,10 @@ const imports = {
   Operations: () => import("../pages/Operations"),
   CustomSidebarPage: () => import("../pages/CustomSidebarPage"),
   HostMonitor: () => import("../pages/HostMonitor"),
-} satisfies Record<ClientPage, () => Promise<{ default: ComponentType<any> }>>;
+} satisfies Record<LoadablePage, () => Promise<{ default: ComponentType<any> }>>;
 
-const resources = new Map<ClientPage, ReturnType<typeof createModuleResource<{ default: ComponentType<any> }>>>();
-export function getRouteModule(page: ClientPage) {
+const resources = new Map<LoadablePage, ReturnType<typeof createModuleResource<{ default: ComponentType<any> }>>>();
+export function getRouteModule(page: LoadablePage) {
   let resource = resources.get(page);
   if (!resource) {
     resource = createModuleResource<{ default: ComponentType<any> }>(imports[page]);

@@ -74,19 +74,23 @@ test("real encrypted sync accepts incremental stream results and final completio
   assert.equal(tasks.latestStreamUnlockAgentTask(hostId)?.status, "running");
   assert.equal(tasks.latestStreamUnlockAgentTask(hostId)?.providers.length, 1);
   result.providers.push({ providerId: "youtube", providerName: "YouTube", family: "ipv6", status: "error", evidence: "ipv6:" });
+  result.providers.push(
+    { providerId: "grok", providerName: "Grok", family: "ipv4", status: "entry_reachable", region: "JP", evidence: "ipv4:anonymous session" },
+    { providerId: "claude", providerName: "Claude", family: "ipv4", status: "challenge", region: "JP", evidence: "ipv4:browser verification" },
+  );
   result.dns.push(
     { domain: "youtube.com", family: "ipv4", mode: "dns_unlocked", systemAddresses: ["192.0.2.1"], publicAddresses: ["198.51.100.1"] },
     { domain: "youtube.com", family: "ipv6", mode: "unknown", systemAddresses: [], publicAddresses: ["2001:db8::1"] },
   );
   await send("/api/agent/stream-unlock-progress", result);
-  assert.deepEqual(tasks.latestStreamUnlockAgentTask(hostId)?.providers.map((row) => row.family).sort(), ["ipv4", "ipv6"]);
+  assert.deepEqual(tasks.latestStreamUnlockAgentTask(hostId)?.providers, result.providers);
   assert.deepEqual(tasks.latestStreamUnlockAgentTask(hostId)?.dns, result.dns);
   result.finishedAt = new Date().toISOString();
   await send("/api/agent/stream-unlock-result", result);
   const completed = tasks.latestStreamUnlockAgentTask(hostId)!;
   assert.equal(completed.status, "success");
   assert.equal(completed.running, false);
-  assert.equal(completed.providers.length, 2);
+  assert.deepEqual(completed.providers, result.providers);
   assert.equal(completed.finishedAt, result.finishedAt);
   assert.equal(tasks.hasActiveStreamUnlockAgentTask(hostId), false);
   const late = await sync("/api/agent/stream-unlock-progress", { result });

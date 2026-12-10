@@ -1,7 +1,7 @@
 import * as db from "./db";
 import { botTransportContext, isDiscordBotContext } from "./botTransportContext";
 import { botAccounts } from "./botAccounts";
-import { getNotificationSettings, notificationChannel } from "./notificationSettings";
+import { getNotificationSettings, notificationChannel, notificationSettings } from "./notificationSettings";
 import { seamlessActivity, seamlessBackgroundPaused } from "./seamlessMigrationState";
 import { createDirectForwardRuleForActor, deleteForwardRuleForActor, toggleForwardRuleForActor } from "./routers/rules.crud";
 import { ENV } from "./env";
@@ -20,12 +20,14 @@ import { APP_VERSION, AGENT_VERSION } from "../shared/versions";
 import { checkPanelUpdateTask, startPanelUpgradeTask } from "./_core/systemRouter";
 import { forwardxAiClient } from "./ai/client";
 import { planBotOperation, type ContextTool, type BotPlan } from "./ai/planner";
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { telegramWebhookConfig, type TelegramWebhookConfig } from "./telegramWebhookConfig";
 import { ruleCreatePrompt, ruleCreateTextPatch, simpleRuleCreateRequest, type BotChoicePrompt, type RuleRouteChoice } from "./ai/ruleCreateWizard";
 import { resolveRuleOperationOwner } from "./ruleOperationOwner";
 import { PANEL_SETTINGS, panelToolNameSchema, panelInputSchema, preparePanelCall, executePanelCall, queryPanelCall, formatPanelToolResult, PanelPreflightError, type PanelToolName, type PreparedPanelCall } from "./ai/panelTools";
 import { preciseQuery } from "./ai/preciseQuery";
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 import { createBotAction, readBotAction, claimBotAction, finishBotAction, readBotDraft, saveBotDraft, clearBotDraft, pruneBotWorkflowHistory } from "./ai/workflowStore";
 import { withDatabaseTransaction } from "./dbRuntime";
 import { withKeyedTaskLock } from "./keyedTaskLock";
@@ -230,10 +232,12 @@ type PendingUpdateAction = {
   expiresAt: number;
 };
 
-let pollingStarted = false;
-let pollingAbort = false;
-let updateOffset = 0;
-let activeTokenKey = "";
+let polling: { token: string; controller: AbortController } | undefined;
+let activeWebhook: TelegramWebhookConfig | null = null;
+let webhookRetry: ReturnType<typeof setTimeout> | undefined;
+const inFlightWebhookUpdates = new Map<number, Promise<void>>();
+const completedWebhookUpdates = new Map<number, number>();
+const TELEGRAM_UPDATE_TYPES = ["message", "callback_query"];
 const pendingBindChats = new Map<string, number>();
 const pendingRedeemChats = new Map<string, number>();
 const pendingUpdateActions = new Map<string, PendingUpdateAction>();
@@ -610,11 +614,6 @@ function clearRedeemSession(chatId: number | string, telegramId: string | number
   pendingRedeemChats.delete(getRedeemSessionKey(chatId, telegramId));
 }
 
-function getTokenKey(token: string) {
-  if (!token) return "";
-  return `${token.length}:${token.slice(0, 8)}:${token.slice(-8)}`;
-}
-
 async function getTelegramSettings() {
   if (isDiscordBotContext()) {
     const settings = await getNotificationSettings("discord");
@@ -639,16 +638,26 @@ async function telegramApi<T = any>(method: string, body?: Record<string, unknow
   const settings = await getTelegramSettings();
   if (!settings.token) throw new Error("Telegram Bot Token is not configured");
   if (!settings.enabled && method !== "getMe" && method !== "setMyCommands") throw new Error("Telegram notification channel is inactive");
+  return callTelegramBotApi<T>(settings.token, method, body);
+}
+
+class TelegramBotApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+async function callTelegramBotApi<T>(token: string, method: string, body?: Record<string, unknown>, stop?: AbortSignal): Promise<T> {
   return withTelegramApiTimeout(method, async (signal) => {
-    const resp = await telegramApiFetch(`https://api.telegram.org/bot${settings.token}/${method}`, {
+    const resp = await telegramApiFetch(`https://api.telegram.org/bot${token}/${method}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {}),
-      signal,
+      signal: stop ? AbortSignal.any([signal, stop]) : signal,
     });
     const json = await resp.json().catch(() => null) as any;
     if (!resp.ok || !json?.ok) {
-      throw new Error(json?.description || `Telegram API ${method} failed: ${resp.status}`);
+      throw new TelegramBotApiError(json?.description || `Telegram API ${method} failed: ${resp.status}`, resp.status);
     }
     return json.result as T;
   });
@@ -5706,35 +5715,100 @@ export async function processDiscordBotUpdate(update: TelegramUpdate, api: (meth
   });
 }
 
-async function pollOnce() {
-  if (seamlessBackgroundPaused()) {
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
-    return;
-  }
-  return seamlessActivity(pollOnceAdmitted);
+function dispatchTelegramUpdate(update: TelegramUpdate, stillActive: () => boolean) {
+  return telegramUpdateDispatcher.enqueue(telegramUpdateQueueKey(update), async () => {
+    if (stillActive()) await seamlessActivity(() => processTelegramUpdate(update));
+  });
 }
 
-async function pollOnceAdmitted() {
-  const settings = await getTelegramSettings();
-  if (!settings.enabled || !settings.token) {
-    await new Promise((resolve) => setTimeout(resolve, 30000));
-    return;
+function startTelegramPolling(token: string) {
+  if (polling?.token === token) return;
+  polling?.controller.abort();
+  const controller = new AbortController();
+  polling = { token, controller };
+  const { signal } = controller;
+  let offset = 0;
+  console.info("[Telegram] Starting bot polling");
+  void (async () => {
+    while (!signal.aborted) {
+      try {
+        if (seamlessBackgroundPaused()) {
+          await delay(1000, undefined, { signal, ref: false });
+          continue;
+        }
+        const updates = await seamlessActivity(() => callTelegramBotApi<TelegramUpdate[]>(token, "getUpdates", {
+          offset: offset || undefined,
+          timeout: 25,
+          allowed_updates: TELEGRAM_UPDATE_TYPES,
+        }, signal));
+        if (signal.aborted || seamlessBackgroundPaused()) continue;
+        for (const update of updates) {
+          offset = Math.max(offset, update.update_id + 1);
+          void dispatchTelegramUpdate(update, () => !signal.aborted && !seamlessBackgroundPaused())
+            .catch((error) => console.error("[Telegram] Update dispatcher failed:", error));
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        console.warn(`[Telegram] Polling failed: ${error instanceof Error ? error.message : String(error)}`);
+        await delay(5000, undefined, { signal, ref: false }).catch(() => undefined);
+      }
+    }
+  })();
+}
+
+const telegramWebhookUser = z.object({
+  id: z.number().int(), is_bot: z.boolean().optional(), first_name: z.string().optional(),
+  last_name: z.string().optional(), username: z.string().optional(),
+});
+const telegramWebhookMessage = z.object({
+  message_id: z.number().int(), text: z.string().optional(),
+  chat: z.object({ id: z.number().int(), type: z.string() }), from: telegramWebhookUser.optional(),
+});
+const telegramWebhookUpdate = z.object({
+  update_id: z.number().int().nonnegative(),
+  message: telegramWebhookMessage.optional(),
+  callback_query: z.object({
+    id: z.string(), from: telegramWebhookUser, message: telegramWebhookMessage.optional(), data: z.string().optional(),
+  }).optional(),
+});
+
+export function authenticateTelegramWebhook(secret: string | undefined) {
+  return activeWebhook && secret && /^[0-9a-f]{64}$/.test(secret) &&
+    timingSafeEqual(Buffer.from(activeWebhook.secret), Buffer.from(secret)) ? activeWebhook : null;
+}
+
+export async function receiveTelegramWebhook(config: TelegramWebhookConfig, body: unknown) {
+  if (config !== activeWebhook || seamlessBackgroundPaused()) return 503;
+  const parsed = telegramWebhookUpdate.safeParse(body);
+  if (!parsed.success) return 400;
+  const update = parsed.data;
+  if (!update.message && !update.callback_query) return 204;
+  const id = update.update_id;
+  const recent = completedWebhookUpdates.get(id);
+  if (recent && Date.now() - recent < 10 * 60_000) return 204;
+  let pending = inFlightWebhookUpdates.get(id);
+  if (!pending) {
+    if (telegramUpdateDispatcher.pendingCount >= 64) return 503;
+    pending = dispatchTelegramUpdate(update, () => {
+      if (seamlessBackgroundPaused() || config !== activeWebhook) throw new Error("Telegram delivery paused");
+      return true;
+    }).then(() => {
+      if (config !== activeWebhook) return;
+      completedWebhookUpdates.delete(id);
+      completedWebhookUpdates.set(id, Date.now());
+      if (completedWebhookUpdates.size > 2048) {
+        completedWebhookUpdates.delete(completedWebhookUpdates.keys().next().value!);
+      }
+    });
+    inFlightWebhookUpdates.set(id, pending);
   }
-  const tokenKey = getTokenKey(settings.token);
-  if (tokenKey !== activeTokenKey) {
-    updateOffset = 0;
-    activeTokenKey = tokenKey;
-  }
-  const updates = await telegramApi<TelegramUpdate[]>("getUpdates", {
-    offset: updateOffset || undefined,
-    timeout: 25,
-    allowed_updates: ["message", "callback_query"],
-  });
-  for (const update of updates) {
-    updateOffset = Math.max(updateOffset, update.update_id + 1);
-    void telegramUpdateDispatcher
-      .enqueue(telegramUpdateQueueKey(update), () => seamlessBackgroundPaused() ? Promise.resolve() : seamlessActivity(() => processTelegramUpdate(update)))
-      .catch((error) => console.error("[Telegram] Update dispatcher failed:", error));
+  try {
+    await pending;
+    return 204;
+  } catch {
+    return 503;
+  } finally {
+    if (inFlightWebhookUpdates.get(id) === pending) inFlightWebhookUpdates.delete(id);
   }
 }
 
@@ -5749,41 +5823,108 @@ export async function refreshTelegramBotProfile() {
   return me;
 }
 
-export async function startTelegramBot() {
-  if (pollingStarted) return;
-  const settings = await getTelegramSettings();
-  if (!settings.enabled || !settings.token) {
-    console.info("[Telegram] Bot is disabled or token is not configured");
-    return;
-  }
-  if (!ENV.telegramBotPolling) {
-    console.info("[Telegram] Bot polling is disabled");
-    return;
-  }
-  pollingStarted = true;
-  pollingAbort = false;
-  console.info("[Telegram] Starting bot polling");
-  refreshTelegramBotProfile().catch((error) => console.warn(`[Telegram] getMe failed: ${error instanceof Error ? error.message : String(error)}`));
+async function registerTelegramWebhook(config: TelegramWebhookConfig) {
+  await callTelegramBotApi(config.token, "setWebhook", {
+    url: config.url,
+    secret_token: config.secret,
+    max_connections: TELEGRAM_UPDATE_CONCURRENCY,
+    allowed_updates: TELEGRAM_UPDATE_TYPES,
+    drop_pending_updates: false,
+  });
+}
 
-  void (async () => {
-    while (!pollingAbort) {
+type TelegramWebhookInfo = { url: string; pending_update_count: number; last_error_message?: string };
+
+async function deleteOwnedTelegramWebhook(config: TelegramWebhookConfig) {
+  try {
+    const info = await callTelegramBotApi<TelegramWebhookInfo>(config.token, "getWebhookInfo");
+    if (info.url === config.url) await callTelegramBotApi(config.token, "deleteWebhook", { drop_pending_updates: false });
+  } catch (error) {
+    // A revoked token can no longer deliver updates or manage its webhook.
+    if (!(error instanceof TelegramBotApiError) || ![401, 404].includes(error.status)) throw error;
+  }
+}
+
+function useTelegramDelivery(settings: Record<string, string | null>, webhook: TelegramWebhookConfig | null) {
+  if (webhook?.secret !== activeWebhook?.secret) {
+    activeWebhook = webhook;
+    inFlightWebhookUpdates.clear();
+    completedWebhookUpdates.clear();
+  }
+  const bot = notificationSettings(settings, "telegram");
+  if (settings.telegramUpdateMode !== "webhook" && bot.active && ENV.telegramBotPolling) {
+    startTelegramPolling(bot.token);
+  } else {
+    polling?.controller.abort();
+    polling = undefined;
+  }
+}
+
+export async function startTelegramBot() {
+  await withKeyedTaskLock("telegram-delivery", async () => {
+    if (seamlessBackgroundPaused()) return;
+    const settings = await db.getAllSettings();
+    const webhook = telegramWebhookConfig(settings);
+    useTelegramDelivery(settings, webhook);
+    if (webhook) {
       try {
-        await pollOnce();
+        await registerTelegramWebhook(webhook);
       } catch (error) {
-        console.warn(`[Telegram] Polling failed: ${error instanceof Error ? error.message : String(error)}`);
-        await new Promise((resolve) => setTimeout(resolve, 5000));
+        clearTimeout(webhookRetry);
+        webhookRetry = setTimeout(() => {
+          void startTelegramBot().catch(() => console.warn("[Telegram] Webhook registration failed"));
+        }, 30_000);
+        webhookRetry.unref();
+        throw error;
       }
     }
-  })();
+    clearTimeout(webhookRetry);
+  });
+  if (polling || activeWebhook) {
+    void refreshTelegramBotProfile().catch(() => console.warn("[Telegram] Bot profile refresh failed"));
+  }
 }
 
-export function stopTelegramBot() {
-  pollingAbort = true;
-  pollingStarted = false;
+export async function saveTelegramDeliverySettings(buildPatch: (settings: Record<string, string | null>) => Record<string, string | null>) {
+  await withKeyedTaskLock("telegram-delivery", async () => {
+    const current = await db.getAllSettings();
+    const patch = buildPatch(current);
+    const next = { ...current, ...patch };
+    // A restored configuration may have an outdated public address. The
+    // administrator can still disable it or correct it from Settings.
+    let previous: TelegramWebhookConfig | null;
+    try { previous = telegramWebhookConfig(current); } catch { previous = null; }
+    const webhook = telegramWebhookConfig(next);
+    const register = !!webhook && (webhook.secret !== previous?.secret || patch.telegramUpdateMode === "webhook");
+    const remove = !!previous && (!webhook || previous.token !== webhook.token);
+    try {
+      if (register) await registerTelegramWebhook(webhook);
+      if (remove && previous) await deleteOwnedTelegramWebhook(previous);
+      await db.setSettings(patch);
+    } catch (error) {
+      // Telegram and the settings database commit separately. Restore the
+      // previous registration when one of the steps fails.
+      if (register && webhook.token !== previous?.token) {
+        await deleteOwnedTelegramWebhook(webhook).catch(() => undefined);
+      }
+      if (previous && (register || remove)) await registerTelegramWebhook(previous).catch(() => undefined);
+      throw error;
+    }
+    if (register || !webhook) clearTimeout(webhookRetry);
+    if (webhook || activeWebhook || ["telegramBotEnabled", "telegramBotToken", "telegramUpdateMode", "notificationChannel"].some(key => key in patch)) {
+      useTelegramDelivery(next, webhook);
+    }
+  });
 }
 
-export function resetTelegramBotPolling() {
-  updateOffset = 0;
-  activeTokenKey = "";
+export async function telegramWebhookStatus() {
+  const config = telegramWebhookConfig(await db.getAllSettings());
+  if (!config) throw new Error("请先保存并启用 Telegram Webhook。");
+  const info = await callTelegramBotApi<TelegramWebhookInfo>(config.token, "getWebhookInfo");
+  return {
+    registered: info.url === config.url && activeWebhook?.secret === config.secret,
+    pending: info.pending_update_count,
+    lastError: info.last_error_message,
+  };
 }
 

@@ -1403,7 +1403,10 @@ func pickUDPDirectEndpoint(selector *exitEndpointSelector, cfg config, selection
 			selector.markFailure(index, err)
 			continue
 		}
-		selector.markHealthy(index)
+		// DNS resolution alone must not undo a failed TCP handshake.
+		if !protocolHas(cfg, "tcp") {
+			selector.markHealthy(index)
+		}
 		return endpoint, index, addr, nil
 	}
 	if lastErr == nil {

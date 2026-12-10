@@ -12,6 +12,7 @@ import { appRouter } from "./routers";
 import { createContext } from "./_core/context";
 import { agentRouter } from "./agentRoutes";
 import { paymentCallbackRouter } from "./payment";
+import { telegramWebhookRouter } from "./telegramWebhookRoutes";
 import { migrationRouter } from "./migration";
 import { initDatabase } from "./db";
 import { installPanelLogger } from "./_core/panelLogger";
@@ -149,6 +150,7 @@ async function startServer() {
 
   // Payment webhooks need the original request body for signature verification.
   app.use(paymentCallbackRouter);
+  app.use(telegramWebhookRouter);
   // Bound MCP JSON before the larger plugin upload parser; authentication is token-only.
   app.use(mcpHttpRouter);
   app.use(cookieParser());

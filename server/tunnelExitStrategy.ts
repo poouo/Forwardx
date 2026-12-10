@@ -1,4 +1,5 @@
 import { exitGroupUsesMultipleExits, normalizeExitGroupStrategy, orderedTunnelProbeExtraExits } from "@shared/exitStrategy";
+import { hostPolicyBool } from "../shared/hostTrafficPolicy";
 import { isTunnelRelayFailover } from "../shared/tunnelRelay";
 
 export type ExitGroupTunnelMember = {
@@ -86,6 +87,18 @@ export function planExitGroupTunnelEndpoints(
 export function forwardXExitStrategy(value: unknown) {
   const strategy = normalizeExitGroupStrategy(value);
   return strategy === "none" ? "round_robin" : strategy;
+}
+
+export function usesFallbackTunnelExits(tunnel: { loadBalanceEnabled?: unknown; loadBalanceStrategy?: unknown }) {
+  return hostPolicyBool(tunnel.loadBalanceEnabled)
+    && normalizeExitGroupStrategy(tunnel.loadBalanceStrategy) === "fallback";
+}
+
+export function selectFallbackTunnelDialExits<T>(exits: T[], hostId: (exit: T) => number, online: ReadonlyMap<number, boolean>): T[] {
+  // Agent connectivity can fail independently of the tunnel. Keep trying the
+  // configured endpoints when the panel has no confirmed online alternative.
+  if (exits.length < 2 || !exits.some((exit) => online.get(hostId(exit)) === true)) return exits;
+  return exits.filter((exit) => online.get(hostId(exit)) !== false);
 }
 
 /**

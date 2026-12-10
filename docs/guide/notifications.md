@@ -36,7 +36,15 @@
 
 也支持 TELEGRAM_BOT_TOKEN 环境变量；环境配置优先，页面会显示来源。Docker 需要实际传入容器，不是仅追加 .env 即生效，见 [环境变量](./env-vars.md)。
 
-机器人使用长轮询，面板服务器需访问 api.telegram.org，不需要设置 Telegram webhook。
+机器人默认使用长轮询，面板服务器需访问 `api.telegram.org`。
+
+### 可选 Webhook
+
+1. 在「系统设置 → 系统配置」保存 Telegram 能从公网访问的 HTTPS 面板地址。使用有效证书，建议使用 443 端口。
+2. 在 Telegram 机器人配置中将「消息接收方式」设为 **Webhook** 并保存。面板会注册 `/api/telegram/webhook`，已有反代时确保 Telegram 能直接 POST 到此路径。
+3. 点击「检查 Webhook」查看注册状态和 Telegram 的投递错误，再私聊机器人发送 `/start` 验证收发。恢复时选择「长轮询」并保存。
+
+Webhook 在机器人空闲时省去长轮询请求，减少少量面板与 Telegram 之间的网络活动。两种方式都需要由面板访问 Telegram API 发送回复与通知。一个 Bot Token 同时只能使用一种接收方式。
 
 Telegram 请求优先使用 IPv4；连接尚未建立时，最多等待 5 秒再尝试 IPv6。若地址明确连接失败则提前尝试下一地址；仅有 IPv6 地址的环境直接使用 IPv6。此策略仅用于 Telegram，不需要为此启用 Docker IPv6 或修改宿主机网络配置。
 

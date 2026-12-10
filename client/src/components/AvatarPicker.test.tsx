@@ -45,3 +45,11 @@ test("uploaded images survive editing and legacy avatars resolve to local assets
     assert.equal(avatarSrc(value, 12), builtinAvatarPath(migrateLegacyAvatarValue(value, 12)));
   }
 });
+
+test("disabling uploads leaves preset and random selection available", () => {
+  const uploaded = "data:image/png;base64,YQ==";
+  const html = renderToStaticMarkup(<AvatarPicker value={uploaded} onChange={() => {}} allowUpload={false} />);
+  assert.doesNotMatch(html, /type="file"|>Upload<|>上传<|\sdisabled=""/);
+  assert.equal((html.match(/aria-pressed=/g) || []).length, BUILTIN_AVATARS.length);
+  assert.match(html, /Random|随机/);
+});

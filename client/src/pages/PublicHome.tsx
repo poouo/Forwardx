@@ -9,6 +9,7 @@ import { ArrowRight, Gauge, Lock, Network, Server, ShieldCheck, WalletCards, Zap
 import { toast } from "@/lib/localizedToast";
 import { Link } from "wouter";
 import { ForwardXLogo } from "@/components/ForwardXLogo";
+import { prefetchRoute } from "@/lib/routeModules";
 
 const REGISTRATION_CLOSED_MESSAGE = "当前注册未开放，请联系管理员";
 
@@ -19,7 +20,7 @@ const features = [
   { title: translateText("流量统计与提醒"), text: translateText("展示转发流量趋势，并可通过邮件提醒临期和流量不足。"), icon: Gauge },
 ];
 
-export function CustomPublicHome({ html }: { html: string }) {
+function CustomPublicHome({ html }: { html: string }) {
   const srcDoc = createHomepageDocument(html);
   return (
     <iframe
@@ -31,7 +32,15 @@ export function CustomPublicHome({ html }: { html: string }) {
   );
 }
 
-export default function PublicHome() {
+export default function PublicHome({ customHtml }: { customHtml?: string }) {
+  return customHtml?.trim() ? <CustomPublicHome html={customHtml} /> : <BuiltInPublicHome />;
+}
+
+function prefetchLogin() {
+  prefetchRoute("/login");
+}
+
+function BuiltInPublicHome() {
   const { data: info } = trpc.system.publicInfo.useQuery(undefined, { refetchOnWindowFocus: false });
   const registrationEnabled = info?.registrationEnabled !== false;
   const siteTitle = (info?.siteTitle || "ForwardX").trim() || "ForwardX";
@@ -51,10 +60,10 @@ export default function PublicHome() {
         </Link>
         <div className="flex items-center gap-2">
           <Button variant="ghost" asChild>
-            <Link href="/login">{translateText("登录")}</Link>
+            <Link href="/login" onPointerEnter={prefetchLogin} onFocus={prefetchLogin}>{translateText("登录")}</Link>
           </Button>
           <Button asChild>
-            <Link href="/login?mode=register" onClick={handleRegisterClick}>{translateText("注册")}</Link>
+            <Link href="/login?mode=register" onPointerEnter={prefetchLogin} onFocus={prefetchLogin} onClick={handleRegisterClick}>{translateText("注册")}</Link>
           </Button>
         </div>
       </header>
@@ -70,11 +79,11 @@ export default function PublicHome() {
             </div>
             <div className="flex flex-col gap-3 sm:flex-row">
               <Button size="lg" asChild>
-                <Link href="/login">{translateText("进入面板")}<ArrowRight className="ml-2 h-4 w-4" />
+                <Link href="/login" onPointerEnter={prefetchLogin} onFocus={prefetchLogin}>{translateText("进入面板")}<ArrowRight className="ml-2 h-4 w-4" />
                 </Link>
               </Button>
               <Button size="lg" variant="outline" asChild>
-                <Link href="/login?mode=register" onClick={handleRegisterClick}>{translateText("创建账号")}</Link>
+                <Link href="/login?mode=register" onPointerEnter={prefetchLogin} onFocus={prefetchLogin} onClick={handleRegisterClick}>{translateText("创建账号")}</Link>
               </Button>
             </div>
             <GoogleLoginButton className="max-w-sm" />

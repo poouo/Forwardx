@@ -16,6 +16,7 @@ import PersonalizationLayer from "./components/PersonalizationLayer";
 import Live2DWidgetHost from "./components/plugins/Live2DWidgetHost";
 import CrispSupportWidget from "./components/plugins/CrispSupportWidget";
 import DashboardLayout from "./components/DashboardLayout";
+import PublicEntryRoute from "./components/PublicEntryRoute";
 import RoutePage, { RoutePagePlaceholder } from "./components/RoutePage";
 import { resolveClientRoute, type ClientPage } from "@shared/clientRoutes";
 
@@ -34,7 +35,6 @@ const OperationsPage = pageComponent("Operations");
 const HomepagePreviewPage = pageComponent("HomepagePreview");
 const HostMonitorPage = pageComponent("HostMonitor");
 const HostsPage = pageComponent("Hosts");
-const LoginPage = pageComponent("Login");
 const LookingGlassPage = pageComponent("LookingGlass");
 const PaymentsPage = pageComponent("Payments");
 const PlansPage = pageComponent("Plans");
@@ -109,10 +109,12 @@ function Router() {
   const { user, loading } = useAuth();
   useEffect(() => { if (!loading && !user) clearSidebarPresentation(); }, [loading, user]);
   const route = resolveClientRoute(location);
+  if (route?.page === "Login" || (route?.page === "Home" && !user)) {
+    return <PublicEntryRoute login={route.page === "Login"} authPending={loading} />;
+  }
   const content = (
     <Switch>
       <Route path="/setup" component={Setup} />
-      <Route path="/login">{routeComponent(LoginPage)}</Route>
       <Route path="/session-wait"><Redirect to="/login" /></Route>
       <Route path="/homepage-preview">{routeComponent(HomepagePreviewPage)}</Route>
       <Route path="/">{routeComponent(HomePage)}</Route>

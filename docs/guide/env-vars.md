@@ -121,7 +121,7 @@ MySQL 和 PostgreSQL 连接池由面板自动管理，不需要配置连接数�
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | 空 | Telegram Bot Token。也可以在后台“系统设置 -> 通知渠道”中填写。 |
-| `TELEGRAM_BOT_POLLING` | `true` | 是否启用 Telegram 长轮询。一般保持默认，不需要配置 webhook。 |
+| `TELEGRAM_BOT_POLLING` | `true` | 长轮询模式下是否接收 Telegram 消息。Webhook 在通知渠道中单独选择。 |
 | `DISCORD_BOT_TOKEN` | 空 | Discord Bot Token，环境变量优先。通知设置中选择 Discord 并启用后生效；也可直接在后台配置。 |
 
 如果通过环境变量配置 `TELEGRAM_BOT_TOKEN`，后台会显示 Token 来源为环境变量，普通页面中不能直接删除该 Token。需要停用时请移除环境变量并重启面板。

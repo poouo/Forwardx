@@ -1172,8 +1172,10 @@
       0 24px 70px color-mix(in oklch, black 34%, transparent);
   }
 
-  .auth-route-enter {
-    animation: auth-route-fade 720ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  @media (prefers-reduced-motion: no-preference) {
+    html:not([data-forwardx-motion-disabled]):not([data-forwardx-motion-paused]) .public-entry-page {
+      animation: public-entry-fade 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
   }
 
   .auth-route-enter-left {
@@ -1304,14 +1306,14 @@
   }
 }
 
-@keyframes auth-route-fade {
+@keyframes public-entry-fade {
   from {
-    opacity: 0.68;
-    filter: saturate(0.88);
+    opacity: 0.65;
+    translate: 0 6px;
   }
   to {
     opacity: 1;
-    filter: saturate(1);
+    translate: none;
   }
 }
 

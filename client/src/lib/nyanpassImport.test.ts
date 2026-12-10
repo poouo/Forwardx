@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {createImportedRule,parseCompatibleRuleTransferText,validateNyanpassImportTarget} from "./nyanpassImport";
+import {createImportedRule,parseCompatibleRuleTransferText,reconcileNyanpassImportPorts,validateNyanpassImportTarget} from "./nyanpassImport";
 import {runBatchOperations} from "./batchOperations";
 import {RULE_TRANSFER_FILE_KIND,RULE_TRANSFER_FILE_VERSION,serializeRuleTransferText} from "./ruleTransfer";
 
@@ -10,6 +10,23 @@ const resource={groupMode:"port",groupType:"host",forwardType:"gost",proxyProtoc
 const rules=(raw:unknown)=>{const result=parse(raw);assert.equal(result.ok,true,!result.ok?result.error:"");return result.ok?result.file.rules:[];};
 const validate=(raw:unknown,extra:Record<string,any>={})=>validateNyanpassImportTarget(rules(raw),{resource,scope:"local",protocol:"tcp",admin:true,...extra});
 
+test("same fixed port and forwarding settings retain the first name, with random ports independent", () => {
+  const duplicate = row({ name: "IPv6" });
+  const result = reconcileNyanpassImportPorts(rules([row({ name: "IPv4" }), duplicate, row({ listen_port: 0 }), row({ listen_port: 0 })]));
+  assert.equal(result.mergedCount, 1);
+  assert.equal(result.conflictPort, undefined);
+  assert.deepEqual(result.rules.map(rule => [rule.name, rule.sourcePort]), [["IPv4", 10001], ["ny test", 0], ["ny test", 0]]);
+});
+
+test("same-port routes with different destinations or caps are not silently merged", () => {
+  for (const second of [row({ dest: ["[2001:db8::1]:443"] }), row({ speed_limit: 125000 })]) {
+    const imported = rules([row(), second]);
+    assert.equal(reconcileNyanpassImportPorts(imported).conflictPort, 10001);
+    assert.equal(reconcileNyanpassImportPorts(imported).rules.length, 2);
+    imported[1].sourcePort = 10002;
+    assert.equal(reconcileNyanpassImportPorts(imported).conflictPort, undefined);
+  }
+});
 test("ny official JSON lines retain names, fixed/random ports and IPv6 targets, always disabled",()=>{
   const text="\uFEFF"+JSON.stringify(row())+"\r\n\r\n"+JSON.stringify(row({name:"v6",listen_port:0,dest:["[2001:db8::1]:65535"]}))+"\n";
   const result=parseCompatibleRuleTransferText(text);

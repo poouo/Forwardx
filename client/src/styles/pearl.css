@@ -335,7 +335,6 @@
   .auth-login-toolbar > [data-language-selector] { padding: 0; }
   .auth-login-main { display: grid; align-items: center; flex: 1; width: 100%; padding: 1.25rem 2rem; }
   .auth-login-frame { display: grid; grid-template-columns: minmax(0, 1fr) 440px; width: 100%; max-width: 1080px; min-height: 580px; margin: 0 auto; overflow: hidden; border: 1px solid color-mix(in srgb, var(--border) 75%, transparent); border-radius: 30px; background: color-mix(in srgb, var(--card) 96%, transparent); box-shadow: 0 24px 80px color-mix(in srgb, var(--foreground) 6%, transparent); }
-  .auth-login-frame.auth-route-enter { animation-duration: 360ms; }
   .auth-login-visual { position: relative; display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 3rem; background: radial-gradient(ellipse at 60% 58%, color-mix(in srgb, var(--primary) 9%, transparent), transparent 68%), linear-gradient(145deg, color-mix(in srgb, var(--primary) 4%, var(--card)), color-mix(in srgb, var(--background) 65%, var(--card))); }
   .auth-login-eyebrow { display: flex; align-items: center; gap: .5rem; margin-bottom: 1.25rem; color: var(--muted-foreground); font-size: .75rem; font-weight: 500; letter-spacing: .06em; }
   .auth-login-eyebrow > span { width: .375rem; height: .375rem; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 8%, transparent); }
@@ -535,7 +534,7 @@ html[data-forwardx-motion-disabled] [class*="hover:scale-"] {
   .pearl-disclosure-grid, .pearl-disclosure-chevron, .pearl-disclosure::details-content, .pearl-share-track > div,
   [data-sliding-tabs] > span, .pearl-switch, .pearl-switch > span, .pearl-progress > div { transition: none !important; }
   .pearl-button:hover, .pearl-button:active, .pearl-stat:hover, .pearl-hover-card:hover { transform: none; }
-  .auth-route-enter, .auth-route-enter-left, .auth-route-enter-panel, .auth-mode-panel,
+  .auth-route-enter-left, .auth-route-enter-panel, .auth-mode-panel,
   .route-content-enter, .tab-content-enter, .stagger-card, .forwardx-stat-value-inner { animation: none !important; }
 }
 html[data-forwardx-motion-paused] .route-content-enter,

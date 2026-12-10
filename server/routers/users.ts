@@ -1,8 +1,9 @@
 import { protectedProcedure, adminProcedure, router } from "../_core/trpc";
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import * as db from "../db";
 import { FORWARD_TYPES } from "../../shared/forwardTypes";
-import { isValidAvatarValue } from "../../shared/avatar";
+import { isBuiltinAvatarValue, isValidAvatarValue } from "../../shared/avatar";
 import { ensureAdminOrSelf, refreshUserForwardEndpoints } from "./helpers";
 import { onlyPortAccessLimitChanged } from "../portAccessLimits";
 import { clearLinkAccessScopeCache } from "../linkAccessView";
@@ -22,6 +23,11 @@ import { IMPERSONATION_TTL_SECONDS } from "../../shared/userImpersonation";
 import { deleteAccountWithRecords } from "../userDeletion";
 
 const DISPLAY_NAME_MAX_LENGTH = 24;
+const USER_AVATAR_UPLOAD_SETTING = "userAvatarUploadEnabled";
+
+async function isUserAvatarUploadEnabled() {
+  return (await db.getSetting(USER_AVATAR_UPLOAD_SETTING)) !== "false";
+}
 
 function actorLabel(ctx: { user?: { id: number; username?: string } | null }) {
   return ctx.user ? `adminId=${ctx.user.id}` : "adminId=unknown";
@@ -168,6 +174,9 @@ export const usersRouter = router({
         if (!isValidAvatarValue(input.avatar)) throw new Error("头像格式不支持或超过 50K");
         const target = await db.getUserById(userId);
         if (!target) throw new Error("用户不存在");
+        if (ctx.user.role !== "admin" && !isBuiltinAvatarValue(input.avatar.trim()) && !(await isUserAvatarUploadEnabled())) {
+          throw new TRPCError({ code: "FORBIDDEN", message: "自定义头像上传已关闭，请选择预设头像。" });
+        }
         const quota = await db.updateUserAvatarWithQuota(userId, input.avatar, { actorRole: ctx.user.role, countQuota: userId === ctx.user.id });
         console.info(`[Users] Updated avatar userId=${userId} ${actorLabel(ctx)}`);
         return { success: true, quota };
@@ -188,7 +197,15 @@ export const usersRouter = router({
       .query(async ({ input, ctx }) => {
         const userId = input?.userId ?? ctx.user.id;
         ensureAdminOrSelf(ctx, userId);
-        return db.getUserAvatarQuota(userId);
+        const [quota, userAvatarUploadEnabled] = await Promise.all([db.getUserAvatarQuota(userId), isUserAvatarUploadEnabled()]);
+        return { ...quota, userAvatarUploadEnabled };
+      }),
+    setUserAvatarUploadEnabled: adminProcedure
+      .input(z.object({ enabled: z.boolean() }))
+      .mutation(async ({ input, ctx }) => {
+        await db.setSetting(USER_AVATAR_UPLOAD_SETTING, String(input.enabled));
+        console.info(`[Users] Updated user avatar upload setting enabled=${input.enabled} ${actorLabel(ctx)}`);
+        return { userAvatarUploadEnabled: input.enabled };
       }),
     delete: adminProcedure
       .input(z.object({ userId: z.number().int().positive() }))

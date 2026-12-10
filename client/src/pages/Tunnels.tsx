@@ -58,7 +58,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import DataSectionLoading from "@/components/DataSectionLoading";
 import { SortableDragHandle, SortableItem, SortableReorderContext, useOptimisticSortableOrder, useSortableReorder } from "@/components/SortableDragHandle";
-import { countryFeatureHasCode, normalizeCountryCode, type CountryFeatureLike } from "@/lib/countryFeatures";
+import { normalizeCountryCode } from "@/lib/countryFeatures";
 import { applyLatencyPeakCut, clipLatencyForChart, getLatencyStabilityStats, getLatencyYAxisMax, getLatencyYAxisTicks, isLatencySeriesCacheFresh, normalizeLatencyProbeCounts } from "@/lib/latencyChart";
 import { useUrlTab } from "@/hooks/useUrlTab";
 import { addHostNodeMeta, addTunnelHostNodeMeta, hostAddressCandidates, hostDisplayName } from "@/lib/linkTestNodeMeta";
@@ -92,7 +92,7 @@ import {
   Upload,
   XCircle,
 } from "lucide-react";
-import type { GlobeMethods } from "react-globe.gl";
+import { GlobeEditor, GlobeWorkspace, globeTooltip, useGlobeCountries, useGlobeScene } from "@/components/GlobeWorkspace";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { toast } from "@/lib/localizedToast";
 import {
@@ -135,8 +135,7 @@ import {
 import MultiHopEditor from "@/components/MultiHopEditor";
 import { ForwardGroupsContent } from "@/pages/ForwardGroups";
 
-const loadReactGlobe = () => import("react-globe.gl");
-const ReactGlobe = lazy(loadReactGlobe) as typeof import("react-globe.gl").default;
+const ThreeGlobe = lazy(() => import("@/components/ThreeGlobe"));
 
 function TunnelSectionTransition({
   transitionKey,
@@ -240,7 +239,6 @@ type TunnelLatencySeriesMeta = {
 };
 
 type TunnelGlobeHostPoint = {
-  pointKind?: "host";
   host: any;
   id: number;
   name: string;
@@ -259,8 +257,17 @@ type TunnelGlobeLink = {
   statusText: string;
   latencyText: string;
   color: string;
-  trackColor: string;
-  glowColor: string;
+  available: boolean;
+};
+
+type TunnelMapEditor = {
+  key: string;
+  kind: TunnelGlobeLink["kind"];
+  id: number;
+  name: string;
+  section: TunnelSection;
+  request: number;
+  error?: string;
 };
 
 type TunnelGlobePath = {
@@ -276,14 +283,6 @@ type TunnelGlobePath = {
   coords: Array<{ lat: number; lng: number; alt: number }>;
 };
 
-type TunnelGlobeCountryFeature = CountryFeatureLike & {
-  type: "Feature";
-  geometry: {
-    type: string;
-    coordinates: unknown;
-  };
-};
-
 const tunnelLatencyColors = [
   "var(--color-chart-2)",
   "var(--color-chart-1)",
@@ -295,14 +294,11 @@ const tunnelLatencyColors = [
 ];
 
 const tunnelLatencyAnimatedKeys = new Set<number>();
-const TUNNEL_GLOBE_EARTH_IMAGE_URL = "/globe/earth-dark.jpg";
-const TUNNEL_GLOBE_COUNTRIES_URL = "/globe/ne_110m_admin_0_countries.geojson";
 const TUNNEL_GLOBE_PATH_SURFACE_ALTITUDE = 0.026;
 const TUNNEL_GLOBE_PATH_MIN_ALTITUDE = 0.038;
 const TUNNEL_GLOBE_PATH_MAX_ALTITUDE = 0.082;
 const TUNNEL_GLOBE_PATH_LAYER_ALTITUDE_STEP = 0.005;
 const TUNNEL_GLOBE_PATH_LAYER_ALTITUDE_MAX = 0.014;
-let reactGlobePrefetchStarted = false;
 
 const defaultForm: TunnelForm = {
   name: "",
@@ -506,29 +502,10 @@ function createTunnelGlobeHostPoint(host: any): TunnelGlobeHostPoint | null {
   };
 }
 
-function escapeTooltipHtml(value: unknown) {
-  return String(value ?? "").replace(/[&<>"']/g, (char) => {
-    switch (char) {
-      case "&":
-        return "&amp;";
-      case "<":
-        return "&lt;";
-      case ">":
-        return "&gt;";
-      case '"':
-        return "&quot;";
-      case "'":
-        return "&#39;";
-      default:
-        return char;
-    }
-  });
-}
-
 function formatGlobeLatency(value: unknown, timeout?: unknown) {
   if (timeout) return translateText("超时");
   const latency = Number(value);
-  return Number.isFinite(latency) && latency >= 0 ? `${Math.round(latency)}ms` : translateText("未测试");
+  return value != null && Number.isFinite(latency) && latency >= 0 ? `${Math.round(latency)}ms` : translateText("未测试");
 }
 
 function hasLatestTunnelLatency(tunnel: any) {
@@ -631,7 +608,6 @@ function createTunnelGlobePathCoords(path: Pick<TunnelGlobePath, "startLat" | "s
   const dLat = path.endLat - path.startLat;
   const dLng = longitudeDeltaDegrees(path.startLng, path.endLng);
   const midLat = (path.startLat + path.endLat) / 2;
-  const midLng = normalizeLongitude(path.startLng + dLng / 2);
   const lngScale = Math.max(0.35, Math.cos((midLat * Math.PI) / 180));
   const projectedLng = dLng * lngScale;
   const distance = Math.sqrt(dLat * dLat + projectedLng * projectedLng);
@@ -641,49 +617,30 @@ function createTunnelGlobePathCoords(path: Pick<TunnelGlobePath, "startLat" | "s
   const offsetLat = distance > 0 ? (projectedLng / distance) * offset : 0;
   const offsetLng = distance > 0 ? (-dLat / (distance * lngScale)) * offset : 0;
 
-  return [
-    { lat: path.startLat, lng: path.startLng, alt: TUNNEL_GLOBE_PATH_SURFACE_ALTITUDE },
-    { lat: Math.max(-85, Math.min(85, midLat + offsetLat)), lng: normalizeLongitude(midLng + offsetLng), alt: path.altitude },
-    { lat: path.endLat, lng: path.endLng, alt: TUNNEL_GLOBE_PATH_SURFACE_ALTITUDE },
-  ];
+  const steps = Math.max(12, Math.ceil(Math.max(distance, Math.abs(dLng)) / 1.5));
+  return Array.from({ length: steps + 1 }, (_, index) => {
+    const progress = index / steps;
+    const lift = Math.sin(Math.PI * progress);
+    return {
+      lat: Math.max(-90, Math.min(90, path.startLat + dLat * progress + offsetLat * lift)),
+      lng: normalizeLongitude(path.startLng + dLng * progress + offsetLng * lift),
+      alt: TUNNEL_GLOBE_PATH_SURFACE_ALTITUDE + (path.altitude - TUNNEL_GLOBE_PATH_SURFACE_ALTITUDE) * lift,
+    };
+  });
 }
 
 function renderTunnelGlobeLinkTooltip(link: TunnelGlobeLink) {
-  const routeNodes = link.routeHosts.map((host, index) => `${index + 1}. ${host.name}`).join(" -> ");
-  const rows = [
-    { label: translateText("类型"), value: link.kind === "tunnel" ? translateText("隧道链路") : translateText("转发链") },
-    { label: translateText("状态"), value: link.statusText },
-    { label: translateText("延迟"), value: link.latencyText },
-    { label: translateText("链路"), value: link.routeText },
-    { label: translateText("节点"), value: routeNodes },
-  ];
-  return `
-    <div style="min-width:280px;max-width:360px;border:1px solid rgba(255,255,255,.14);border-radius:8px;background:rgba(8,13,24,.94);box-shadow:0 18px 44px rgba(0,0,0,.42);backdrop-filter:blur(10px);color:#f8fafc;padding:12px;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
-        <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:700;">${escapeTooltipHtml(link.name)}</div>
-        <div style="display:flex;align-items:center;gap:6px;color:#cbd5e1;font-size:12px;">
-          <span style="width:8px;height:8px;border-radius:999px;background:${link.color};box-shadow:0 0 14px ${link.glowColor};"></span>
-          ${escapeTooltipHtml(link.kind === "tunnel" ? translateText("隧道") : translateText("转发链"))}
-        </div>
-      </div>
-      ${rows.map((row) => `
-        <div style="display:grid;grid-template-columns:42px minmax(0,1fr);gap:8px;align-items:start;margin-top:6px;font-size:12px;line-height:1.45;">
-          <span style="color:#94a3b8;">${escapeTooltipHtml(row.label)}</span>
-          <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;color:#e2e8f0;">${escapeTooltipHtml(row.value)}</span>
-        </div>
-      `).join("")}
-      <div style="margin-top:10px;color:#93c5fd;font-size:12px;">${escapeTooltipHtml(translateText("点击编辑"))}</div>
-    </div>
-  `;
-}
-
-function renderTunnelGlobeHostTooltip(point: TunnelGlobeHostPoint) {
-  return `
-    <div style="min-width:220px;border:1px solid rgba(255,255,255,.14);border-radius:8px;background:rgba(8,13,24,.94);box-shadow:0 18px 44px rgba(0,0,0,.42);color:#f8fafc;padding:10px;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
-      <div style="font-size:13px;font-weight:700;">${escapeTooltipHtml(point.name)}</div>
-      <div style="margin-top:6px;color:#cbd5e1;font-size:12px;">${escapeTooltipHtml(point.regionText || translateText("地区获取中"))}</div>
-    </div>
-  `;
+  return globeTooltip({
+    title: link.name,
+    color: link.color,
+    status: link.statusText,
+    rows: [
+      { label: translateText("类型"), value: translateText(link.kind === "tunnel" ? "隧道链路" : "转发链") },
+      { label: translateText("延迟"), value: link.latencyText },
+      { label: translateText("链路"), value: link.routeText },
+    ],
+    action: translateText("点击编辑"),
+  });
 }
 
 function buildTunnelGlobeDataKey(
@@ -843,21 +800,6 @@ function storeChainViewMode(viewMode: TunnelViewMode) {
 }
 
 
-function prefetchReactGlobe() {
-  if (reactGlobePrefetchStarted || typeof window === "undefined") return;
-  reactGlobePrefetchStarted = true;
-  const startPrefetch = () => {
-    loadReactGlobe().catch(() => {
-      reactGlobePrefetchStarted = false;
-    });
-  };
-  if ("requestIdleCallback" in window) {
-    window.requestIdleCallback(startPrefetch, { timeout: 2200 });
-  } else {
-    globalThis.setTimeout(startPrefetch, 700);
-  }
-}
-
 function formatTunnelLatencyTime(value: string | Date) {
   const d = new Date(value);
   const month = String(d.getMonth() + 1).padStart(2, "0");
@@ -874,8 +816,9 @@ function TunnelWorldGlobe({
   isTunnelSupported,
   tunnelAvailabilityById,
   groupAvailabilityById,
-  onEditTunnel,
-  onEditChain,
+  editor,
+  editorKey,
+  onEditLink,
 }: {
   tunnels: any[];
   chainGroups: any[];
@@ -883,16 +826,13 @@ function TunnelWorldGlobe({
   isTunnelSupported: (tunnel: any) => boolean;
   tunnelAvailabilityById: Map<number, LinkAvailabilityResult>;
   groupAvailabilityById: Map<number, LinkAvailabilityResult>;
-  onEditTunnel: (tunnel: any) => void;
-  onEditChain: (group: any) => void;
+  editor?: ReactNode;
+  editorKey?: string;
+  onEditLink: (link: TunnelGlobeLink) => void;
 }) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const globeRef = useRef<GlobeMethods | undefined>(undefined);
-  const [globeReady, setGlobeReady] = useState(false);
-  const [size, setSize] = useState({ width: 1400, height: 780 });
-  const [hoveredLink, setHoveredLink] = useState<TunnelGlobeLink | null>(null);
-  const [hoveredPoint, setHoveredPoint] = useState<TunnelGlobeHostPoint | null>(null);
-  const [countries, setCountries] = useState<TunnelGlobeCountryFeature[]>([]);
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const scene = useGlobeScene(hoveredKey !== null, !!editor);
+  const countries = useGlobeCountries();
   const globeDataKey = useMemo(
     () => buildTunnelGlobeDataKey(tunnels, chainGroups, hosts, isTunnelSupported, tunnelAvailabilityById, groupAvailabilityById),
     [chainGroups, groupAvailabilityById, hosts, isTunnelSupported, tunnelAvailabilityById, tunnels]
@@ -900,15 +840,15 @@ function TunnelWorldGlobe({
 
   const globeAvailabilityStyle = (state: LinkAvailabilityResult | undefined, enabled: boolean) => {
     if (!enabled || state?.status === "disabled") {
-      return { statusText: translateText("已停用"), color: "#94a3b8", trackColor: "#475569", glowColor: "rgba(148,163,184,.6)" };
+      return { statusText: translateText("已停用"), color: "#94a3b8", available: false };
     }
     if (state?.status === "available") {
-      return { statusText: translateText("可用"), color: "#4ade80", trackColor: "#15803d", glowColor: "rgba(74,222,128,.85)" };
+      return { statusText: translateText("可用"), color: "#16a36b", available: true };
     }
     if (state?.status === "degraded" || state?.status === "pending") {
-      return { statusText: state.status === "degraded" ? translateText("部分可用") : translateText("检测中"), color: "#fbbf24", trackColor: "#92400e", glowColor: "rgba(251,191,36,.78)" };
+      return { statusText: state.status === "degraded" ? translateText("部分可用") : translateText("检测中"), color: "#d68a0a", available: false };
     }
-    return { statusText: translateText("不可用"), color: "#fb7185", trackColor: "#9f1239", glowColor: "rgba(251,113,133,.76)" };
+    return { statusText: translateText("不可用"), color: "#e05275", available: false };
   };
 
   const globeData = useMemo(() => {
@@ -945,8 +885,7 @@ function TunnelWorldGlobe({
         statusText: !supported ? translateText("协议未启用") : style.statusText,
         latencyText: formatGlobeLatency(tunnelDisplayLatencyMs(tunnel), tunnelLatencyIsTimeout(tunnel)),
         color: style.color,
-        trackColor: style.trackColor,
-        glowColor: style.glowColor,
+        available: style.available,
       });
     });
 
@@ -971,8 +910,7 @@ function TunnelWorldGlobe({
         statusText: style.statusText,
         latencyText: formatGlobeLatency(group.latestLatencyMs, group.latestLatencyIsTimeout),
         color: style.color,
-        trackColor: style.trackColor,
-        glowColor: style.glowColor,
+        available: style.available,
       });
     });
 
@@ -1020,14 +958,8 @@ function TunnelWorldGlobe({
     };
   }, [globeDataKey]);
 
-  const hostCountryCodes = useMemo(() => {
-    const codes = new Set<string>();
-    globeData.hostPoints.forEach((point) => {
-      const code = hostCountryCode(point.host);
-      if (code) codes.add(code);
-    });
-    return codes;
-  }, [globeData.hostPoints]);
+  const countryCodes = useMemo(() => [...new Set(globeData.hostPoints
+    .map(point => hostCountryCode(point.host)).filter(Boolean))].sort().join(","), [globeData.hostPoints]);
   const latestLinkById = useMemo(() => {
     const tunnelById = new Map<number, any>((tunnels || []).map((tunnel: any) => [Number(tunnel.id), tunnel]));
     const chainById = new Map<number, any>((chainGroups || []).map((group: any) => [Number(group.id), group]));
@@ -1051,8 +983,7 @@ function TunnelWorldGlobe({
           statusText: !supported ? translateText("协议未启用") : style.statusText,
           latencyText: formatGlobeLatency(tunnelDisplayLatencyMs(tunnel), tunnelLatencyIsTimeout(tunnel)),
           color: style.color,
-          trackColor: style.trackColor,
-          glowColor: style.glowColor,
+          available: style.available,
         });
         return;
       }
@@ -1071,173 +1002,92 @@ function TunnelWorldGlobe({
         statusText: style.statusText,
         latencyText: formatGlobeLatency(group.latestLatencyMs, group.latestLatencyIsTimeout),
         color: style.color,
-        trackColor: style.trackColor,
-        glowColor: style.glowColor,
+        available: style.available,
       });
     });
     return map;
   }, [chainGroups, globeData.links, groupAvailabilityById, isTunnelSupported, tunnelAvailabilityById, tunnels]);
-  const latestGlobeLink = (link: TunnelGlobeLink) => latestLinkById.get(link.id) || link;
-
-  useEffect(() => {
-    if (!globeReady) return;
-    let cancelled = false;
-    fetch(TUNNEL_GLOBE_COUNTRIES_URL)
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data) => {
-        if (cancelled || !Array.isArray(data?.features)) return;
-        setCountries(data.features as TunnelGlobeCountryFeature[]);
-      })
-      .catch(() => {
-        if (!cancelled) setCountries([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [globeReady]);
-
-  useEffect(() => {
-    const element = containerRef.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const updateSize = () => {
-      const rect = element.getBoundingClientRect();
-      const viewportHeight = typeof window === "undefined" ? 900 : window.innerHeight;
-      const width = Math.max(900, Math.round(rect.width));
-      setSize({
-        width,
-        height: Math.max(720, Math.min(980, Math.round(Math.max(viewportHeight - 240, width * 0.52)))),
-      });
-    };
-    updateSize();
-    const observer = new ResizeObserver(updateSize);
-    observer.observe(element);
-    window.addEventListener("resize", updateSize);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", updateSize);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!globeReady || !globeRef.current) return;
-    const globe = globeRef.current;
-    const controls = globe.controls();
-    controls.autoRotate = true;
-    controls.autoRotateSpeed = 0.36;
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
-    controls.enablePan = false;
-    controls.rotateSpeed = 0.58;
-    controls.zoomSpeed = 0.85;
-    controls.minDistance = 105;
-    controls.maxDistance = 500;
-    globe.pointOfView({ lat: 18, lng: 108, altitude: 1.24 }, 0);
-  }, [globeReady]);
-
-  useEffect(() => {
-    const controls = globeRef.current?.controls();
-    if (!controls) return;
-    controls.autoRotate = !(hoveredLink || hoveredPoint);
-  }, [hoveredLink, hoveredPoint]);
-
-  const handleLinkEdit = (link: TunnelGlobeLink) => {
-    if (link.kind === "tunnel") onEditTunnel(link.item);
-    else onEditChain(link.item);
+  const actions = useRef({ latestLinkById, onEditLink });
+  useEffect(() => { actions.current = { latestLinkById, onEditLink }; }, [latestLinkById, onEditLink]);
+  const openLink = (link: TunnelGlobeLink) => {
+    const { latestLinkById, onEditLink } = actions.current;
+    onEditLink(latestLinkById.get(link.id) ?? link);
   };
+  const selectedPaths = editorKey ? globeData.paths.filter(path => path.link.id === editorKey) : [];
+  const middlePath = selectedPaths[Math.floor(selectedPaths.length / 2)]?.coords;
+  const focusPoint = middlePath?.[Math.floor(middlePath.length / 2)];
+  const { focus, ready } = scene;
+  const lat = focusPoint?.lat;
+  const lng = focusPoint?.lng;
+  useEffect(() => {
+    if (editorKey && ready && lat !== undefined && lng !== undefined) focus({ lat, lng });
+  }, [editorKey, focus, ready, lat, lng]);
+  const markers = useMemo(() => globeData.hostPoints.map(point => ({
+    key: `host:${point.id}`, lat: point.lat, lng: point.lng, alt: TUNNEL_GLOBE_PATH_SURFACE_ALTITUDE,
+    color: "#54a6dc", size: 0.010,
+    tooltip: () => globeTooltip({
+      title: point.name,
+      color: "#54a6dc",
+      rows: [{ label: translateText("地区"), value: point.regionText || translateText("未定位") }],
+    }),
+  })), [globeData.hostPoints]);
+  const paths = useMemo(() => globeData.paths.flatMap(({ link, coords }) => {
+    const track = {
+      key: link.id, coords, color: link.color, width: 2.0, opacity: 0.66,
+      onClick: () => openLink(link),
+      tooltip: () => renderTunnelGlobeLinkTooltip(actions.current.latestLinkById.get(link.id) ?? link),
+    };
+    return link.available ? [track, { ...track, width: 2.5, opacity: 0.95, flowMs: 2300, tooltip: undefined }] : [track];
+  }), [globeData.paths]);
 
   return (
     <>
-      <div className="hidden overflow-hidden rounded-md border border-border/40 bg-[#030712] shadow-sm md:block">
-        <div
-          ref={containerRef}
-          className="relative min-h-[720px] w-full overflow-hidden"
-          style={{ height: size.height }}
-        >
-          <Suspense
-            fallback={
-              <div className="absolute inset-0 flex items-center justify-center bg-[#030712] text-sm text-white/70">
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />{translateText("正在加载链路地球")}</div>
-            }
-          >
-            <ReactGlobe
-              ref={globeRef}
-              width={size.width}
-              height={size.height}
-              backgroundColor="rgba(3,7,18,1)"
-              globeImageUrl={TUNNEL_GLOBE_EARTH_IMAGE_URL}
-              showAtmosphere
-              atmosphereColor="#64748b"
-              atmosphereAltitude={0.22}
-              showGraticules={false}
-              globeCurvatureResolution={4}
-              polygonsData={countries}
-              polygonGeoJsonGeometry="geometry"
-              polygonAltitude={(country) => countryFeatureHasCode(country as TunnelGlobeCountryFeature, hostCountryCodes) ? 0.014 : 0.004}
-              polygonCapColor={(country) => countryFeatureHasCode(country as TunnelGlobeCountryFeature, hostCountryCodes) ? "rgba(20,184,166,.36)" : "rgba(15,23,42,.05)"}
-              polygonSideColor={(country) => countryFeatureHasCode(country as TunnelGlobeCountryFeature, hostCountryCodes) ? "rgba(20,184,166,.22)" : "rgba(2,6,23,.14)"}
-              polygonStrokeColor={(country) => countryFeatureHasCode(country as TunnelGlobeCountryFeature, hostCountryCodes) ? "rgba(94,234,212,.86)" : "rgba(148,163,184,.22)"}
-              polygonCapCurvatureResolution={4}
-              polygonsTransitionDuration={0}
-              pointsData={globeData.hostPoints}
-              pointLat="lat"
-              pointLng="lng"
-              pointAltitude={0.035}
-              pointRadius={0.28}
-              pointResolution={24}
-              pointColor={() => "#e0f2fe"}
-              pointLabel={(point) => renderTunnelGlobeHostTooltip(point as TunnelGlobeHostPoint)}
-              onPointHover={(point) => {
-                setHoveredPoint(point as TunnelGlobeHostPoint | null);
-                if (!point) setHoveredLink(null);
-              }}
-              pathsData={globeData.paths}
-              pathPoints="coords"
-              pathPointLat="lat"
-              pathPointLng="lng"
-              pathPointAlt="alt"
-              pathResolution={4}
-              pathColor={(path: object) => {
-                const item = path as TunnelGlobePath;
-                const link = latestGlobeLink(item.link);
-                return hoveredLink?.id === link.id ? link.color : link.trackColor;
-              }}
-              pathStroke={(path: object) => {
-                const item = path as TunnelGlobePath;
-                const hovered = hoveredLink?.id === item.link.id;
-                return hovered ? 3.05 : 2.1;
-              }}
-              pathTransitionDuration={0}
-              pathLabel={(path) => renderTunnelGlobeLinkTooltip(latestGlobeLink((path as TunnelGlobePath).link))}
-              onPathHover={(path) => setHoveredLink(path ? latestGlobeLink((path as TunnelGlobePath).link) : null)}
-              onPathClick={(path) => {
-                const link = path ? latestGlobeLink((path as TunnelGlobePath).link) : null;
-                if (link) handleLinkEdit(link);
-              }}
-              showPointerCursor={(objectType) => objectType === "path" || objectType === "point"}
-              enablePointerInteraction
-              onGlobeReady={() => setGlobeReady(true)}
-            />
-          </Suspense>
-          <div className="pointer-events-none absolute left-4 top-4 rounded-md border border-white/10 bg-black/35 px-3 py-2 text-xs text-white shadow-lg backdrop-blur-md">
-            <div className="font-medium">{translateText("全球链路地球")}</div>
-            <div className="mt-1 text-white/70">{translateText("隧道 ")}{tunnels.length}{translateText(" 条 · 转发链 ")}{chainGroups.length}{translateText(" 条 · 已定位 ")}{globeData.links.length}{translateText(" 条")}</div>
-            {globeData.skipped > 0 && (
-              <div className="mt-1 text-amber-200/85">{translateText("待定位 ")}{globeData.skipped}{translateText(" 条")}</div>
-            )}
+      <GlobeWorkspace scene={scene} editor={editor} title={translateText("全球链路地球")} subtitle={translateText("隧道与转发链")}
+        stats={[
+          { label: translateText("隧道链路"), value: tunnels.length },
+          { label: translateText("转发链"), value: chainGroups.length },
+          { label: translateText("已定位"), value: globeData.links.length },
+          { label: translateText("待定位"), value: globeData.skipped, tone: globeData.skipped ? "warning" : undefined },
+        ]}
+        empty={globeData.links.length ? undefined : translateText("暂无可定位链路")}
+        legend={<>
+          <span className="flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-[#16a36b]" />{translateText("可用")}</span>
+          <span className="flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-[#d68a0a]" />{translateText("部分可用")} / {translateText("检测中")}</span>
+          <span className="flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-[#e05275]" />{translateText("不可用")}</span>
+          <span className="flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-[#94a3b8]" />{translateText("已停用")}</span>
+        </>}
+        sidebar={<>
+          <h4 className="border-b border-border/50 px-4 py-3 text-sm font-semibold">{translateText("链路列表")}</h4>
+          <div className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-2">
+            {globeData.links.map(link => {
+              const current = latestLinkById.get(link.id) ?? link;
+              return <button key={link.id} type="button" className="globe-list-row" data-active={hoveredKey === link.id}
+                onPointerEnter={() => setHoveredKey(link.id)} onPointerLeave={() => setHoveredKey(null)}
+                onFocus={() => setHoveredKey(link.id)} onBlur={() => setHoveredKey(null)} onClick={() => openLink(link)}>
+                <span className="flex min-w-0 items-center gap-2">
+                  <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: current.color }} />
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium">{current.name}</span>
+                  <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{current.latencyText}</span>
+                </span>
+                <span className="mt-1 flex items-center gap-1.5 pl-4 text-[11px] text-muted-foreground">
+                  {translateText(current.kind === "tunnel" ? "隧道链路" : "转发链")} · {current.statusText}
+                </span>
+                <span className="mt-1 block truncate pl-4 text-[11px] text-muted-foreground" title={current.routeText}>{current.routeText}</span>
+              </button>;
+            })}
+            {globeData.links.length === 0 && <p className="py-6 text-center text-xs text-muted-foreground">{translateText("暂无可定位链路")}</p>}
           </div>
-          <div className="pointer-events-none absolute right-4 top-4 flex flex-col gap-2 text-xs text-white">
-            <div className="inline-flex items-center gap-2 rounded-md border border-white/10 bg-black/35 px-3 py-2 shadow-lg backdrop-blur-md">
-              <span className="h-2 w-6 rounded-full bg-[#4ade80]" />{translateText("运行中隧道")}</div>
-            <div className="inline-flex items-center gap-2 rounded-md border border-white/10 bg-black/35 px-3 py-2 shadow-lg backdrop-blur-md">
-              <span className="h-2 w-6 rounded-full bg-[#14b8a6]" />{translateText("转发链")}</div>
-          </div>
-          {globeData.links.length === 0 && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center">
-              <div className="rounded-md border border-white/10 bg-black/35 px-4 py-3 text-sm text-white/80 shadow-lg backdrop-blur-md">{translateText("暂无可定位链路")}</div>
-            </div>
-          )}
-        </div>
-      </div>
+        </>}
+      >
+        <Suspense fallback={<div className="absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" />{translateText("正在加载链路地球")}
+        </div>}>
+          <ThreeGlobe viewRef={scene.globeRef} size={scene.size} countries={countries} countryCodes={countryCodes}
+            primary={scene.primary} dark={scene.dark} markers={markers} paths={paths}
+            activeKey={editorKey ?? hoveredKey} animated={scene.motionEnabled} autoRotate={scene.autoRotate}
+            onHover={setHoveredKey} onReady={scene.setReady} />
+        </Suspense>
+      </GlobeWorkspace>
       <Card className="border-border/40 bg-card/60 md:hidden">
         <CardContent className="p-6 text-center text-sm text-muted-foreground">{translateText("3D 地球视图仅支持桌面端。")}</CardContent>
       </Card>
@@ -2249,6 +2099,13 @@ function TunnelsContent() {
   });
   const [showDialog, setShowDialog] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [mapEditor, setMapEditor] = useState<TunnelMapEditor | null>(null);
+  const mapEditRequest = useRef(0);
+  const closeMapEditor = (request?: number) => {
+    if (request !== undefined && mapEditRequest.current !== request) return;
+    mapEditRequest.current += 1;
+    setMapEditor(null);
+  };
   const [form, setForm] = useState<TunnelForm>(defaultForm);
   const [listenPortExplicit, setListenPortExplicit] = useState(false);
   const nginxCertFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -2278,15 +2135,14 @@ function TunnelsContent() {
   const [selectedCreateType, setSelectedCreateType] = useState<LinkCreateType>("chain");
   const [chainCreateForm, setChainCreateForm] = useState<ChainCreateForm>(defaultChainCreateForm);
   const [chainAdvancedOpen, setChainAdvancedOpen] = useState(false);
-  const [chainEditRequest, setChainEditRequest] = useState<{ id: number; requestKey: number } | null>(null);
   const [groupCreateRequest, setGroupCreateRequest] = useState<{ mode: TunnelGroupMode; requestKey: number } | null>(null);
   const [deleteTunnel, setDeleteTunnel] = useState<any | null>(null);
   useEffect(() => {
-    if (showDialog || showCreateTypeDialog) return;
+    if (showDialog || showCreateTypeDialog || mapEditor?.kind === "tunnel") return;
     nginxCertImportRequestRef.current += 1;
     nginxCertDragDepthRef.current = 0;
     setNginxCertDragActive(false);
-  }, [showCreateTypeDialog, showDialog]);
+  }, [showCreateTypeDialog, showDialog, mapEditor?.kind]);
   const tunnelPageRequest = usePersistentPageRequest("forwardx.tunnels.page");
   const tunnelPageFilterKey = linkSearchQuery.trim();
   const previousTunnelPageFilterKey = useRef(tunnelPageFilterKey);
@@ -2379,9 +2235,13 @@ function TunnelsContent() {
     placeholderData: (previousData) => previousData,
   });
   const isChainGlobeView = activeSection === "chains" && chainViewMode === "globe";
+  const activeMapEditor = mapEditor?.section === activeSection && (isTunnelGlobeView || isChainGlobeView) ? mapEditor : null;
+  useEffect(() => {
+    if (mapEditor && !activeMapEditor) closeMapEditor(mapEditor.request);
+  }, [mapEditor, activeMapEditor]);
   const needsFullForwardGroupList = showDialog || showCreateTypeDialog || isChainGlobeView;
   const fullForwardGroupQuery = trpc.forwardGroups.options.useQuery(undefined, {
-    enabled: needsFullForwardGroupList,
+    enabled: needsFullForwardGroupList || mapEditor?.kind === "tunnel",
     refetchInterval: adaptivePollingInterval(pollingInterval("normal")),
     staleTime: 10_000,
     refetchOnWindowFocus: false,
@@ -2404,10 +2264,6 @@ function TunnelsContent() {
     { id: Number(deleteTunnel?.id || 0) },
     { enabled: !!deleteTunnel },
   );
-
-  useEffect(() => {
-    prefetchReactGlobe();
-  }, []);
 
   const forwardProtocolSettings = useMemo(
     () => normalizeForwardProtocolSettings(systemSettings?.forwardProtocols),
@@ -2720,7 +2576,7 @@ function TunnelsContent() {
     setTunnelAdvancedOpen(false);
   };
 
-  const openEdit = (tunnel: any) => {
+  const openEdit = (tunnel: any, inGlobe = false) => {
     if (!isTunnelSupported(tunnel)) return;
     const hopHostIds = Array.isArray(tunnel.hopHostIds) && tunnel.hopHostIds.length >= 2
       ? tunnel.hopHostIds
@@ -2806,25 +2662,26 @@ function TunnelsContent() {
     setTunnelAdvancedOpen(false);
     setEditingId(tunnel.id);
     setListenPortExplicit(false);
-    setShowDialog(true);
+    if (!inGlobe) setShowDialog(true);
   };
 
-  const openingMapTunnelIds = useRef(new Set<number>());
-  const openMapTunnelEdit = async (tunnel: any) => {
-    const tunnelId = Number(tunnel?.id);
-    if (!Number.isInteger(tunnelId) || tunnelId <= 0 || openingMapTunnelIds.current.has(tunnelId)) return;
-    openingMapTunnelIds.current.add(tunnelId);
+  const openMapLinkEdit = async (link: TunnelGlobeLink) => {
+    const id = Number(link.item?.id);
+    if (!Number.isInteger(id) || id <= 0 || isPending || activeMapEditor?.key === link.id) return;
+    if (link.kind === "tunnel" && !isTunnelSupported(link.item)) return;
+    const request = ++mapEditRequest.current;
+    const selection: TunnelMapEditor = { key: link.id, kind: link.kind, id, name: link.name, section: activeSection, request };
+    setEditingId(null);
+    setMapEditor(selection);
+    if (link.kind === "chain") return;
     try {
-      const fullTunnel = await utils.tunnels.getById.fetch({ id: tunnelId });
-      if (!fullTunnel) {
-        toast.error(translateText("隧道不存在或当前账号无权访问"));
-        return;
-      }
-      openEdit(fullTunnel);
-    } catch (error: any) {
-      toast.error(error?.message || translateText("获取隧道详情失败"));
-    } finally {
-      openingMapTunnelIds.current.delete(tunnelId);
+      const fullTunnel = await utils.tunnels.getById.fetch({ id });
+      if (mapEditRequest.current !== request) return;
+      if (!fullTunnel) throw new Error(translateText("隧道不存在或当前账号无权访问"));
+      if (!isTunnelSupported(fullTunnel)) throw new Error(unsupportedProtocolTitle);
+      openEdit(fullTunnel, true);
+    } catch (error) {
+      if (mapEditRequest.current === request) setMapEditor({ ...selection, error: error instanceof Error ? error.message : translateText("获取隧道详情失败") });
     }
   };
 
@@ -2877,6 +2734,7 @@ function TunnelsContent() {
         if (cachedAllTunnels) utils.tunnels.listAll.setData(undefined, patchTunnelCache(cachedAllTunnels) as any);
       }
       setShowDialog(false);
+      if (mapEditor?.kind === "tunnel") closeMapEditor(mapEditor.request);
       resetForm();
       const syncedRuleCount = Number(result?.syncedRuleCount || 0);
       toast.success(syncedRuleCount > 0 ? translateText("隧道已更新，已同步 {0} 条引用规则", [syncedRuleCount]) : translateText("隧道已更新"));
@@ -3937,13 +3795,6 @@ function TunnelsContent() {
                 total: Number(tunnelPageQuery.data?.scopeTotalItems ?? rawTunnelItems.length),
                 unit: translateText("条"),
               };
-  const handleGlobeChainEdit = (group: any) => {
-    const groupId = Number(group?.id || 0);
-    if (!groupId) return;
-    setActiveSection("chains");
-    handleChainViewModeChange("globe");
-    setChainEditRequest({ id: groupId, requestKey: Date.now() });
-  };
   const canCreateTunnel = !!hosts?.length
     && hosts.length >= 2
     && (forwardProtocolSettings.forwardx !== false || enabledGostTunnelModes.length > 0 || enabledNginxTunnelModes.length > 0);
@@ -4037,6 +3888,216 @@ function TunnelsContent() {
     const entryGroupLabel = entryGroup ? String(entryGroup.name || translateText("入口组")).trim() : "";
     return [entryGroupLabel ? translateText("入口组 {0}", [entryGroupLabel]) : "", route].filter(Boolean).join(" ｜ ");
   };
+
+  const renderTunnelFields = () => (
+    <div className="dialog-scroll-area min-h-0 min-w-0 touch-pan-y space-y-2.5 overflow-y-auto overscroll-contain px-3.5 py-2.5 sm:px-4">
+      <div className="space-y-2">
+        <Label>{translateText("隧道名称")}</Label>
+        <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={translateText("例如: 华东-香港隧道")} />
+      </div>
+      <div className="space-y-2">
+        <Label>{translateText("入口组")}</Label>
+        <Select
+          value={form.entryGroupId ? String(form.entryGroupId) : "none"}
+          disabled={isReverseTunnel(form)}
+          onValueChange={(value) => setForm((prev) => applyEntryGroupToTunnelForm(prev, value === "none" ? null : Number(value)))}
+        >
+          <SelectTrigger>
+            <SelectValue placeholder={translateText("选择已保存入口组")} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="none">{translateText("不使用入口组")}</SelectItem>
+            {usableEntryGroups.length === 0 ? (
+              <div className="px-2 py-4 text-center text-xs text-muted-foreground">{translateText("暂无可用入口组")}</div>
+            ) : usableEntryGroups.map((group: any) => (
+              <SelectItem key={group.id} value={String(group.id)} textValue={group.name}>
+                <span className="inline-flex min-w-0 flex-col">
+                  <span className="truncate">{group.name}</span>
+                  <span className="truncate text-xs text-muted-foreground">{String(group.domain || "-")}</span>
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <p className="text-xs text-muted-foreground">
+          {form.entryGroupId ? translateText("入口组提供入口，下方主机从中转或出口开始配置。") : translateText("未使用入口组时，下方第一台主机作为入口。")}
+        </p>
+      </div>
+      <div className="space-y-2">
+        <MultiHopEditor
+          hosts={hosts || []}
+          headerLabel={translateText("主机链路")}
+          initialHopIds={form.hopHostIds}
+          initialHopConnectHosts={form.hopConnectHosts}
+          maxHops={isReverseTunnel(form) ? 2 : MAX_TUNNEL_HOPS}
+          hideConnectOptions={isReverseTunnel(form)}
+          externalEntry={!!form.entryGroupId}
+          externalExit={!!form.exitGroupId}
+          relayMode={form.relayMode}
+          relayModeSupported={tunnelRelayFailoverSupported(form.mode)}
+          onRelayModeChange={(relayMode) => setForm((prev) => ({ ...prev, relayMode }))}
+          fixedExitHostIds={form.exitGroupId ? exitMembersForGroup(form.exitGroupId).map((member: any) => Number(member.hostId || 0)).filter((id: number) => id > 0) : []}
+          excludedHostIds={externalTunnelHostIds(form.entryGroupId, form.exitGroupId)}
+          onChange={(ids) => {
+            setForm((prev) => {
+              const normalizedConnectHosts = normalizeHopConnectHostsForHosts(prev.hopConnectHosts, ids, hosts, !!prev.entryGroupId);
+              const nextEntry = prev.entryGroupId ? prev.entryHostId : (ids[0] ?? null);
+              const nextExit = prev.exitGroupId ? prev.exitHostId : (ids.length > 1 ? ids[ids.length - 1] : null);
+              if (
+                sameNumberArray(prev.hopHostIds, ids)
+                && prev.entryHostId === nextEntry
+                && prev.exitHostId === nextExit
+                && sameNullableStringArray(prev.hopConnectHosts, normalizedConnectHosts)
+              ) {
+                return prev;
+              }
+              const nextForm = {
+                ...prev,
+                hopHostIds: ids,
+                entryHostId: nextEntry,
+                exitHostId: nextExit,
+                hopConnectHosts: normalizedConnectHosts,
+                loadBalanceExits: prev.exitGroupId ? prev.loadBalanceExits : prev.loadBalanceExits.filter((exit) => !ids.includes(Number(exit.hostId || 0))),
+              };
+              return prev.exitGroupId ? applyExitGroupToForm(nextForm, prev.exitGroupId) : nextForm;
+            });
+          }}
+          onConnectHostsChange={(hopConnectHosts) => {
+            setForm((prev) => {
+              const normalizedConnectHosts = normalizeHopConnectHostsForHosts(hopConnectHosts, prev.hopHostIds, hosts, !!prev.entryGroupId);
+              if (sameNullableStringArray(prev.hopConnectHosts, normalizedConnectHosts)) return prev;
+              const nextForm = { ...prev, hopConnectHosts: normalizedConnectHosts };
+              return prev.exitGroupId ? applyExitGroupToForm(nextForm, prev.exitGroupId) : nextForm;
+            });
+          }}
+        />
+      </div>
+      <div className="space-y-2">
+        <Label>{translateText("出口组")}</Label>
+        <Select
+          value={form.exitGroupId ? String(form.exitGroupId) : "none"}
+          disabled={isReverseTunnel(form)}
+          onValueChange={(value) => setForm((prev) => applyExitGroupToForm(prev, value === "none" ? null : Number(value)))}
+        >
+          <SelectTrigger>
+            <SelectValue placeholder={translateText("选择已保存出口组")} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="none">{translateText("不使用出口组")}</SelectItem>
+            {usableExitGroups.length === 0 ? (
+              <div className="px-2 py-4 text-center text-xs text-muted-foreground">{translateText("暂无可用出口组")}</div>
+            ) : usableExitGroups.map((group: any) => (
+              <SelectItem key={group.id} value={String(group.id)} textValue={group.name}>
+                <span className="inline-flex min-w-0 flex-col">
+                  <span className="truncate">{group.name}</span>
+                  <span className="truncate text-xs text-muted-foreground">{groupHostSummary(group, hosts)}</span>
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {form.exitGroupId ? (
+          <p className="text-xs text-muted-foreground">{translateText("出口组固定为隧道出口；策略：")}{EXIT_GROUP_STRATEGY_LABELS[normalizeExitGroupStrategy(exitGroupById.get(Number(form.exitGroupId))?.exitStrategy)]}。
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground">{translateText("按出口组顺序使用成员，首个成员为主出口。")}</p>
+        )}
+      </div>
+      <div className="space-y-2">
+        <Label>{translateText("隧道类型")}</Label>
+        <div className={`${segmentedControlClassName} grid ${nginxTunnelEnabled ? "grid-cols-3" : "grid-cols-2"} gap-1`}>
+          <button
+            type="button"
+            onClick={() => {
+              const nextMode = enabledGostTunnelModes.includes(form.mode) ? form.mode : enabledGostTunnelModes[0];
+              if (nextMode) setTunnelMode(nextMode);
+            }}
+            disabled={gostRuntimeDisabled}
+            title={enabledGostTunnelModes.length === 0 ? unsupportedProtocolTitle : undefined}
+            aria-pressed={gostTunnelModes.includes(form.mode)}
+            className={segmentedOptionClassName(gostTunnelModes.includes(form.mode), gostRuntimeDisabled, "px-2")}
+          >
+            <Network className={segmentedIconClassName(gostTunnelModes.includes(form.mode))} />
+            <span className="truncate">GOST</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTunnelMode("forwardx")}
+            disabled={forwardxRuntimeDisabled}
+            title={forwardProtocolSettings.forwardx === false ? unsupportedProtocolTitle : undefined}
+            aria-pressed={form.mode === "forwardx"}
+            className={segmentedOptionClassName(form.mode === "forwardx", forwardxRuntimeDisabled, "px-2")}
+          >
+            <ShieldCheck className={segmentedIconClassName(form.mode === "forwardx")} />
+            <span className="truncate">ForwardX</span>
+          </button>
+          {nginxTunnelEnabled && <button
+            type="button"
+            onClick={() => setTunnelMode("nginx_stream")}
+            aria-pressed={isNginxTunnelModeValue(form.mode)}
+            className={segmentedOptionClassName(isNginxTunnelModeValue(form.mode), false, "px-2")}
+          >
+            <Server className={segmentedIconClassName(isNginxTunnelModeValue(form.mode))} />
+            <span className="truncate">Nginx</span>
+          </button>}
+        </div>
+      </div>
+      {gostTunnelModes.includes(form.mode) && enabledGostTunnelModes.length === 0 && (
+        <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-600">
+          {unsupportedProtocolTitle}
+        </p>
+      )}
+      {gostTunnelModes.includes(form.mode) && (
+        <div className="space-y-2">
+          <Label>{translateText("GOST 协议")}</Label>
+          <Select value={form.mode} onValueChange={(v) => setTunnelMode(v as TunnelForm["mode"])}>
+            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {enabledGostTunnelModes.map((mode) => (
+                <SelectItem key={mode} value={mode}>{tunnelModeLabels[mode]}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      )}
+      {nginxTunnelEnabled && isNginxTunnelModeValue(form.mode) && renderNginxCertFields()}
+      {form.mode !== "forwardx" && renderTunnelDirection()}
+      {renderForwardXVersionOptions()}
+      <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 [&>*]:min-w-0">
+        {!isReverseTunnel(form) && <div className="space-y-2">
+          <Label>{translateText("出口监听端口")}</Label>
+          <Input type="number" min={0} max={65535} step={1} value={form.listenPort || ""} onChange={(e) => { setListenPortExplicit(true); setForm({ ...form, listenPort: Number(e.target.value) || 0 }); }} placeholder={translateText("自动分配")} />
+        </div>}
+        <div className="space-y-2">
+          <Label>{translateText("隧道限速 (Mbps)")}</Label>
+          <Input type="number" min={0} max={1000000} step={1} value={form.rateLimitMbps || ""} onChange={(e) => setForm({ ...form, rateLimitMbps: Number(e.target.value) || 0 })} placeholder={translateText("不限速")} />
+        </div>
+        <div className="space-y-2">
+          <Label>{translateText("流量倍率")}</Label>
+          <Input type="number" min={0.01} max={50} step={0.01} value={form.trafficMultiplier || ""} onChange={(e) => setForm({ ...form, trafficMultiplier: Number(e.target.value) || 1 })} placeholder="1" />
+        </div>
+      </div>
+      {renderTunnelRuntimeOptions()}
+    </div>
+  );
+
+  const renderTunnelActions = (onClose: () => void) => <>
+    <Button variant="outline" onClick={onClose} disabled={!!activeMapEditor && isPending}>{translateText("取消")}</Button>
+    <Button onClick={handleSubmit} disabled={isPending || !isTunnelSupported(form)}>{isPending ? translateText("保存中...") : editingId ? translateText("保存") : translateText("创建")}</Button>
+  </>;
+  const renderMapEditor = (selection: TunnelMapEditor) => {
+    const close = () => closeMapEditor(selection.request);
+    if (selection.kind === "chain") {
+      return <ForwardGroupsContent key={selection.request} mode="chain" inlineEditor={{ id: selection.id, name: selection.name, onClose: close }} />;
+    }
+    const loaded = editingId === selection.id && !selection.error;
+    return <GlobeEditor key={selection.request} title={translateText("编辑隧道")} name={selection.name} pending={isPending}
+      onClose={close} actions={loaded && <div className="flex flex-wrap justify-end gap-2">{renderTunnelActions(close)}</div>}>
+      {selection.error ? <p role="alert" className="text-sm text-destructive">{selection.error}</p>
+        : loaded ? renderTunnelFields() : <DataSectionLoading label={translateText("正在加载隧道数据")} />}
+    </GlobeEditor>;
+  };
+  const mapEditorContent = activeMapEditor ? renderMapEditor(activeMapEditor) : undefined;
 
   return (
     <div className="space-y-6">
@@ -4148,8 +4209,9 @@ function TunnelsContent() {
             isTunnelSupported={isTunnelSupported}
             tunnelAvailabilityById={tunnelAvailabilityById}
             groupAvailabilityById={groupAvailabilityById}
-            onEditTunnel={openMapTunnelEdit}
-            onEditChain={handleGlobeChainEdit}
+            editor={mapEditorContent}
+            editorKey={activeMapEditor?.key}
+            onEditLink={openMapLinkEdit}
           />
         )
       ) : isLoading ? (
@@ -4506,33 +4568,21 @@ function TunnelsContent() {
         <TabsContent value="chains" className="space-y-4">
           <TunnelSectionTransition transitionKey={activeSectionTransitionKey}>
           {chainViewMode === "globe" ? (
-            <>
-              {(isLoading || forwardGroupsLoading || !tunnels || !forwardGroups || !hosts) ? (
-                <DataSectionLoading label={translateText("正在加载全球链路地图")} />
-              ) : (
-                <TunnelWorldGlobe
-                  tunnels={tunnelItems}
-                  chainGroups={filteredChainGroups}
-                  hosts={hosts || []}
-                  isTunnelSupported={isTunnelSupported}
-                  tunnelAvailabilityById={tunnelAvailabilityById}
-                  groupAvailabilityById={groupAvailabilityById}
-                  onEditTunnel={openMapTunnelEdit}
-                  onEditChain={handleGlobeChainEdit}
-                />
-              )}
-              <div className="hidden" aria-hidden>
-                <ForwardGroupsContent
-                  mode="chain"
-                  embedded
-                  viewMode="card"
-                  hideHeaderActions
-                  searchQuery={normalizedLinkSearchQuery}
-                  editRequest={chainEditRequest}
-                  onEditRequestConsumed={() => setChainEditRequest(null)}
-                />
-              </div>
-            </>
+            (isLoading || forwardGroupsLoading || !tunnels || !forwardGroups || !hosts) ? (
+              <DataSectionLoading label={translateText("正在加载全球链路地图")} />
+            ) : (
+              <TunnelWorldGlobe
+                tunnels={tunnelItems}
+                chainGroups={filteredChainGroups}
+                hosts={hosts || []}
+                isTunnelSupported={isTunnelSupported}
+                tunnelAvailabilityById={tunnelAvailabilityById}
+                groupAvailabilityById={groupAvailabilityById}
+                editor={mapEditorContent}
+                editorKey={activeMapEditor?.key}
+                onEditLink={openMapLinkEdit}
+              />
+            )
           ) : (
             <ForwardGroupsContent
               mode="chain"
@@ -4541,8 +4591,6 @@ function TunnelsContent() {
               onViewModeChange={handleChainViewModeChange}
               hideHeaderActions
               searchQuery={normalizedLinkSearchQuery}
-              editRequest={chainEditRequest}
-              onEditRequestConsumed={() => setChainEditRequest(null)}
             />
           )}
           </TunnelSectionTransition>
@@ -4969,198 +5017,9 @@ function TunnelsContent() {
           <DialogHeader className="shrink-0 px-3.5 pb-2 pt-3.5 pr-12 sm:px-4 sm:pr-12 sm:pt-4">
             <DialogTitle>{editingId ? translateText("编辑隧道") : translateText("添加链路")}</DialogTitle>
           </DialogHeader>
-          <div className="dialog-scroll-area min-h-0 min-w-0 touch-pan-y space-y-2.5 overflow-y-auto overscroll-contain px-3.5 py-2.5 sm:px-4">
-            <div className="space-y-2">
-              <Label>{translateText("隧道名称")}</Label>
-              <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={translateText("例如: 华东-香港隧道")} />
-            </div>
-            <div className="space-y-2">
-              <Label>{translateText("入口组")}</Label>
-              <Select
-                value={form.entryGroupId ? String(form.entryGroupId) : "none"}
-                disabled={isReverseTunnel(form)}
-                onValueChange={(value) => setForm((prev) => applyEntryGroupToTunnelForm(prev, value === "none" ? null : Number(value)))}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder={translateText("选择已保存入口组")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">{translateText("不使用入口组")}</SelectItem>
-                  {usableEntryGroups.length === 0 ? (
-                    <div className="px-2 py-4 text-center text-xs text-muted-foreground">{translateText("暂无可用入口组")}</div>
-                  ) : usableEntryGroups.map((group: any) => (
-                    <SelectItem key={group.id} value={String(group.id)} textValue={group.name}>
-                      <span className="inline-flex min-w-0 flex-col">
-                        <span className="truncate">{group.name}</span>
-                        <span className="truncate text-xs text-muted-foreground">{String(group.domain || "-")}</span>
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <p className="text-xs text-muted-foreground">
-                {form.entryGroupId ? translateText("入口组提供入口，下方主机从中转或出口开始配置。") : translateText("未使用入口组时，下方第一台主机作为入口。")}
-              </p>
-            </div>
-            <div className="space-y-2">
-              <MultiHopEditor
-                hosts={hosts || []}
-                headerLabel={translateText("主机链路")}
-                initialHopIds={form.hopHostIds}
-                initialHopConnectHosts={form.hopConnectHosts}
-                maxHops={isReverseTunnel(form) ? 2 : MAX_TUNNEL_HOPS}
-                hideConnectOptions={isReverseTunnel(form)}
-                externalEntry={!!form.entryGroupId}
-                externalExit={!!form.exitGroupId}
-                relayMode={form.relayMode}
-                relayModeSupported={tunnelRelayFailoverSupported(form.mode)}
-                onRelayModeChange={(relayMode) => setForm((prev) => ({ ...prev, relayMode }))}
-                fixedExitHostIds={form.exitGroupId ? exitMembersForGroup(form.exitGroupId).map((member: any) => Number(member.hostId || 0)).filter((id: number) => id > 0) : []}
-                excludedHostIds={externalTunnelHostIds(form.entryGroupId, form.exitGroupId)}
-                onChange={(ids) => {
-                  setForm((prev) => {
-                    const normalizedConnectHosts = normalizeHopConnectHostsForHosts(prev.hopConnectHosts, ids, hosts, !!prev.entryGroupId);
-                    const nextEntry = prev.entryGroupId ? prev.entryHostId : (ids[0] ?? null);
-                    const nextExit = prev.exitGroupId ? prev.exitHostId : (ids.length > 1 ? ids[ids.length - 1] : null);
-                    if (
-                      sameNumberArray(prev.hopHostIds, ids)
-                      && prev.entryHostId === nextEntry
-                      && prev.exitHostId === nextExit
-                      && sameNullableStringArray(prev.hopConnectHosts, normalizedConnectHosts)
-                    ) {
-                      return prev;
-                    }
-                    const nextForm = {
-                      ...prev,
-                      hopHostIds: ids,
-                      entryHostId: nextEntry,
-                      exitHostId: nextExit,
-                      hopConnectHosts: normalizedConnectHosts,
-                      loadBalanceExits: prev.exitGroupId ? prev.loadBalanceExits : prev.loadBalanceExits.filter((exit) => !ids.includes(Number(exit.hostId || 0))),
-                    };
-                    return prev.exitGroupId ? applyExitGroupToForm(nextForm, prev.exitGroupId) : nextForm;
-                  });
-                }}
-                onConnectHostsChange={(hopConnectHosts) => {
-                  setForm((prev) => {
-                    const normalizedConnectHosts = normalizeHopConnectHostsForHosts(hopConnectHosts, prev.hopHostIds, hosts, !!prev.entryGroupId);
-                    if (sameNullableStringArray(prev.hopConnectHosts, normalizedConnectHosts)) return prev;
-                    const nextForm = { ...prev, hopConnectHosts: normalizedConnectHosts };
-                    return prev.exitGroupId ? applyExitGroupToForm(nextForm, prev.exitGroupId) : nextForm;
-                  });
-                }}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label>{translateText("出口组")}</Label>
-              <Select
-                value={form.exitGroupId ? String(form.exitGroupId) : "none"}
-                disabled={isReverseTunnel(form)}
-                onValueChange={(value) => setForm((prev) => applyExitGroupToForm(prev, value === "none" ? null : Number(value)))}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder={translateText("选择已保存出口组")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">{translateText("不使用出口组")}</SelectItem>
-                  {usableExitGroups.length === 0 ? (
-                    <div className="px-2 py-4 text-center text-xs text-muted-foreground">{translateText("暂无可用出口组")}</div>
-                  ) : usableExitGroups.map((group: any) => (
-                    <SelectItem key={group.id} value={String(group.id)} textValue={group.name}>
-                      <span className="inline-flex min-w-0 flex-col">
-                        <span className="truncate">{group.name}</span>
-                        <span className="truncate text-xs text-muted-foreground">{groupHostSummary(group, hosts)}</span>
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {form.exitGroupId ? (
-                <p className="text-xs text-muted-foreground">{translateText("出口组固定为隧道出口；策略：")}{EXIT_GROUP_STRATEGY_LABELS[normalizeExitGroupStrategy(exitGroupById.get(Number(form.exitGroupId))?.exitStrategy)]}。
-                </p>
-              ) : (
-                <p className="text-xs text-muted-foreground">{translateText("按出口组顺序使用成员，首个成员为主出口。")}</p>
-              )}
-            </div>
-            <div className="space-y-2">
-              <Label>{translateText("隧道类型")}</Label>
-              <div className={`${segmentedControlClassName} grid ${nginxTunnelEnabled ? "grid-cols-3" : "grid-cols-2"} gap-1`}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextMode = enabledGostTunnelModes.includes(form.mode) ? form.mode : enabledGostTunnelModes[0];
-                    if (nextMode) setTunnelMode(nextMode);
-                  }}
-                  disabled={gostRuntimeDisabled}
-                  title={enabledGostTunnelModes.length === 0 ? unsupportedProtocolTitle : undefined}
-                  aria-pressed={gostTunnelModes.includes(form.mode)}
-                  className={segmentedOptionClassName(gostTunnelModes.includes(form.mode), gostRuntimeDisabled, "px-2")}
-                >
-                  <Network className={segmentedIconClassName(gostTunnelModes.includes(form.mode))} />
-                  <span className="truncate">GOST</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTunnelMode("forwardx")}
-                  disabled={forwardxRuntimeDisabled}
-                  title={forwardProtocolSettings.forwardx === false ? unsupportedProtocolTitle : undefined}
-                  aria-pressed={form.mode === "forwardx"}
-                  className={segmentedOptionClassName(form.mode === "forwardx", forwardxRuntimeDisabled, "px-2")}
-                >
-                  <ShieldCheck className={segmentedIconClassName(form.mode === "forwardx")} />
-                  <span className="truncate">ForwardX</span>
-                </button>
-                {nginxTunnelEnabled && <button
-                  type="button"
-                  onClick={() => setTunnelMode("nginx_stream")}
-                  aria-pressed={isNginxTunnelModeValue(form.mode)}
-                  className={segmentedOptionClassName(isNginxTunnelModeValue(form.mode), false, "px-2")}
-                >
-                  <Server className={segmentedIconClassName(isNginxTunnelModeValue(form.mode))} />
-                  <span className="truncate">Nginx</span>
-                </button>}
-              </div>
-            </div>
-            {gostTunnelModes.includes(form.mode) && enabledGostTunnelModes.length === 0 && (
-              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-600">
-                {unsupportedProtocolTitle}
-              </p>
-            )}
-            {gostTunnelModes.includes(form.mode) && (
-              <div className="space-y-2">
-                <Label>{translateText("GOST 协议")}</Label>
-                <Select value={form.mode} onValueChange={(v) => setTunnelMode(v as TunnelForm["mode"])}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {enabledGostTunnelModes.map((mode) => (
-                      <SelectItem key={mode} value={mode}>{tunnelModeLabels[mode]}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-            {nginxTunnelEnabled && isNginxTunnelModeValue(form.mode) && renderNginxCertFields()}
-            {form.mode !== "forwardx" && renderTunnelDirection()}
-            {renderForwardXVersionOptions()}
-            <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 [&>*]:min-w-0">
-              {!isReverseTunnel(form) && <div className="space-y-2">
-                <Label>{translateText("出口监听端口")}</Label>
-                <Input type="number" min={0} max={65535} step={1} value={form.listenPort || ""} onChange={(e) => { setListenPortExplicit(true); setForm({ ...form, listenPort: Number(e.target.value) || 0 }); }} placeholder={translateText("自动分配")} />
-              </div>}
-              <div className="space-y-2">
-                <Label>{translateText("隧道限速 (Mbps)")}</Label>
-                <Input type="number" min={0} max={1000000} step={1} value={form.rateLimitMbps || ""} onChange={(e) => setForm({ ...form, rateLimitMbps: Number(e.target.value) || 0 })} placeholder={translateText("不限速")} />
-              </div>
-              <div className="space-y-2">
-                <Label>{translateText("流量倍率")}</Label>
-                <Input type="number" min={0.01} max={50} step={0.01} value={form.trafficMultiplier || ""} onChange={(e) => setForm({ ...form, trafficMultiplier: Number(e.target.value) || 1 })} placeholder="1" />
-              </div>
-            </div>
-            {renderTunnelRuntimeOptions()}
-          </div>
+          {renderTunnelFields()}
           <DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-background/95 px-3.5 py-3 sm:px-4">
-            <Button variant="outline" onClick={() => setShowDialog(false)}>{translateText("取消")}</Button>
-            <Button onClick={handleSubmit} disabled={isPending || !isTunnelSupported(form)}>{isPending ? translateText("保存中...") : editingId ? translateText("保存") : translateText("创建")}</Button>
+            {renderTunnelActions(() => setShowDialog(false))}
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -19,7 +19,7 @@ func TestStreamUnlockAIRejectsReachableRegionDenialPages(t *testing.T) {
 		{"Gemini visible warning with successful HTTP", "gemini", `<html><body><p>Gemini isn’t available in your country yet.</p></body></html>`, "https://gemini.google.com/app", "blocked", 200},
 		{"plain ChatGPT login is not proof", "chatgpt", `<html><title>ChatGPT</title><button>Log in</button></html>`, "https://chatgpt.com/auth/login", "unknown", 200},
 		{"plain Claude login is not proof", "claude", `<html><title>Claude</title><button>Sign in</button></html>`, "https://claude.ai/login", "unknown", 200},
-		{"Grok challenge is inconclusive", "grok", `<html><title>Just a moment...</title></html>`, "https://grok.com/", "unknown", 200},
+		{"Grok challenge has a distinct status", "grok", `<html><title>Just a moment...</title></html>`, "https://grok.com/", "challenge", 200},
 		{"forbidden without region evidence is inconclusive", "chatgpt", `Request blocked`, "https://chatgpt.com/auth/login", "unknown", 403},
 		{"localized visible restriction", "claude", `<div>您所在的国家或地区不可用</div>`, "https://claude.ai/login", "blocked", 200},
 		{"JSON escaped localized restriction", "claude", `{"error":{"message":"\u60a8\u6240\u5728\u7684\u56fd\u5bb6\u6216\u5730\u533a\u4e0d\u53ef\u7528"}}`, "https://claude.ai/api/bootstrap", "blocked", 403},
@@ -43,7 +43,7 @@ func TestStreamUnlockAIServiceRequiresValidResponse(t *testing.T) {
 	}{
 		{200, `{"config":{"enabled":true},"user":null}`, "available"},
 		{200, `<html><title>Sign in</title></html>`, "unknown"},
-		{200, `<html><title>Just a moment...</title></html>`, "unknown"},
+		{200, `<html><title>Just a moment...</title></html>`, "challenge"},
 		{200, `{}`, "unknown"},
 		{200, `{"error":"unsupported_country"}`, "blocked"},
 		{200, `{"error":"rate_limited"}`, "unknown"},
@@ -58,6 +58,47 @@ func TestStreamUnlockAIServiceRequiresValidResponse(t *testing.T) {
 		state, _, _ := streamUnlockAIServiceState(tc.status, tc.body, "https://claude.ai/api/bootstrap")
 		if state != tc.want {
 			t.Errorf("status=%d body=%s: state=%q want %q", tc.status, tc.body, state, tc.want)
+		}
+	}
+}
+
+func TestStreamUnlockGrokAnonymousSessionAndChallenge(t *testing.T) {
+	for _, tc := range []struct {
+		status                 int
+		body, mitigation, want string
+	}{
+		{200, `{"status":"unauthenticated"}`, "", "entry_reachable"},
+		{403, `<html><title>Localized verification</title></html>`, "challenge", "challenge"},
+		{200, `{"arbitrary":"data"}`, "", "unknown"},
+	} {
+		client := &http.Client{Transport: streamUnlockTestTransport(func(req *http.Request) (*http.Response, error) {
+			if req.URL.String() != "https://grok.com/api/auth/session" {
+				t.Fatalf("unexpected endpoint %s", req.URL)
+			}
+			return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body)), Header: http.Header{"Cf-Mitigated": {tc.mitigation}}, Request: req}, nil
+		})}
+		result := streamUnlockProviderResult{Status: "unknown", Region: "JP"}
+		streamUnlockProbeAIAvailability(context.Background(), client, "grok", &result)
+		if result.Status != tc.want || result.Region != "JP" {
+			t.Errorf("body=%s got %+v, want %s", tc.body, result, tc.want)
+		}
+	}
+}
+
+func TestStreamUnlockClaudeBootstrapKeepsAccountAndRegionEvidenceSeparate(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"account":null,"feature_flags":{"values":{}}}`, "entry_reachable"},
+		{`{"is_country_supported":true}`, "available"},
+		{`{"is_country_supported":false}`, "blocked"},
+		{`{"locale":"ja-JP"}`, "unknown"},
+	} {
+		client := &http.Client{Transport: streamUnlockTestTransport(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body)), Header: make(http.Header), Request: req}, nil
+		})}
+		result := streamUnlockProviderResult{Status: "unknown"}
+		streamUnlockProbeAIAvailability(context.Background(), client, "claude", &result)
+		if result.Status != tc.want {
+			t.Errorf("body=%s got %+v, want %s", tc.body, result, tc.want)
 		}
 	}
 }

@@ -20,8 +20,8 @@ type speedSample struct {
 	Mbps      float64 `json:"mbps"`
 }
 
-const speedSampleInterval = 100 * time.Millisecond
-const speedReportInterval = 500 * time.Millisecond
+const speedSampleInterval = time.Second
+const speedReportInterval = time.Second
 const speedTCPHandshakeTimeout = 15 * time.Second
 const speedTCPIdleTimeout = 30 * time.Second
 
@@ -52,17 +52,14 @@ func newSpeedMeter(direction string, emit func(speedSample)) *speedMeter {
 }
 func (m *speedMeter) add(n int) {
 	m.bytes += uint64(n)
-	if time.Since(m.last) >= speedSampleInterval {
-		m.sample()
-	}
+	m.sampleIfDue(time.Now())
 }
-func (m *speedMeter) sample() {
-	now := time.Now()
-	elapsed := now.Sub(m.last).Seconds()
-	if elapsed <= 0 {
+func (m *speedMeter) sampleIfDue(now time.Time) {
+	elapsed := now.Sub(m.last)
+	if elapsed < speedSampleInterval {
 		return
 	}
-	mbps := float64(m.bytes-m.lastBytes) * 8 / elapsed / 1e6
+	mbps := float64(m.bytes-m.lastBytes) * 8 / elapsed.Seconds() / 1e6
 	if mbps > m.peak {
 		m.peak = mbps
 	}
@@ -73,12 +70,14 @@ func (m *speedMeter) sample() {
 	m.lastBytes = m.bytes
 }
 func (m *speedMeter) result() speedMeasurement {
-	m.sample()
 	duration := time.Since(m.start).Milliseconds()
 	if duration < 1 {
 		duration = 1
 	}
-	return speedMeasurement{Bytes: m.bytes, DurationMs: duration, Mbps: float64(m.bytes) * 8 / float64(duration) / 1000, PeakMbps: m.peak}
+	average := float64(m.bytes) * 8 / float64(duration) / 1000
+	// Keep the complete byte count in the result. Only full sampling windows
+	// contribute to the live curve and its peak.
+	return speedMeasurement{Bytes: m.bytes, DurationMs: duration, Mbps: average, PeakMbps: max(m.peak, average)}
 }
 
 type speedTCPUpdate struct {
@@ -88,11 +87,35 @@ type speedTCPUpdate struct {
 
 // Refresh each direction when it makes progress, including partial frames.
 // The job context still puts a hard limit on the lifetime of the connection.
-type speedTCPStream struct{ net.Conn }
+type speedTCPStream struct {
+	net.Conn
+	meter *speedMeter
+}
 
 func (c speedTCPStream) Read(p []byte) (int, error) {
-	_ = c.SetReadDeadline(time.Now().Add(speedTCPIdleTimeout))
-	return c.Conn.Read(p)
+	idleUntil := time.Now().Add(speedTCPIdleTimeout)
+	if c.meter == nil {
+		_ = c.SetReadDeadline(idleUntil)
+		return c.Conn.Read(p)
+	}
+	for {
+		sampleAt := c.meter.last.Add(speedSampleInterval)
+		deadline := idleUntil
+		if sampleAt.Before(idleUntil) {
+			deadline = sampleAt
+		}
+		_ = c.SetReadDeadline(deadline)
+		n, err := c.Conn.Read(p)
+		now := time.Now()
+		if !errors.Is(err, os.ErrDeadlineExceeded) || !now.Before(idleUntil) {
+			return n, err
+		}
+		if n > 0 {
+			return n, nil
+		}
+		// Account for seconds without payload while preserving the idle limit.
+		c.meter.sampleIfDue(now)
+	}
 }
 
 func (c speedTCPStream) Write(p []byte) (int, error) {
@@ -110,7 +133,8 @@ func (c speedTCPStream) Write(p []byte) (int, error) {
 	return written, nil
 }
 
-func readSpeedFrames(conn net.Conn, meter *speedMeter) error {
+func readSpeedFrames(conn speedTCPStream, meter *speedMeter) error {
+	conn.meter = meter
 	buffer := make([]byte, 64*1024)
 	var length [4]byte
 	for {
@@ -194,7 +218,7 @@ func serveSpeedTCP(ctx context.Context, task linkSpeedTask, conn net.Conn) {
 	if _, err := conn.Write([]byte{1}); err != nil {
 		return
 	}
-	stream := speedTCPStream{conn}
+	stream := speedTCPStream{Conn: conn}
 	switch header[64] {
 	case 'U':
 		encoder := json.NewEncoder(stream)
@@ -274,7 +298,7 @@ func runSpeedTCP(ctx context.Context, task linkSpeedTask, direction string, emit
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	stream := speedTCPStream{conn}
+	stream := speedTCPStream{Conn: conn}
 	if direction == "download" {
 		meter := newSpeedMeter(direction, emit)
 		if err := readSpeedFrames(stream, meter); err != nil {
@@ -288,6 +312,7 @@ func runSpeedTCP(ctx context.Context, task linkSpeedTask, direction string, emit
 		err    error
 	}, 1)
 	go func() {
+		var previous speedSample
 		for {
 			var update speedTCPUpdate
 			if err := decoder.Decode(&update); err != nil {
@@ -298,7 +323,15 @@ func runSpeedTCP(ctx context.Context, task linkSpeedTask, direction string, emit
 				return
 			}
 			if update.Sample != nil {
-				emit(*update.Sample)
+				sample := *update.Sample
+				// An older receiver may still return 100 ms samples and a short
+				// tail. Derive a full window from its cumulative byte count.
+				elapsedMs := sample.ElapsedMs - previous.ElapsedMs
+				if sample.Direction == direction && elapsedMs >= speedSampleInterval.Milliseconds() && sample.Bytes >= previous.Bytes {
+					sample.Mbps = float64(sample.Bytes-previous.Bytes) * 8 / float64(elapsedMs) / 1000
+					previous = sample
+					emit(sample)
+				}
 			}
 			if update.Result != nil {
 				done <- struct {

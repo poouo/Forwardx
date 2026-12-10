@@ -105,7 +105,7 @@ import {
   serializeRuleTransferText,
   type RuleTransferFileRule,
 } from "@/lib/ruleTransfer";
-import { parseCompatibleRuleTransferText, validateNyanpassImportTarget, type CompatibleRuleFile } from "@/lib/nyanpassImport";
+import { parseCompatibleRuleTransferText, reconcileNyanpassImportPorts, validateNyanpassImportTarget, type CompatibleRuleFile } from "@/lib/nyanpassImport";
 import {
   appendRuleEntryIpv6Addresses,
   filterRuleEntryAddressesForDisplay,
@@ -151,7 +151,8 @@ import {
   Play,
   Pause,
 } from "lucide-react";
-import { GlobeWorkspace, globeTooltip, useGlobeScene } from "@/components/GlobeWorkspace";
+import { RuleGlobeSidebar } from "@/components/rules/RuleGlobeSidebar";
+import { GlobeEditor, GlobeWorkspace, globeTooltip, useGlobeCountries, useGlobeScene } from "@/components/GlobeWorkspace";
 import {
   FORWARD_TYPES,
   FORWARD_TYPE_LABELS,
@@ -170,7 +171,7 @@ import { useMotionEnabled } from "@/components/MotionPolicy";
 import { toast } from "@/lib/localizedToast";
 import { useLocation, useSearch } from "wouter";
 import { TcpingDetailDialog } from "@/components/rules/TcpingDetailDialog";
-import { countryFeatureHasCode, normalizeCountryCode, type CountryFeatureLike } from "@/lib/countryFeatures";
+import { normalizeCountryCode } from "@/lib/countryFeatures";
 import {
   addHostNodeMeta,
   addTunnelHostNodeMeta,
@@ -189,8 +190,7 @@ import { buildLinkAvailabilityIndex } from "@/lib/linkAvailability";
 import { useUrlTab } from "@/hooks/useUrlTab";
 import { useIsMobile } from "@/hooks/useMobile";
 
-const loadReactGlobe = () => import("react-globe.gl");
-const ReactGlobe = lazy(loadReactGlobe) as typeof import("react-globe.gl").default;
+const ThreeGlobe = lazy(() => import("@/components/ThreeGlobe"));
 
 function formatBytes(n: number): string {
   if (!n || n <= 0) return "0 B";
@@ -397,8 +397,6 @@ const RULE_SORT_CATEGORY_RANK = new Map<RuleTransferScopeType, number>(
 const RULE_PAGE_SIZE_OPTIONS: RulePageSize[] = [12, 24, 36, 48];
 const EMPTY_RULE_CATEGORY_COUNTS: RuleCategoryCounts = { all: 0, local: 0, tunnel: 0, chain: 0, group: 0 };
 const RULE_CATEGORY_COUNTS_CACHE_PREFIX = "forwardx.rules.categoryCounts.v2.";
-const RULE_GLOBE_EARTH_IMAGE_URL = "/globe/earth-dark.jpg";
-const RULE_GLOBE_COUNTRIES_URL = "/globe/ne_110m_admin_0_countries.geojson";
 const RULE_GLOBE_PATH_SURFACE_ALTITUDE = 0.028;
 const RULE_GLOBE_PATH_MIN_ALTITUDE = 0.04;
 const RULE_GLOBE_PATH_MAX_ALTITUDE = 0.11;
@@ -406,7 +404,6 @@ const RULE_GLOBE_PATH_LAYER_ALTITUDE_STEP = 0.006;
 const RULE_GLOBE_PATH_LAYER_ALTITUDE_MAX = 0.018;
 const RULE_GLOBE_TARGET_OFFSET_DEGREES = 5.8;
 const RULE_GLOBE_COLORS = ["#334155", "#4ade80", "#f59e0b", "#fb7185", "#2dd4bf", "#f97316", "#84cc16", "#64748b", "#f472b6", "#14b8a6"];
-let reactGlobePrefetchStarted = false;
 
 function normalizeRuleCategoryCounts(value: unknown): RuleCategoryCounts {
   const source = value && typeof value === "object" ? value as Record<string, unknown> : {};
@@ -1240,7 +1237,6 @@ type RuleGlobePath = {
   variant: "track" | "flow";
   rule: any;
   color: string;
-  trackColor: string;
   routeText: string;
   finalHopText: string;
   targetText: string;
@@ -1253,29 +1249,6 @@ type RuleGlobePath = {
   dashAnimateTime: number;
   coords: Array<{ lat: number; lng: number; alt: number }>;
 };
-
-type RuleGlobeCountryFeature = CountryFeatureLike & {
-  type: "Feature";
-  geometry: {
-    type: string;
-    coordinates: unknown;
-  };
-};
-
-function prefetchReactGlobe() {
-  if (reactGlobePrefetchStarted || typeof window === "undefined") return;
-  reactGlobePrefetchStarted = true;
-  const startPrefetch = () => {
-    loadReactGlobe().catch(() => {
-      reactGlobePrefetchStarted = false;
-    });
-  };
-  if ("requestIdleCallback" in window) {
-    window.requestIdleCallback(startPrefetch, { timeout: 2200 });
-  } else {
-    globalThis.setTimeout(startPrefetch, 700);
-  }
-}
 
 function escapeTooltipHtml(value: unknown) {
   return String(value ?? "").replace(/[&<>"']/g, (char) => {
@@ -1304,15 +1277,6 @@ function hashText(value: unknown) {
     hash = Math.imul(hash, 16777619);
   }
   return hash >>> 0;
-}
-
-function hexToRgba(hex: string, alpha: number) {
-  const value = hex.replace("#", "");
-  const red = Number.parseInt(value.slice(0, 2), 16);
-  const green = Number.parseInt(value.slice(2, 4), 16);
-  const blue = Number.parseInt(value.slice(4, 6), 16);
-  if (![red, green, blue].every(Number.isFinite)) return `rgba(148,163,184,${alpha})`;
-  return `rgba(${red},${green},${blue},${Math.max(0, Math.min(1, alpha))})`;
 }
 
 function ruleGlobeColor(rule: any) {
@@ -1683,7 +1647,7 @@ function buildRuleGlobeData(
     const trafficScale = route.totalBytes > 0 ? Math.log10(route.totalBytes + 1) : 0;
     const stroke = 1.25 + Math.min(2.3, trafficScale / 2.4);
     const dashAnimateTime = Math.max(900, 3200 - Math.min(1900, trafficScale * 190));
-    const base: Omit<RuleGlobePath, "id" | "variant" | "trackColor" | "dashAnimateTime"> = {
+    const base: Omit<RuleGlobePath, "id" | "variant" | "dashAnimateTime"> = {
       rule: route.rule,
       color: route.color,
       routeText: route.routeText,
@@ -1701,7 +1665,6 @@ function buildRuleGlobeData(
       ...base,
       id: `track:${route.rule.id}`,
       variant: "track",
-      trackColor: hexToRgba(route.color, route.totalBytes > 0 ? 0.28 : 0.18),
       dashAnimateTime: 0,
     });
     if (route.totalBytes > 0) {
@@ -1709,7 +1672,6 @@ function buildRuleGlobeData(
         ...base,
         id: `flow:${route.rule.id}`,
         variant: "flow",
-        trackColor: route.color,
         dashAnimateTime,
       });
     }
@@ -1740,6 +1702,8 @@ function RuleTrafficGlobe({
   targetGeoByAddress,
   targetGeoLookupReady,
   onEditRule,
+  editor,
+  editorRuleId,
 }: {
   rules: any[];
   hosts: any[];
@@ -1750,70 +1714,74 @@ function RuleTrafficGlobe({
   targetGeoByAddress: Map<string, RuleTargetGeo>;
   targetGeoLookupReady: boolean;
   onEditRule: (rule: any) => void;
+  editor?: (summary: ReactNode) => ReactNode;
+  editorRuleId?: number | null;
 }) {
-  const [hoveredPath, setHoveredPath] = useState<RuleGlobePath | null>(null);
-  const [hoveredPoint, setHoveredPoint] = useState<RuleGlobePoint | null>(null);
-  const [selectedRuleId, setSelectedRuleId] = useState<number | null>(null);
-  const scene = useGlobeScene(Boolean(hoveredPath || hoveredPoint));
-  const { globeRef, size, palette } = scene;
-  const [countries, setCountries] = useState<RuleGlobeCountryFeature[]>([]);
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const scene = useGlobeScene(hoveredKey !== null, !!editor);
+  const editRule = useRef(onEditRule);
+  useEffect(() => { editRule.current = onEditRule; }, [onEditRule]);
+  const countries = useGlobeCountries();
   const globeData = useMemo(
     () => buildRuleGlobeData(rules, hosts, tunnels, forwardGroups, trafficByRule, targetGeoByAddress, targetGeoLookupReady),
     [forwardGroups, hosts, rules, targetGeoByAddress, targetGeoLookupReady, trafficByRule, tunnels],
   );
-  const routeCountryCodes = useMemo(() => {
-    const codes = new Set<string>();
-    globeData.points.forEach((point) => {
-      const code = normalizeCountryCode(point.countryCode);
-      if (code) codes.add(code);
-    });
-    return codes;
-  }, [globeData.points]);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch(RULE_GLOBE_COUNTRIES_URL)
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data) => {
-        if (cancelled || !Array.isArray(data?.features)) return;
-        setCountries(data.features as RuleGlobeCountryFeature[]);
-      })
-      .catch(() => {
-        if (!cancelled) setCountries([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const selectedRoute = globeData.summaries.find((item) => Number(item.rule.id) === selectedRuleId);
-  const activeRuleId = hoveredPath?.rule?.id ?? selectedRoute?.rule.id;
+  const countryCodes = useMemo(() => [...new Set(globeData.points.map(point => normalizeCountryCode(point.countryCode)).filter(Boolean))].sort().join(","), [globeData.points]);
+  const markers = useMemo(() => globeData.points.map(point => ({
+    key: point.rule ? `rule:${point.rule.id}` : point.id,
+    lat: point.lat, lng: point.lng, color: point.color,
+    alt: point.kind === "target" ? 0.046 : 0.034,
+    size: point.kind === "target" ? 0.011 : 0.008,
+    tooltip: () => renderRuleGlobePointTooltip(point),
+    onClick: point.rule ? () => editRule.current(point.rule) : undefined,
+  })), [globeData.points]);
+  const paths = useMemo(() => globeData.paths.map(path => ({
+    key: `rule:${path.rule.id}`, coords: path.coords, color: path.color,
+    opacity: path.variant === "track" ? (path.totalBytes > 0 ? 0.36 : 0.58) : 0.88,
+    width: path.variant === "track" ? Math.max(1.1, path.stroke - 0.45) : path.stroke,
+    flowMs: path.dashAnimateTime, phase: path.dashInitialGap,
+    tooltip: path.variant === "track" ? () => renderRuleGlobePathTooltip(path) : undefined,
+    onClick: () => editRule.current(path.rule),
+  })), [globeData.paths]);
+  const selectedRoute = editor ? globeData.summaries.find(item => Number(item.rule.id) === Number(editorRuleId)) : undefined;
+  const activeKey = editorRuleId && editor ? `rule:${editorRuleId}` : hoveredKey?.startsWith("rule:") ? hoveredKey : null;
   const totalTraffic = globeData.summaries.reduce((sum, item) => sum + item.totalBytes, 0);
+  const focusPath = globeData.paths.find(path => path.variant === "track" && Number(path.rule.id) === editorRuleId)?.coords;
+  const focusPoint = focusPath?.[Math.floor(focusPath.length / 2)] ?? selectedRoute?.routePoints[0];
+  const lat = focusPoint?.lat;
+  const lng = focusPoint?.lng;
+  const { focus, ready } = scene;
+  useEffect(() => {
+    if (editorRuleId && ready && lat !== undefined && lng !== undefined) focus({ lat, lng });
+  }, [editorRuleId, focus, ready, lat, lng]);
+  const openRoute = (ruleId: number | string) => {
+    const route = globeData.summaries.find(item => item.rule.id === ruleId);
+    if (route) onEditRule(route.rule);
+  };
 
   return (
     <>
       <GlobeWorkspace scene={scene} title={translateText("流量转发图")} subtitle={translateText("全球链路 · 流量与节点分布")}
         stats={[{ label: translateText("已定位"), value: `${globeData.summaries.length} / ${rules.length}` }, { label: trafficRangeLabel, value: formatBytes(totalTraffic) }, { label: translateText("待定位"), value: globeData.skipped, tone: globeData.skipped ? "warning" : undefined }]}
         empty={globeData.summaries.length === 0 ? translateText("暂无可定位转发路径") : undefined}
-        legend={<><span className="flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-primary" />{translateText("流量路径")}</span><span>{translateText("点击路径可编辑规则")}</span></>}
-        sidebar={<>
-          <div className="flex items-center justify-between gap-2 border-b border-border/50 px-4 py-3"><h4 className="text-xs font-semibold">{translateText("流量排行")}</h4><span className="text-[11px] text-muted-foreground">{trafficRangeLabel}</span></div>
-          {selectedRoute && <div className="m-3 rounded-xl border border-primary/20 bg-primary/5 p-3">
-            <div className="flex items-start justify-between gap-2"><span className="min-w-0 break-words text-xs font-semibold">{selectedRoute.rule.name}</span><button type="button" aria-label={translateText("取消选择")} className="text-muted-foreground hover:text-foreground" onClick={() => setSelectedRuleId(null)}>×</button></div>
-            <p className="mt-2 break-words font-mono text-[11px] text-muted-foreground">{selectedRoute.routeText}</p>
-            <div className="mt-3 flex justify-between gap-2 text-xs tabular-nums"><span>↓ {formatBytes(selectedRoute.bytesIn)}</span><span>↑ {formatBytes(selectedRoute.bytesOut)}</span></div>
-            <Button variant="outline" size="sm" className="mt-3 h-7 w-full text-xs" onClick={() => onEditRule(selectedRoute.rule)}>{translateText("编辑规则")}</Button>
-          </div>}
-          <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
-            {globeData.summaries.slice(0, 50).map((item, index) => <button type="button" key={item.rule.id} className="globe-list-row" data-active={selectedRoute?.rule.id === item.rule.id} aria-pressed={selectedRoute?.rule.id === item.rule.id} onClick={() => { setSelectedRuleId(Number(item.rule.id)); if (item.routePoints[0]) scene.focus(item.routePoints[0]); }}>
-              <div className="flex min-w-0 items-center gap-2"><span className="w-4 shrink-0 text-[11px] tabular-nums text-muted-foreground">{String(index + 1).padStart(2, "0")}</span><span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: item.color }} /><span className="min-w-0 flex-1 truncate text-xs font-medium">{item.rule.name || translateText("规则 #{0}", [item.rule.id])}</span><span className="shrink-0 text-[11px] tabular-nums">{formatBytes(item.totalBytes)}</span></div>
-              <div className="ml-6 mt-1 truncate font-mono text-[11px] text-muted-foreground">{item.targetText}</div>
-              <div className="ml-6 mt-2 h-1 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full" style={{ width: `${totalTraffic ? Math.max(2, item.totalBytes / totalTraffic * 100) : 0}%`, backgroundColor: item.color }} /></div>
-            </button>)}
-            {globeData.summaries.length === 0 && <p className="px-2 py-8 text-center text-xs text-muted-foreground">{translateText("暂无可定位流量路径")}</p>}
+        legend={<><span className="flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-primary" />{translateText("流量路径")}</span><span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-sky-400" />{translateText("转发节点")}</span></>}
+        sidebar={<RuleGlobeSidebar routes={globeData.summaries} highlightedKey={activeKey} trafficRangeLabel={trafficRangeLabel}
+          formatBytes={formatBytes} onPreview={setHoveredKey} onSelect={openRoute} />}
+        editor={editor?.(selectedRoute && <div className="mt-2 space-y-1.5 text-xs text-muted-foreground">
+          <div className="flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
+            <span>{trafficRangeLabel}</span>
+            <span>{translateText("入向")} {formatBytes(selectedRoute.bytesIn)}</span>
+            <span>{translateText("出向")} {formatBytes(selectedRoute.bytesOut)}</span>
           </div>
-          <div className="border-t border-border/50 px-4 py-3 text-[11px] text-muted-foreground">{translateText("点击排行定位链路")}{globeData.summaries.length > 50 ? ` · ${translateText("显示前 {0} 项", [50])}` : ""}</div>
-        </>}
+          <div className="flex max-h-14 flex-wrap items-center gap-1 overflow-y-auto">
+            {selectedRoute.routePoints.map((point, index) => <Fragment key={`${point.id}:${index}`}>
+              {index > 0 && <span aria-hidden>→</span>}
+              <button type="button" className="min-w-0 max-w-full break-all rounded bg-muted/50 px-1.5 py-0.5 text-left text-foreground hover:bg-accent" onClick={() => scene.focus(point)}>
+                {point.kind === "target" ? selectedRoute.targetText : point.name}
+              </button>
+            </Fragment>)}
+          </div>
+        </div>)}
       >
           <Suspense
             fallback={
@@ -1821,69 +1789,20 @@ function RuleTrafficGlobe({
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />{translateText("正在加载流量转发图")}</div>
             }
           >
-            <ReactGlobe
-              ref={globeRef}
-              width={size.width}
-              height={size.height}
-              backgroundColor="rgba(0,0,0,0)"
-              globeImageUrl={RULE_GLOBE_EARTH_IMAGE_URL}
-              showAtmosphere
-              atmosphereColor={palette.primary}
-              atmosphereAltitude={0.14}
-              showGraticules={false}
-              globeCurvatureResolution={6}
-              polygonsData={countries}
-              polygonGeoJsonGeometry="geometry"
-              polygonAltitude={(country) => countryFeatureHasCode(country as RuleGlobeCountryFeature, routeCountryCodes) ? 0.014 : 0.004}
-              polygonCapColor={(country) => countryFeatureHasCode(country as RuleGlobeCountryFeature, routeCountryCodes) ? palette.cap : "rgba(15,23,42,.03)"}
-              polygonSideColor={(country) => countryFeatureHasCode(country as RuleGlobeCountryFeature, routeCountryCodes) ? palette.side : "rgba(2,6,23,.1)"}
-              polygonStrokeColor={(country) => countryFeatureHasCode(country as RuleGlobeCountryFeature, routeCountryCodes) ? palette.stroke : palette.mutedStroke}
-              polygonCapCurvatureResolution={4}
-              polygonsTransitionDuration={0}
-              pointsData={globeData.points}
-              pointLat="lat"
-              pointLng="lng"
-              pointAltitude={(point) => (point as RuleGlobePoint).kind === "target" ? 0.046 : 0.034}
-              pointRadius={(point) => (point as RuleGlobePoint).kind === "target" ? 0.34 : 0.24}
-              pointResolution={18}
-              pointColor={(point) => (point as RuleGlobePoint).color}
-              pointLabel={(point) => renderRuleGlobePointTooltip(point as RuleGlobePoint)}
-              onPointHover={(point) => setHoveredPoint(point as RuleGlobePoint | null)}
-              onPointClick={(point) => {
-                const rule = (point as RuleGlobePoint | null)?.rule;
-                if (rule) onEditRule(rule);
-              }}
-              pathsData={globeData.paths}
-              pathPoints="coords"
-              pathPointLat="lat"
-              pathPointLng="lng"
-              pathPointAlt="alt"
-              pathResolution={12}
-              pathColor={(path: object) => {
-                const item = path as RuleGlobePath;
-                if (activeRuleId != null && activeRuleId !== item.rule?.id) return hexToRgba(item.color, 0.12);
-                if (item.variant === "track") return item.trackColor;
-                return hoveredPath?.rule?.id === item.rule?.id ? item.color : hexToRgba(item.color, 0.88);
-              }}
-              pathStroke={(path: object) => {
-                const item = path as RuleGlobePath;
-                const hovered = activeRuleId === item.rule?.id;
-                return item.variant === "track" ? Math.max(1.1, item.stroke - 0.45) : item.stroke + (hovered ? 0.75 : 0);
-              }}
-              pathDashLength={(path: object) => (path as RuleGlobePath).variant === "flow" ? 0.16 : 1}
-              pathDashGap={(path: object) => (path as RuleGlobePath).variant === "flow" ? 0.085 : 0}
-              pathDashInitialGap={(path: object) => (path as RuleGlobePath).dashInitialGap}
-              pathDashAnimateTime={(path: object) => scene.motionEnabled && (path as RuleGlobePath).variant === "flow" ? (path as RuleGlobePath).dashAnimateTime : 0}
-              pathTransitionDuration={0}
-              pathLabel={(path) => renderRuleGlobePathTooltip(path as RuleGlobePath)}
-              onPathHover={(path) => setHoveredPath(path as RuleGlobePath | null)}
-              onPathClick={(path) => {
-                const rule = (path as RuleGlobePath | null)?.rule;
-                if (rule) onEditRule(rule);
-              }}
-              showPointerCursor={(objectType) => objectType === "path" || objectType === "point"}
-              enablePointerInteraction
-              onGlobeReady={() => scene.setReady(true)}
+            <ThreeGlobe
+              viewRef={scene.globeRef}
+              size={scene.size}
+              countries={countries}
+              countryCodes={countryCodes}
+              primary={scene.primary}
+              dark={scene.dark}
+              markers={markers}
+              paths={paths}
+              activeKey={activeKey}
+              animated={scene.motionEnabled}
+              autoRotate={scene.autoRotate}
+              onHover={setHoveredKey}
+              onReady={scene.setReady}
             />
           </Suspense>
 
@@ -2119,6 +2038,7 @@ function RulesContent() {
   });
 
   const [showDialog, setShowDialog] = useState(false);
+  const [globeRuleName, setGlobeRuleName] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [formGroupIds, setFormGroupIds] = useState<number[]>([]);
   const [editingRuleOwnerId, setEditingRuleOwnerId] = useState<number | null>(null);
@@ -2416,6 +2336,7 @@ function RulesContent() {
       utils.rules.mapItems.invalidate();
       utils.rules.listSummary.invalidate();
       setShowDialog(false);
+      setGlobeRuleName(null);
       resetForm();
       toast.success(translateText("规则更新成功"));
     },
@@ -2460,10 +2381,6 @@ function RulesContent() {
 
   const [trafficDetailRule, setTrafficDetailRule] = useState<{ id: number; name: string; isForwardChain?: boolean; probeMethod?: "tcping" | "ping" } | null>(null);
   const [selfTestRule, setSelfTestRule] = useState<{ id: number; name: string } | null>(null);
-
-  useEffect(() => {
-    prefetchReactGlobe();
-  }, []);
 
   const setRouteMode = (mode: RuleRouteMode) => {
     if (mode === form.routeMode) return;
@@ -2703,6 +2620,7 @@ function RulesContent() {
   };
 
   const openEdit = (rule: any) => {
+    setGlobeRuleName(null);
     setFormGroupIds(rule.personalGroupIds || []);
     setEditingRuleOwnerId(Number(rule.userId));
     const editForwardGroup = rule.forwardGroupId
@@ -5343,22 +5261,36 @@ function RulesContent() {
     return { ok: true, message: translateText("已识别 {0} 条{1}规则", [importFile.rules.length, ruleTransferScopeLabels[importScopeType]]), rules: importFile.rules };
   }, [importFile, importFileError, importResourceId, importScopeType, importSourceMode, manualImportValidation,isNyanpassImport,nyanpassPaste,nyanpassFile,importNyanpassProtocol,importNyanpassAcknowledged,selectedImportResource,user?.role]);
 
-  const importValidation = useMemo(() => {
+  const importValidation = useMemo<{
+    ok: boolean;
+    message: string;
+    rules: RuleTransferFileRule[];
+    preservePorts: boolean;
+    mergedCount?: number;
+    conflictPort?: number;
+  }>(() => {
     const parsed = parseRuleImportPorts(importPortText);
     if (!parsed.ok) return { ok: false, message: parsed.error, rules: [] as RuleTransferFileRule[], preservePorts: true };
-    const rules = assignRuleImportPorts(baseImportValidation.rules, importRetryState?.ports ?? parsed.ports, importSourceMode === "manual" && !importRetryState);
+    const assigned = assignRuleImportPorts(baseImportValidation.rules, importRetryState?.ports ?? parsed.ports, importSourceMode === "manual" && !importRetryState);
+    const nyanpass = isNyanpassImport ? reconcileNyanpassImportPorts(assigned) : null;
+    const rules = nyanpass?.rules ?? assigned;
+    if (nyanpass?.conflictPort) return { ok: false, message: translateText("ny 监听端口 {0} 对应多条配置不同的规则，请在「监听端口」中为它们指定不同端口。", [nyanpass.conflictPort]), rules, preservePorts: true, conflictPort: nyanpass.conflictPort };
     const conflict = importSourceMode === "manual" ? findRuleTransferPortConflict(rules) : null;
     if (conflict) return { ok: false, message: translateText("第 {0}、{1} 行的监听端口 {2} 重复", [conflict.firstIndex + 1, conflict.secondIndex + 1, conflict.port]), rules, preservePorts: true };
     if (!selectedImportResource && baseImportValidation.ok) return { ok: false, message: translateText("请选择{0}", [ruleTransferScopeLabels[importScopeType]]), rules, preservePorts: true };
     return { ...baseImportValidation,
       rules,
+      mergedCount: nyanpass?.mergedCount,
+      message: baseImportValidation.ok && nyanpass?.mergedCount
+        ? translateText("将导入 {0} 条规则，已合并 {1} 条同端口且转发配置相同的规则。", [rules.length, nyanpass.mergedCount])
+        : baseImportValidation.message,
       preservePorts: isNyanpassImport || importFile?.importSource === "text" || !!parsed.ports.length || !!importRetryState?.preservePorts || (importSourceMode === "manual" && rules.some(rule => rule.sourcePort > 0)),
     };
   }, [baseImportValidation, importPortText, importRetryState, isNyanpassImport, importSourceMode, importFile?.importSource, selectedImportResource, importScopeType]);
 
   const batchImportSourceReady = (isNyanpassImport ? !!nyanpassFile && (!nyanpassPaste || nyanpassPaste.ok)
     : importSourceMode === "manual" ? manualImportValidation.ok : !!importFile && !importFileError)
-    && parseRuleImportPorts(importPortText).ok && importValidation.rules.length > 0
+    && parseRuleImportPorts(importPortText).ok && importValidation.rules.length > 0 && !importValidation.conflictPort
     && !(importSourceMode === "manual" && findRuleTransferPortConflict(importValidation.rules));
   const batchImportTargetError = isNyanpassImport && selectedImportResource
     ? validateNyanpassImportTarget(importValidation.rules, { protocol: importNyanpassProtocol, scope: importScopeType, resource: selectedImportResource, admin: user?.role === "admin" }) : null;
@@ -6329,6 +6261,7 @@ function RulesContent() {
     setCopyRuleIds([]);
     setShowCopyDialog(false);
     setShowDialog(false);
+    setGlobeRuleName(null);
     setResetTrafficTarget(null);
     setFilterUser(value);
   };
@@ -6621,6 +6554,14 @@ function RulesContent() {
       </Card>
     );
   };
+
+  const closeRuleEditor = () => {
+    if (isPending) return;
+    setShowDialog(false);
+    setGlobeRuleName(null);
+    resetForm();
+  };
+  const showGlobeRuleEditor = showDialog && globeRuleName !== null && isRuleGlobeView;
 
   return (
     <div className="space-y-6">
@@ -6977,12 +6918,12 @@ function RulesContent() {
 
       {isOwnRuleScope && <RuleGroupBar value={activePersonalGroupId} onChange={setPersonalGroupFilter} category={ruleCategory} />}
       <RuleContentTransition transitionKey={ruleContentTransitionKey}>
-      {isLoading || (!ruleStatusSnapshotReady && !hasCachedRuleStatus) ? (
+      {!showGlobeRuleEditor && (isLoading || (!ruleStatusSnapshotReady && !hasCachedRuleStatus)) ? (
         <DataSectionLoading label={isLoading ? translateText("正在加载转发规则") : translateText("正在加载规则状态")} />
-      ) : filteredRules.length > 0 ? (
+      ) : filteredRules.length > 0 || showGlobeRuleEditor ? (
         <>
           {effectiveViewMode === "globe" ? (
-            (!hosts || !tunnels || !forwardGroups) ? (
+            (!hosts || !tunnels || !forwardGroups) && !showGlobeRuleEditor ? (
               <DataSectionLoading label={translateText("正在加载转发流量地图")} />
             ) : (
               <RuleTrafficGlobe
@@ -6994,7 +6935,16 @@ function RulesContent() {
                 trafficRangeLabel={trafficRangeLabel}
                 targetGeoByAddress={targetGeoByAddress}
                 targetGeoLookupReady={targetGeoLookupReady}
-                onEditRule={openEdit}
+                onEditRule={rule => {
+                  if (showDialog) return;
+                  openEdit(rule);
+                  setGlobeRuleName(rule.name || translateText("规则 #{0}", [rule.id]));
+                }}
+                editorRuleId={showGlobeRuleEditor ? editingId : null}
+                editor={showGlobeRuleEditor ? summary => <GlobeEditor title={translateText("编辑规则")} name={globeRuleName!}
+                  pending={isPending} onClose={closeRuleEditor} actions={renderRuleFormActions()} summary={summary}>
+                  {renderRuleFormBody()}
+                </GlobeEditor> : undefined}
               />
             )
           ) : effectiveViewMode === "card" ? (
@@ -7178,438 +7128,16 @@ function RulesContent() {
       )}
 
       <Dialog
-        open={showDialog}
-        onOpenChange={(open) => {
-          if (!open) resetForm();
-          setShowDialog(open);
-        }}
+        open={showDialog && !showGlobeRuleEditor}
+        onOpenChange={open => { if (!open) closeRuleEditor(); }}
       >
         <DialogContent className="max-h-[96svh] w-[calc(100vw-1rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-3 overflow-hidden p-4 sm:max-w-2xl sm:p-5">
           <DialogHeader>
             <DialogTitle>{editingId ? translateText("编辑规则") : translateText("添加转发规则")}</DialogTitle>
             {!editingId && user?.role === "admin" && <DialogDescription>{translateText("新增规则归属：")}{ruleOperationOwnerLabel}</DialogDescription>}
           </DialogHeader>
-          <div className="min-h-0 touch-pan-y scroll-pb-28 space-y-3 overflow-y-auto overscroll-contain pb-5 pr-1">
-            <Tabs
-              value={form.routeMode}
-              onValueChange={(value) => setRouteMode(value as RuleRouteMode)}
-              className="space-y-3"
-            >
-              <SlidingTabsList
-                items={routeModeTabItems}
-                activeValue={form.routeMode}
-                onValueChange={setRouteMode}
-                ariaLabel={translateText("转发规则类型")}
-                minItemWidthRem={5.75}
-              />
-            </Tabs>
-
-            <RuleRouteTransition
-              transitionKey={`rule-route-${form.routeMode}-${isForwardGroupRouteMode ? "resource" : "direct"}`}
-              className="space-y-3"
-            >
-              {form.routeMode === "tunnel" && (
-                <div className="space-y-2 rounded-md border border-chart-4/20 bg-chart-4/5 p-2.5">
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-                    <div className="space-y-2">
-                      <Label>{translateText("使用隧道")}</Label>
-                      <Select
-                        value={form.tunnelId ? String(form.tunnelId) : undefined}
-                        disabled={availableTunnels.length === 0}
-                        onValueChange={(v) => {
-                          const nextTunnelId = Number(v);
-                          const tunnel = nextTunnelId ? tunnels?.find((t: any) => t.id === nextTunnelId) : null;
-                          setForm({
-                            ...form,
-                            tunnelId: nextTunnelId,
-                            hostId: tunnel ? tunnel.entryHostId : null,
-                          });
-                        }}
-                      >
-                        <SelectTrigger><SelectValue placeholder={translateText("请选择隧道")} /></SelectTrigger>
-                        <SelectContent>
-                          {availableTunnels.map((t: any) => (
-                            <SelectItem key={t.id} value={String(t.id)} textValue={getTunnelSelectText(t)}>
-                              {renderTunnelSelectLabel(t)}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <Badge variant="outline" className="h-9 justify-center gap-1.5 border-chart-4/30 px-3 text-chart-4">
-                      <Network className="h-3.5 w-3.5" />
-                      {selectedTunnelDisplay.shortLabel}
-                    </Badge>
-                  </div>
-                  {availableTunnels.length === 0 && (
-                    <p className="text-xs text-amber-600">{translateText("暂无可用隧道，请先在链路管理中创建隧道。")}</p>
-                  )}
-                  {selectedTunnel && (
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      {renderTunnelRoute(selectedTunnel, true)}
-                      <code className="rounded bg-background/60 px-1.5 py-0.5">:{selectedTunnel.listenPort}</code>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {isForwardGroupRouteMode && (
-                <div className="space-y-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 p-2.5">
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-                    <div className="space-y-2">
-                      <Label>{form.routeMode === "local" ? (isLegacyLocalRuleEdit ? translateText("迁移到新版端口转发") : translateText("使用端口转发")) : form.routeMode === "chain" ? translateText("使用转发链") : translateText("使用转发组")}</Label>
-                      <Select
-                        value={form.forwardGroupId ? String(form.forwardGroupId) : undefined}
-                        disabled={(form.routeMode === "local" ? availablePortForwardGroups : form.routeMode === "chain" ? availableForwardChainGroups : availableFailoverForwardGroups).length === 0}
-                        onValueChange={(v) => {
-                          const nextGroupId = Number(v);
-                          const group = nextGroupId ? forwardGroupById.get(nextGroupId) : null;
-                          setForm({
-                            ...form,
-                            forwardGroupId: nextGroupId,
-                            forwardType: getForwardGroupRuleForwardType(group, form.forwardType),
-                            hostId: null,
-                            tunnelId: null,
-                            failoverEnabled: isForwardChainGroup(group) ? false : form.failoverEnabled,
-                          });
-                        }}
-                      >
-                        <SelectTrigger><SelectValue placeholder={form.routeMode === "local" ? translateText("请选择端口转发") : form.routeMode === "chain" ? translateText("请选择转发链") : translateText("请选择转发组")} /></SelectTrigger>
-                        <SelectContent>
-                          {(form.routeMode === "local" ? availablePortForwardGroups : form.routeMode === "chain" ? availableForwardChainGroups : availableFailoverForwardGroups).map((group: any) => (
-                            <SelectItem key={group.id} value={String(group.id)} textValue={getForwardGroupSelectText(group)}>
-                              {renderForwardGroupSelectLabel(group)}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <Badge variant="outline" className="h-9 justify-center gap-1.5 border-emerald-500/30 px-3 text-emerald-600">
-                      {form.routeMode === "local" ? <ArrowRightLeft className="h-3.5 w-3.5" /> : form.routeMode === "chain" ? <GitBranch className="h-3.5 w-3.5" /> : <Layers3 className="h-3.5 w-3.5" />}
-                      {isLegacyLocalRuleEdit && !selectedForwardGroup ? translateText("待选择") : FORWARD_TYPE_LABELS[effectiveRouteForwardType] || effectiveRouteForwardType}
-                    </Badge>
-                  </div>
-                  {isLegacyLocalRuleEdit && form.routeMode === "local" && (
-                    <p className="text-xs text-amber-600">{translateText("旧版端口转发规则需要选择新版端口转发，保存后会保留当前目标地址和端口配置。")}</p>
-                  )}
-                  {form.routeMode === "local" && availablePortForwardGroups.length === 0 && (
-                    <p className="text-xs text-amber-600">{translateText("暂无可用端口转发，请先在链路管理中创建并启用。")}</p>
-                  )}
-                  {selectedForwardGroup && (
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      {(selectedForwardGroup.members || []).slice(0, 4).map((member: any, index: number) => (
-                        <span key={member.id} className="rounded bg-background/60 px-1.5 py-0.5">
-                          {index + 1}. {getForwardGroupMemberLabel(member)}
-                        </span>
-                      ))}
-                      {(selectedForwardGroup.members || []).length > 4 && <span>+{(selectedForwardGroup.members || []).length - 4}</span>}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {form.routeMode === "local" && !isForwardGroupRouteMode && (
-                <div className="space-y-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 p-2.5">
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-                    <div className="space-y-2">
-                      <Label>{translateText("使用按量计费资源")}</Label>
-                      <Select
-                        value={form.hostId ? String(form.hostId) : undefined}
-                        disabled={availableTrafficBillingHosts.length === 0}
-                        onValueChange={(v) => {
-                          const nextHostId = Number(v);
-                          latestPortCheckRef.current += 1;
-                          setPortStatus("idle");
-                          setPortRangeError(null);
-                          setForm({
-                            ...form,
-                            hostId: nextHostId,
-                            tunnelId: null,
-                            forwardGroupId: null,
-                          });
-                        }}
-                      >
-                        <SelectTrigger><SelectValue placeholder={translateText("请选择按量计费资源")} /></SelectTrigger>
-                        <SelectContent>
-                          {availableTrafficBillingHosts.map((host: any) => (
-                            <SelectItem key={host.id} value={String(host.id)} textValue={getHostOptionText(host)}>
-                              {renderHostStatusLabel(host)}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <Badge variant="outline" className="h-9 justify-center gap-1.5 border-emerald-500/30 px-3 text-emerald-600">
-                      <ArrowRightLeft className="h-3.5 w-3.5" />{translateText("按量计费")}</Badge>
-                  </div>
-                  {availableTrafficBillingHosts.length === 0 && (
-                    <p className="text-xs text-amber-600">{translateText("暂无可用按量计费资源，请确认资源授权和余额。")}</p>
-                  )}
-                  {selectedHost && (
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      {renderHostStatusLabel(selectedHost)}
-                      <span className="rounded bg-background/60 px-1.5 py-0.5">{translateText("端口 ")}{sourcePortRangeText}</span>
-                    </div>
-                  )}
-                </div>
-              )}
-            </RuleRouteTransition>
-            <div className="grid min-w-0 grid-cols-2 gap-3 [&>*]:min-w-0">
-              <div className="col-span-2 space-y-2 sm:col-span-1">
-                <Label>{translateText("规则名称")}</Label>
-                <Input
-                  placeholder={translateText("例如: Web 服务转发")}
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label>{translateText("协议")}</Label>
-                <Select
-                  value={form.protocol}
-                  onValueChange={(v) => setForm({
-                    ...form,
-                    protocol: v as any,
-                    failoverEnabled: v === "tcp" ? form.failoverEnabled : false,
-                  })}
-                >
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="tcp">TCP</SelectItem>
-                    <SelectItem value="udp">UDP</SelectItem>
-                    <SelectItem value="both">TCP+UDP</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              {!isForwardGroupRouteMode && form.routeMode === "local" && (
-                <div className="space-y-2">
-                  <Label>{translateText("转发工具")}</Label>
-                  {!routeModeLocked && form.routeMode === "local" ? (
-                    <Select
-                      value={form.forwardType}
-                      onValueChange={(v) => setForm({
-                        ...form,
-                        forwardType: v as any,
-                        gostMode: "direct" as const,
-                        gostRelayHost: "",
-                        gostRelayPort: 0,
-                        tunnelId: null,
-                      })}
-                    >
-                      <SelectTrigger><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        {usableForwardTypes.map((t) => (
-                          <SelectItem key={t} value={t}>{FORWARD_TYPE_LABELS[t]}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  ) : (
-                    <div className="flex h-10 items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-3 text-sm">
-                      <span className="truncate">{FORWARD_TYPE_LABELS[effectiveRouteForwardType] || effectiveRouteForwardType}</span>
-                      <Badge variant="outline" className="shrink-0 text-[11px]">
-                        {isForwardGroupRouteMode ? translateText("上级决定") : translateText("已锁定")}
-                      </Badge>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                <Label>{translateText("源端口")}</Label>
-                  <span className="truncate text-xs text-muted-foreground" title={translateText("允许端口范围: {0}", [sourcePortRangeText])}>
-                    {sourcePortRangeText}
-                  </span>
-                </div>
-                <div className="flex gap-2">
-                  <div className="relative min-w-0 flex-1">
-                    <Input
-                      type="text"
-                      pattern="[0-9]*"
-                      placeholder={isForwardGroupRouteMode ? translateText("例如 8080") : translateText("0=随机")}
-                      value={form.sourcePort || ""}
-                      inputMode="numeric"
-                      onChange={(e) => {
-                        latestPortCheckRef.current += 1;
-                        setPortRangeError(null);
-                        setPortStatus("idle");
-                        setForm({ ...form, sourcePort: parseInt(e.target.value) || 0 });
-                      }}
-                      className={`pr-24 ${
-                        portStatus === "used" ? "border-destructive" :
-                        portStatus === "available" ? "border-emerald-500" : ""
-                      }`}
-                    />
-                    {portStatus === "used" && (
-                      <div className="absolute right-2.5 top-1/2 inline-flex max-w-[5.5rem] -translate-y-1/2 items-center gap-1 text-[11px] font-medium text-destructive" title={portStatusHint?.title}>
-                        <XCircle className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">{portStatusHint?.text || translateText("不可用")}</span>
-                      </div>
-                    )}
-                    {portStatus === "available" && (
-                      <div className="absolute right-2.5 top-1/2 inline-flex max-w-[5.5rem] -translate-y-1/2 items-center gap-1 text-[11px] font-medium text-emerald-600" title={portStatusHint?.title}>
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">{portStatusHint?.text || translateText("可用")}</span>
-                      </div>
-                    )}
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    className="h-10 w-10 shrink-0"
-                    onClick={handleRandomPort}
-                    title={translateText("随机分配端口")}
-                    disabled={isForwardGroupRouteMode ? !form.forwardGroupId : !form.hostId}
-                  >
-                    <Shuffle className="h-4 w-4" />
-                  </Button>
-                </div>
-                {(portConfigurationError || portRangeError) && (
-                  <p role="status" aria-live="polite" className="text-xs text-destructive" data-testid="rule-port-diagnostic">
-                    {portConfigurationError || portRangeError}
-                  </p>
-                )}
-              </div>
-              <div className="space-y-2">
-                <Label>{translateText("目标地址")}</Label>
-                <Input
-                  placeholder={translateText("例如: 10.0.0.1 或 example.com")}
-                  value={form.targetIp}
-                  onChange={(e) => setForm({ ...form, targetIp: e.target.value })}
-                />
-              </div>
-              <div className="space-y-2 sm:col-span-2">
-                <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(220px,0.9fr)] sm:items-end">
-                  <div className="space-y-2">
-                    <Label>{translateText("目标端口 ")}<span className="text-destructive">*</span></Label>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={65535}
-                      step={1}
-                      placeholder={translateText("例如: 80")}
-                      value={form.targetPort || ""}
-                      onChange={(e) => setForm({ ...form, targetPort: parseInt(e.target.value) || 0 })}
-                    />
-                  </div>
-                  <div className="flex min-h-10 flex-col gap-2 rounded-md bg-muted/35 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 space-y-0.5">
-                      <Label className="text-sm font-medium">{translateText("异常通知")}</Label>
-                    </div>
-                    <HintSwitch
-                      aria-label={translateText("异常通知")}
-                      hint={telegramBotReady ? translateText("规则运行异常时提醒已绑定所选通知渠道的管理员。") : translateText("请先在系统设置中配置并启用所选通知渠道。")}
-                      checked={telegramBotReady && form.telegramErrorNotifyEnabled}
-                      disabled={!telegramBotReady}
-                      onCheckedChange={(checked) => setForm({ ...form, telegramErrorNotifyEnabled: checked })}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-            {kernelForwardWarning && (
-              <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">
-                <div className="flex min-w-0 items-start gap-2">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span className="min-w-0 leading-5">{kernelForwardWarning}</span>
-                </div>
-              </div>
-            )}
-            {showMainBackupConfig && (
-            <div className="space-y-2 rounded-md border border-border/60 bg-muted/20 p-2.5">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0">
-                  <Label className="text-sm">{translateText("出站策略")}</Label>
-                </div>
-                <Select
-                  value={form.failoverEnabled ? form.failoverStrategy : "disabled"}
-                  onValueChange={(value: FailoverMode) => {
-                    const nextEnabled = !selectedForwardGroupIsChain && value !== "disabled";
-                    setForm({
-                      ...form,
-                      forwardType: nextEnabled && canAutoSwitchMainBackupToGost ? "gost" : form.forwardType,
-                      failoverEnabled: nextEnabled,
-                      failoverStrategy: value === "disabled" ? form.failoverStrategy : value,
-                      protocol: nextEnabled ? "tcp" : form.protocol,
-                    });
-                  }}
-                  disabled={!canUseMainBackup}
-                >
-                  <SelectTrigger className="h-9 w-full sm:w-[220px]">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {failoverModeOptions.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              {form.failoverEnabled && (
-                <div className="space-y-2">
-                  <div className="space-y-2">
-                    <Label>{translateText("备用出站（每行一个，最多 10 个）")}</Label>
-                    <Textarea
-                      value={form.failoverTargetsText}
-                      onChange={(event) => setForm({ ...form, failoverTargetsText: event.target.value })}
-                      placeholder={"10.0.0.1:80\nexample.com:443"}
-                      className="min-h-24 font-mono text-sm"
-                      spellCheck={false}
-                    />
-                  </div>
-                  <div className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3 [&>*]:min-w-0">
-                    <div className="space-y-2">
-                      <Label>{translateText("切换时间（秒）")}</Label>
-                      <Input
-                        type="number"
-                        min={10}
-                        max={3600}
-                        step={1}
-                        value={form.failoverSeconds || ""}
-                        onChange={(event) => setForm({ ...form, failoverSeconds: parseInt(event.target.value) || 0 })}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label>{translateText("恢复观察（秒）")}</Label>
-                      <Input
-                        type="number"
-                        min={10}
-                        max={3600}
-                        step={1}
-                        value={form.recoverSeconds || ""}
-                        onChange={(event) => setForm({ ...form, recoverSeconds: parseInt(event.target.value) || 0 })}
-                      />
-                    </div>
-                    {form.failoverStrategy === "fallback" && (
-                      <div className="col-span-2 flex items-center justify-between gap-3 rounded-md border border-border/50 bg-background/55 px-2.5 py-2 sm:col-span-1">
-                        <div>
-                          <Label className="text-sm">{translateText("恢复后切回")}</Label>
-                        </div>
-                        <Switch
-                          checked={form.autoFailback}
-                          onCheckedChange={(checked) => setForm({ ...form, autoFailback: checked })}
-                        />
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-            )}
-            {(editingId ? editingRuleOwnerId === Number(user?.id) : !createOwnerUserId || createOwnerUserId === Number(user?.id)) && <RuleGroupMultiSelect value={formGroupIds} onChange={setFormGroupIds} />}
-            {user?.role === "admin" && <RuleLimitsForm key={`${showDialog}-${editingId}`} value={form.limits} onChange={limits => setForm(prev => ({ ...prev, limits }))} />}
-          </div>
-          <DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-background/95 pt-3">
-            <Button variant="outline" onClick={() => setShowDialog(false)}>{translateText("取消")}</Button>
-            <Button
-              onClick={handleSubmit}
-              disabled={isPending || !form.name || (!isForwardGroupRouteMode && !form.hostId) || !form.targetIp || !form.targetPort || portStatus === "used" || (form.routeMode === "local" && !canUseLocalForward) || (form.routeMode === "tunnel" && !form.tunnelId) || (isForwardGroupRouteMode && !form.forwardGroupId) || (form.failoverEnabled && form.protocol !== "tcp")}
-            >
-              {isPending ? translateText("处理中...") : editingId ? translateText("保存") : translateText("创建")}
-            </Button>
-          </DialogFooter>
+          {renderRuleFormBody()}
+          <div className="border-t border-border/60 bg-background/95 pt-3">{renderRuleFormActions()}</div>
         </DialogContent>
       </Dialog>
 
@@ -7907,7 +7435,11 @@ function RulesContent() {
                             : "border-border/60 bg-muted/30 text-muted-foreground"
                       }`}
                     >
-                      {batchImportSourceReady ? translateText("已识别 {0} 条规则", [importValidation.rules.length]) : importValidation.message}
+                      {batchImportSourceReady
+                        ? importValidation.mergedCount
+                          ? translateText("将导入 {0} 条规则，已合并 {1} 条同端口且转发配置相同的规则。", [importValidation.rules.length, importValidation.mergedCount])
+                          : translateText("已识别 {0} 条规则", [importValidation.rules.length])
+                        : importValidation.message}
                     </div>
                   )}
                   {isNyanpassImport && <NyanpassImportPreview rules={importValidation.rules} />}
@@ -8446,6 +7978,438 @@ function RulesContent() {
       </Dialog>
     </div>
   );
+
+  function renderRuleFormBody() {
+    return (
+          <div className="min-h-0 touch-pan-y scroll-pb-28 space-y-3 overflow-y-auto overscroll-contain pb-5 pr-1">
+            <Tabs
+              value={form.routeMode}
+              onValueChange={(value) => setRouteMode(value as RuleRouteMode)}
+              className="space-y-3"
+            >
+              <SlidingTabsList
+                items={routeModeTabItems}
+                activeValue={form.routeMode}
+                onValueChange={setRouteMode}
+                ariaLabel={translateText("转发规则类型")}
+                minItemWidthRem={5.75}
+              />
+            </Tabs>
+
+            <RuleRouteTransition
+              transitionKey={`rule-route-${form.routeMode}-${isForwardGroupRouteMode ? "resource" : "direct"}`}
+              className="space-y-3"
+            >
+              {form.routeMode === "tunnel" && (
+                <div className="space-y-2 rounded-md border border-chart-4/20 bg-chart-4/5 p-2.5">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+                    <div className="space-y-2">
+                      <Label>{translateText("使用隧道")}</Label>
+                      <Select
+                        value={form.tunnelId ? String(form.tunnelId) : undefined}
+                        disabled={availableTunnels.length === 0}
+                        onValueChange={(v) => {
+                          const nextTunnelId = Number(v);
+                          const tunnel = nextTunnelId ? tunnels?.find((t: any) => t.id === nextTunnelId) : null;
+                          setForm({
+                            ...form,
+                            tunnelId: nextTunnelId,
+                            hostId: tunnel ? tunnel.entryHostId : null,
+                          });
+                        }}
+                      >
+                        <SelectTrigger><SelectValue placeholder={translateText("请选择隧道")} /></SelectTrigger>
+                        <SelectContent>
+                          {availableTunnels.map((t: any) => (
+                            <SelectItem key={t.id} value={String(t.id)} textValue={getTunnelSelectText(t)}>
+                              {renderTunnelSelectLabel(t)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <Badge variant="outline" className="h-9 justify-center gap-1.5 border-chart-4/30 px-3 text-chart-4">
+                      <Network className="h-3.5 w-3.5" />
+                      {selectedTunnelDisplay.shortLabel}
+                    </Badge>
+                  </div>
+                  {availableTunnels.length === 0 && (
+                    <p className="text-xs text-amber-600">{translateText("暂无可用隧道，请先在链路管理中创建隧道。")}</p>
+                  )}
+                  {selectedTunnel && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      {renderTunnelRoute(selectedTunnel, true)}
+                      <code className="rounded bg-background/60 px-1.5 py-0.5">:{selectedTunnel.listenPort}</code>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {isForwardGroupRouteMode && (
+                <div className="space-y-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 p-2.5">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+                    <div className="space-y-2">
+                      <Label>{form.routeMode === "local" ? (isLegacyLocalRuleEdit ? translateText("迁移到新版端口转发") : translateText("使用端口转发")) : form.routeMode === "chain" ? translateText("使用转发链") : translateText("使用转发组")}</Label>
+                      <Select
+                        value={form.forwardGroupId ? String(form.forwardGroupId) : undefined}
+                        disabled={(form.routeMode === "local" ? availablePortForwardGroups : form.routeMode === "chain" ? availableForwardChainGroups : availableFailoverForwardGroups).length === 0}
+                        onValueChange={(v) => {
+                          const nextGroupId = Number(v);
+                          const group = nextGroupId ? forwardGroupById.get(nextGroupId) : null;
+                          setForm({
+                            ...form,
+                            forwardGroupId: nextGroupId,
+                            forwardType: getForwardGroupRuleForwardType(group, form.forwardType),
+                            hostId: null,
+                            tunnelId: null,
+                            failoverEnabled: isForwardChainGroup(group) ? false : form.failoverEnabled,
+                          });
+                        }}
+                      >
+                        <SelectTrigger><SelectValue placeholder={form.routeMode === "local" ? translateText("请选择端口转发") : form.routeMode === "chain" ? translateText("请选择转发链") : translateText("请选择转发组")} /></SelectTrigger>
+                        <SelectContent>
+                          {(form.routeMode === "local" ? availablePortForwardGroups : form.routeMode === "chain" ? availableForwardChainGroups : availableFailoverForwardGroups).map((group: any) => (
+                            <SelectItem key={group.id} value={String(group.id)} textValue={getForwardGroupSelectText(group)}>
+                              {renderForwardGroupSelectLabel(group)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <Badge variant="outline" className="h-9 justify-center gap-1.5 border-emerald-500/30 px-3 text-emerald-600">
+                      {form.routeMode === "local" ? <ArrowRightLeft className="h-3.5 w-3.5" /> : form.routeMode === "chain" ? <GitBranch className="h-3.5 w-3.5" /> : <Layers3 className="h-3.5 w-3.5" />}
+                      {isLegacyLocalRuleEdit && !selectedForwardGroup ? translateText("待选择") : FORWARD_TYPE_LABELS[effectiveRouteForwardType] || effectiveRouteForwardType}
+                    </Badge>
+                  </div>
+                  {isLegacyLocalRuleEdit && form.routeMode === "local" && (
+                    <p className="text-xs text-amber-600">{translateText("旧版端口转发规则需要选择新版端口转发，保存后会保留当前目标地址和端口配置。")}</p>
+                  )}
+                  {form.routeMode === "local" && availablePortForwardGroups.length === 0 && (
+                    <p className="text-xs text-amber-600">{translateText("暂无可用端口转发，请先在链路管理中创建并启用。")}</p>
+                  )}
+                  {selectedForwardGroup && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      {(selectedForwardGroup.members || []).slice(0, 4).map((member: any, index: number) => (
+                        <span key={member.id} className="rounded bg-background/60 px-1.5 py-0.5">
+                          {index + 1}. {getForwardGroupMemberLabel(member)}
+                        </span>
+                      ))}
+                      {(selectedForwardGroup.members || []).length > 4 && <span>+{(selectedForwardGroup.members || []).length - 4}</span>}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {form.routeMode === "local" && !isForwardGroupRouteMode && (
+                <div className="space-y-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 p-2.5">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+                    <div className="space-y-2">
+                      <Label>{translateText("使用按量计费资源")}</Label>
+                      <Select
+                        value={form.hostId ? String(form.hostId) : undefined}
+                        disabled={availableTrafficBillingHosts.length === 0}
+                        onValueChange={(v) => {
+                          const nextHostId = Number(v);
+                          latestPortCheckRef.current += 1;
+                          setPortStatus("idle");
+                          setPortRangeError(null);
+                          setForm({
+                            ...form,
+                            hostId: nextHostId,
+                            tunnelId: null,
+                            forwardGroupId: null,
+                          });
+                        }}
+                      >
+                        <SelectTrigger><SelectValue placeholder={translateText("请选择按量计费资源")} /></SelectTrigger>
+                        <SelectContent>
+                          {availableTrafficBillingHosts.map((host: any) => (
+                            <SelectItem key={host.id} value={String(host.id)} textValue={getHostOptionText(host)}>
+                              {renderHostStatusLabel(host)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <Badge variant="outline" className="h-9 justify-center gap-1.5 border-emerald-500/30 px-3 text-emerald-600">
+                      <ArrowRightLeft className="h-3.5 w-3.5" />{translateText("按量计费")}</Badge>
+                  </div>
+                  {availableTrafficBillingHosts.length === 0 && (
+                    <p className="text-xs text-amber-600">{translateText("暂无可用按量计费资源，请确认资源授权和余额。")}</p>
+                  )}
+                  {selectedHost && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      {renderHostStatusLabel(selectedHost)}
+                      <span className="rounded bg-background/60 px-1.5 py-0.5">{translateText("端口 ")}{sourcePortRangeText}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </RuleRouteTransition>
+            <div className="grid min-w-0 grid-cols-2 gap-3 [&>*]:min-w-0">
+              <div className="col-span-2 space-y-2 sm:col-span-1">
+                <Label>{translateText("规则名称")}</Label>
+                <Input
+                  placeholder={translateText("例如: Web 服务转发")}
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label>{translateText("协议")}</Label>
+                <Select
+                  value={form.protocol}
+                  onValueChange={(v) => setForm({
+                    ...form,
+                    protocol: v as any,
+                    failoverEnabled: v === "tcp" ? form.failoverEnabled : false,
+                  })}
+                >
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="tcp">TCP</SelectItem>
+                    <SelectItem value="udp">UDP</SelectItem>
+                    <SelectItem value="both">TCP+UDP</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {!isForwardGroupRouteMode && form.routeMode === "local" && (
+                <div className="space-y-2">
+                  <Label>{translateText("转发工具")}</Label>
+                  {!routeModeLocked && form.routeMode === "local" ? (
+                    <Select
+                      value={form.forwardType}
+                      onValueChange={(v) => setForm({
+                        ...form,
+                        forwardType: v as any,
+                        gostMode: "direct" as const,
+                        gostRelayHost: "",
+                        gostRelayPort: 0,
+                        tunnelId: null,
+                      })}
+                    >
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {usableForwardTypes.map((t) => (
+                          <SelectItem key={t} value={t}>{FORWARD_TYPE_LABELS[t]}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <div className="flex h-10 items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-3 text-sm">
+                      <span className="truncate">{FORWARD_TYPE_LABELS[effectiveRouteForwardType] || effectiveRouteForwardType}</span>
+                      <Badge variant="outline" className="shrink-0 text-[11px]">
+                        {isForwardGroupRouteMode ? translateText("上级决定") : translateText("已锁定")}
+                      </Badge>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                <Label>{translateText("源端口")}</Label>
+                  <span className="truncate text-xs text-muted-foreground" title={translateText("允许端口范围: {0}", [sourcePortRangeText])}>
+                    {sourcePortRangeText}
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <div className="relative min-w-0 flex-1">
+                    <Input
+                      type="text"
+                      pattern="[0-9]*"
+                      placeholder={isForwardGroupRouteMode ? translateText("例如 8080") : translateText("0=随机")}
+                      value={form.sourcePort || ""}
+                      inputMode="numeric"
+                      onChange={(e) => {
+                        latestPortCheckRef.current += 1;
+                        setPortRangeError(null);
+                        setPortStatus("idle");
+                        setForm({ ...form, sourcePort: parseInt(e.target.value) || 0 });
+                      }}
+                      className={`pr-24 ${
+                        portStatus === "used" ? "border-destructive" :
+                        portStatus === "available" ? "border-emerald-500" : ""
+                      }`}
+                    />
+                    {portStatus === "used" && (
+                      <div className="absolute right-2.5 top-1/2 inline-flex max-w-[5.5rem] -translate-y-1/2 items-center gap-1 text-[11px] font-medium text-destructive" title={portStatusHint?.title}>
+                        <XCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{portStatusHint?.text || translateText("不可用")}</span>
+                      </div>
+                    )}
+                    {portStatus === "available" && (
+                      <div className="absolute right-2.5 top-1/2 inline-flex max-w-[5.5rem] -translate-y-1/2 items-center gap-1 text-[11px] font-medium text-emerald-600" title={portStatusHint?.title}>
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{portStatusHint?.text || translateText("可用")}</span>
+                      </div>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    className="h-10 w-10 shrink-0"
+                    onClick={handleRandomPort}
+                    title={translateText("随机分配端口")}
+                    disabled={isForwardGroupRouteMode ? !form.forwardGroupId : !form.hostId}
+                  >
+                    <Shuffle className="h-4 w-4" />
+                  </Button>
+                </div>
+                {(portConfigurationError || portRangeError) && (
+                  <p role="status" aria-live="polite" className="text-xs text-destructive" data-testid="rule-port-diagnostic">
+                    {portConfigurationError || portRangeError}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-2">
+                <Label>{translateText("目标地址")}</Label>
+                <Input
+                  placeholder={translateText("例如: 10.0.0.1 或 example.com")}
+                  value={form.targetIp}
+                  onChange={(e) => setForm({ ...form, targetIp: e.target.value })}
+                />
+              </div>
+              <div className="space-y-2 sm:col-span-2">
+                <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(220px,0.9fr)] sm:items-end">
+                  <div className="space-y-2">
+                    <Label>{translateText("目标端口 ")}<span className="text-destructive">*</span></Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      step={1}
+                      placeholder={translateText("例如: 80")}
+                      value={form.targetPort || ""}
+                      onChange={(e) => setForm({ ...form, targetPort: parseInt(e.target.value) || 0 })}
+                    />
+                  </div>
+                  <div className="flex min-h-10 flex-col gap-2 rounded-md bg-muted/35 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 space-y-0.5">
+                      <Label className="text-sm font-medium">{translateText("异常通知")}</Label>
+                    </div>
+                    <HintSwitch
+                      aria-label={translateText("异常通知")}
+                      hint={telegramBotReady ? translateText("规则运行异常时提醒已绑定所选通知渠道的管理员。") : translateText("请先在系统设置中配置并启用所选通知渠道。")}
+                      checked={telegramBotReady && form.telegramErrorNotifyEnabled}
+                      disabled={!telegramBotReady}
+                      onCheckedChange={(checked) => setForm({ ...form, telegramErrorNotifyEnabled: checked })}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+            {kernelForwardWarning && (
+              <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">
+                <div className="flex min-w-0 items-start gap-2">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span className="min-w-0 leading-5">{kernelForwardWarning}</span>
+                </div>
+              </div>
+            )}
+            {showMainBackupConfig && (
+            <div className="space-y-2 rounded-md border border-border/60 bg-muted/20 p-2.5">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <Label className="text-sm">{translateText("出站策略")}</Label>
+                </div>
+                <Select
+                  value={form.failoverEnabled ? form.failoverStrategy : "disabled"}
+                  onValueChange={(value: FailoverMode) => {
+                    const nextEnabled = !selectedForwardGroupIsChain && value !== "disabled";
+                    setForm({
+                      ...form,
+                      forwardType: nextEnabled && canAutoSwitchMainBackupToGost ? "gost" : form.forwardType,
+                      failoverEnabled: nextEnabled,
+                      failoverStrategy: value === "disabled" ? form.failoverStrategy : value,
+                      protocol: nextEnabled ? "tcp" : form.protocol,
+                    });
+                  }}
+                  disabled={!canUseMainBackup}
+                >
+                  <SelectTrigger className="h-9 w-full sm:w-[220px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {failoverModeOptions.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              {form.failoverEnabled && (
+                <div className="space-y-2">
+                  <div className="space-y-2">
+                    <Label>{translateText("备用出站（每行一个，最多 10 个）")}</Label>
+                    <Textarea
+                      value={form.failoverTargetsText}
+                      onChange={(event) => setForm({ ...form, failoverTargetsText: event.target.value })}
+                      placeholder={"10.0.0.1:80\nexample.com:443"}
+                      className="min-h-24 font-mono text-sm"
+                      spellCheck={false}
+                    />
+                  </div>
+                  <div className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3 [&>*]:min-w-0">
+                    <div className="space-y-2">
+                      <Label>{translateText("切换时间（秒）")}</Label>
+                      <Input
+                        type="number"
+                        min={10}
+                        max={3600}
+                        step={1}
+                        value={form.failoverSeconds || ""}
+                        onChange={(event) => setForm({ ...form, failoverSeconds: parseInt(event.target.value) || 0 })}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label>{translateText("恢复观察（秒）")}</Label>
+                      <Input
+                        type="number"
+                        min={10}
+                        max={3600}
+                        step={1}
+                        value={form.recoverSeconds || ""}
+                        onChange={(event) => setForm({ ...form, recoverSeconds: parseInt(event.target.value) || 0 })}
+                      />
+                    </div>
+                    {form.failoverStrategy === "fallback" && (
+                      <div className="col-span-2 flex items-center justify-between gap-3 rounded-md border border-border/50 bg-background/55 px-2.5 py-2 sm:col-span-1">
+                        <div>
+                          <Label className="text-sm">{translateText("恢复后切回")}</Label>
+                        </div>
+                        <Switch
+                          checked={form.autoFailback}
+                          onCheckedChange={(checked) => setForm({ ...form, autoFailback: checked })}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+            )}
+            {(editingId ? editingRuleOwnerId === Number(user?.id) : !createOwnerUserId || createOwnerUserId === Number(user?.id)) && <RuleGroupMultiSelect value={formGroupIds} onChange={setFormGroupIds} />}
+            {user?.role === "admin" && <RuleLimitsForm key={`${showDialog}-${editingId}`} value={form.limits} onChange={limits => setForm(prev => ({ ...prev, limits }))} />}
+          </div>
+    );
+  }
+
+  function renderRuleFormActions() {
+    return (
+          <DialogFooter className="shrink-0 gap-2">
+            <Button variant="outline" onClick={closeRuleEditor} disabled={isPending}>{translateText("取消")}</Button>
+            <Button
+              onClick={handleSubmit}
+              disabled={isPending || !form.name || (!isForwardGroupRouteMode && !form.hostId) || !form.targetIp || !form.targetPort || portStatus === "used" || (form.routeMode === "local" && !canUseLocalForward) || (form.routeMode === "tunnel" && !form.tunnelId) || (isForwardGroupRouteMode && !form.forwardGroupId) || (form.failoverEnabled && form.protocol !== "tcp")}
+            >
+              {isPending ? translateText("处理中...") : editingId ? translateText("保存") : translateText("创建")}
+            </Button>
+          </DialogFooter>
+    );
+  }
+
 }
 
 function SelfTestDialog({

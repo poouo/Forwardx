@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"regexp"
 	"strings"
@@ -15,8 +16,11 @@ func streamUnlockMediaPageState(id string, status int, body, effectiveURL string
 	state, detail, evidence = streamUnlockAvailabilityState(status, body, effectiveURL)
 	region = streamUnlockProviderRegion(id, body)
 	page, _ := url.Parse(effectiveURL)
-	if id == "tiktok" && state != "error" && state != "blocked" {
+	if id == "tiktok" && state != "error" && state != "blocked" && state != "challenge" {
 		if strings.Contains(streamUnlockRestrictionText(body, effectiveURL), "discontinued operating tiktok in ") {
+			if region == "" && page != nil && page.Hostname() == "www.tiktok.com" && strings.TrimRight(page.Path, "/") == "/hk/about" {
+				region = "HK"
+			}
 			return "blocked", region, "TikTok 页面提示已停止在当地运营", "TikTok regional service notice"
 		}
 		if region == "HK" {
@@ -81,9 +85,16 @@ func streamUnlockMediaPageState(id string, status int, body, effectiveURL string
 				case "available":
 					return "available", region, "TikTok 返回公开视频列表", "TikTok public video feed"
 				}
+				if region != "" && (streamUnlockScript(body, "__UNIVERSAL_DATA_FOR_REHYDRATION__") != "" || streamUnlockScript(body, "SIGI_STATE") != "") {
+					return "entry_reachable", region, "TikTok 入口可达，平台未返回可验证的视频列表", "TikTok visitor bootstrap without video feed"
+				}
 			}
 		}
-	case "spotify", "bahamut", "abema":
+	case "bahamut":
+		if page != nil && page.Hostname() == "ani.gamer.com.tw" {
+			return "entry_reachable", region, "巴哈姆特页面可访问，尚未确认测试片目可播放", "Bahamut page reachable without playback proof"
+		}
+	case "spotify", "abema":
 		if region != "" {
 			return "available", region, "平台入口可访问，已识别当前访客地区", "platform visitor country"
 		}
@@ -101,33 +112,112 @@ func streamUnlockTikTokFeedState(body string) string {
 		} `json:"video"`
 	}
 	var data struct {
-		Scope struct {
-			Feed json.RawMessage `json:"webapp.recommend-feed"`
-		} `json:"__DEFAULT_SCOPE__"`
+		Scope map[string]json.RawMessage `json:"__DEFAULT_SCOPE__"`
 	}
 	script := streamUnlockScript(body, "__UNIVERSAL_DATA_FOR_REHYDRATION__")
-	if json.Unmarshal([]byte(script), &data) != nil || len(data.Scope.Feed) == 0 {
+	if json.Unmarshal([]byte(script), &data) != nil {
 		return "unknown"
 	}
-	if state, _, _ := streamUnlockAvailabilityState(http.StatusOK, string(data.Scope.Feed), ""); state == "blocked" {
-		return state
-	}
-	var feed struct {
-		StatusCode int    `json:"statusCode"`
-		ItemList   []item `json:"itemList"`
-		Items      []item `json:"items"`
-	}
-	if json.Unmarshal(data.Scope.Feed, &feed) != nil || feed.StatusCode != 0 {
-		return "unknown"
-	}
-	for _, items := range [][]item{feed.ItemList, feed.Items} {
-		for _, video := range items {
-			if video.ID != "" && video.Video.Duration > 0 {
-				return "available"
+	result := "unknown"
+	for _, field := range []string{"webapp.foryou.video", "webapp.recommend-feed", "webapp.explore.categoryList"} {
+		raw := data.Scope[field]
+		if len(raw) == 0 {
+			continue
+		}
+		if state, _, _ := streamUnlockAvailabilityState(http.StatusOK, string(raw), ""); state == "blocked" {
+			return state
+		}
+		var feed struct {
+			StatusCode int    `json:"statusCode"`
+			ItemList   []item `json:"itemList"`
+			Items      []item `json:"items"`
+		}
+		if json.Unmarshal(raw, &feed) != nil || feed.StatusCode != 0 {
+			continue
+		}
+		for _, items := range [][]item{feed.ItemList, feed.Items} {
+			for _, video := range items {
+				if video.ID != "" && video.Video.Duration > 0 {
+					result = "available"
+				}
 			}
 		}
 	}
-	return "unknown"
+	return result
+}
+
+func streamUnlockProbeTikTok(ctx context.Context, client *http.Client, provider streamUnlockProvider, family string, result streamUnlockProviderResult) streamUnlockProviderResult {
+	if result.Status != "unknown" && result.Status != "entry_reachable" {
+		return result
+	}
+	base := strings.TrimRight(provider.url, "/")
+	for _, path := range []string{"/explore", "/foryou"} {
+		provider.url = base + path
+		fallback := streamUnlockProbePage(ctx, client, provider, family)
+		if result.Region == "" {
+			result.Region = fallback.Region
+		}
+		if fallback.Region == "" {
+			fallback.Region = result.Region
+		}
+		switch fallback.Status {
+		case "available", "blocked", "challenge":
+			return fallback
+		case "entry_reachable":
+			result = fallback
+		}
+	}
+	return result
+}
+
+func streamUnlockProbeBahamut(ctx context.Context, client *http.Client, provider streamUnlockProvider, family string) streamUnlockProviderResult {
+	session := *client
+	session.Jar, _ = cookiejar.New(nil)
+	result := streamUnlockProbePage(ctx, &session, provider, family)
+	if result.Status != "entry_reachable" {
+		return result
+	}
+	get := func(path string) (string, bool) {
+		status, body, finalURL, latency, challenged, err := streamUnlockHTTPGetPage(ctx, &session, "https://ani.gamer.com.tw"+path, true)
+		if err != nil {
+			return "", false
+		}
+		page, parseErr := url.Parse(finalURL)
+		if parseErr != nil || page.Scheme != "https" || page.Hostname() != "ani.gamer.com.tw" {
+			return "", false
+		}
+		state, detail, evidence := streamUnlockAvailabilityState(status, body, finalURL)
+		if challenged || strings.Contains(streamUnlockRestrictionText(body, ""), "裝置驗證異常") {
+			state, detail, evidence = streamUnlockChallengeState()
+		}
+		if state == "challenge" || state == "blocked" {
+			result.Status, result.Detail, result.Evidence = state, detail, evidence
+			result.HTTPStatus, result.LatencyMs = status, latency
+		}
+		return body, status == http.StatusOK && state == "available"
+	}
+	body, ok := get("/ajax/getdeviceid.php")
+	var device struct {
+		ID string `json:"deviceid"`
+	}
+	if !ok || json.Unmarshal([]byte(body), &device) != nil || strings.TrimSpace(device.ID) == "" {
+		return result
+	}
+	// Request a sample episode's playback metadata, without fetching its media.
+	query := url.Values{"sn": {"37783"}, "adID": {"89422"}, "device": {device.ID}}
+	body, ok = get("/ajax/token.php?" + query.Encode())
+	var playback struct {
+		AnimeSN int    `json:"animeSn"`
+		Source  string `json:"src"`
+	}
+	if ok && json.Unmarshal([]byte(body), &playback) == nil && playback.AnimeSN > 0 {
+		if strings.TrimSpace(playback.Source) != "" {
+			result.Status, result.Detail, result.Evidence = "available", "巴哈姆特为测试片目返回播放信息", "Bahamut sample playback metadata"
+		} else {
+			result.Detail, result.Evidence = "巴哈姆特返回测试片目信息，但未提供可验证的播放源", "Bahamut sample metadata without a playback source"
+		}
+	}
+	return result
 }
 
 const streamUnlockNetflixLicensedTitle = "https://www.netflix.com/title/70143836"

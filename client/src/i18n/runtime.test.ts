@@ -49,11 +49,13 @@ test("language initialization, persistence and network/storage failures are safe
     assert.equal(translateErrorNotificationText("Failed to fetch"), "The network request failed. Check your connection and try again.");
     assert.equal(translateErrorNotificationText("Unknown error"), "The operation failed. Try again later or ask the administrator to check the logs.");
     assert.equal(translateErrorNotificationText("Agent stderr: error:1E08010C:DECODER routines::unsupported"), "Agent stderr: error:1E08010C:DECODER routines::unsupported");
-    const errorToastId = toast.error("error:1E08010C:DECODER routines::unsupported", { description: "Failed to fetch" });
+    const errorToastId = toast.error("error:1E08010C:DECODER routines::unsupported", { description: "Failed to fetch", duration: 7000, style: { minWidth: 200 } });
     const errorToast = toast.getHistory().find(item => item.id === errorToastId);
     assert.ok(errorToast && "title" in errorToast);
     assert.equal(errorToast?.title, t("密钥或证书无法解析，请检查格式或联系管理员查看日志。"));
     assert.equal(errorToast?.description, "The network request failed. Check your connection and try again.");
+    assert.equal(errorToast.duration, 7000);
+    assert.deepEqual(errorToast.style, { minWidth: 200, "--forwardx-toast-countdown-display": "block", "--forwardx-toast-duration": "7000ms" });
     toast.dismiss(errorToastId);
     // English labels must never leak into serialized rule fields or state IDs.
     const { parseRuleTransferFile } = await import("../lib/ruleTransfer");

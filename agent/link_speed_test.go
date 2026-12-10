@@ -35,7 +35,7 @@ func speedTestSession(t *testing.T) *linkSpeedSession {
 func TestLinkSpeedTCPTraversesEveryHopAndReportsReceiverBytes(t *testing.T) {
 	session := speedTestSession(t)
 	receiver, relay, entry := speedTestPort(t), speedTestPort(t), speedTestPort(t)
-	task := linkSpeedTask{Protocol: "tcp", Token: strings.Repeat("ab", 32), Duration: 1, RateMbps: 8, Target: net.JoinHostPort("127.0.0.1", strconv.Itoa(entry))}
+	task := linkSpeedTask{Protocol: "tcp", Token: strings.Repeat("ab", 32), Duration: 2, RateMbps: 8, Target: net.JoinHostPort("127.0.0.1", strconv.Itoa(entry))}
 	for _, component := range []linkSpeedComponent{
 		{Kind: "receiver", Port: receiver, ListenHost: "127.0.0.1"},
 		{Kind: "proxy", Port: relay, ListenHost: "127.0.0.1", Target: net.JoinHostPort("127.0.0.1", strconv.Itoa(receiver))},
@@ -55,9 +55,7 @@ func TestLinkSpeedTCPTraversesEveryHopAndReportsReceiverBytes(t *testing.T) {
 			t.Fatalf("unexpected measured rate: %+v", result)
 		}
 	}
-	if len(samples) < 12 {
-		t.Fatalf("missing live updates: %d", len(samples))
-	}
+	assertLinkSpeedSecondSamples(t, samples)
 	session.close()
 	if conn, err := net.DialTimeout("tcp", task.Target, 100*time.Millisecond); err == nil {
 		conn.Close()
@@ -164,7 +162,7 @@ func TestLinkSpeedTCPDownloadDrainsDataPastOriginalDeadline(t *testing.T) {
 func TestLinkSpeedUDPTraversesEveryHopInBothDirections(t *testing.T) {
 	session := speedTestSession(t)
 	receiver, relay, entry := speedTestPort(t), speedTestPort(t), speedTestPort(t)
-	task := linkSpeedTask{Protocol: "udp", Token: strings.Repeat("ac", 32), Duration: 1, RateMbps: 5, Target: net.JoinHostPort("127.0.0.1", strconv.Itoa(entry))}
+	task := linkSpeedTask{Protocol: "udp", Token: strings.Repeat("ac", 32), Duration: 2, RateMbps: 5, Target: net.JoinHostPort("127.0.0.1", strconv.Itoa(entry))}
 	for _, component := range []linkSpeedComponent{
 		{Kind: "receiver", Port: receiver, ListenHost: "127.0.0.1"},
 		{Kind: "proxy", Port: relay, ListenHost: "127.0.0.1", Target: net.JoinHostPort("127.0.0.1", strconv.Itoa(receiver))},
@@ -174,8 +172,8 @@ func TestLinkSpeedUDPTraversesEveryHopInBothDirections(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	counts := map[string]int{}
-	upload, download, err := runLinkSpeed(session.ctx, task, func(sample speedSample) { counts[sample.Direction]++ }, nil)
+	var samples []speedSample
+	upload, download, err := runLinkSpeed(session.ctx, task, func(sample speedSample) { samples = append(samples, sample) }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,11 +185,25 @@ func TestLinkSpeedUDPTraversesEveryHopInBothDirections(t *testing.T) {
 			t.Fatalf("invalid packet accounting: %+v", result)
 		}
 	}
-	if counts["upload"] < 6 || counts["download"] < 6 {
-		t.Fatalf("missing live updates: %+v", counts)
-	}
+	assertLinkSpeedSecondSamples(t, samples)
 }
 
+func assertLinkSpeedSecondSamples(t *testing.T, samples []speedSample) {
+	t.Helper()
+	last := map[string]int64{}
+	for _, sample := range samples {
+		if sample.ElapsedMs == 0 {
+			continue
+		}
+		if sample.ElapsedMs-last[sample.Direction] < 1000 {
+			t.Fatalf("sample covers less than one second: %+v", sample)
+		}
+		last[sample.Direction] = sample.ElapsedMs
+	}
+	if last["upload"] == 0 || last["download"] == 0 {
+		t.Fatalf("missing live samples in one direction: %+v", samples)
+	}
+}
 func TestLinkSpeedSampleBatchesFlushInOrderAndAtEnd(t *testing.T) {
 	updates := make(chan speedSample, 70)
 	for i := 0; i < 70; i++ {

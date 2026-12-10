@@ -12,6 +12,7 @@ import {
 import { withKeyedTaskLock } from "./keyedTaskLock";
 import { HostOfflineNotificationDebouncer } from "./hostOfflineNotificationDebouncer";
 import { recordHostAvailability } from "./repositories/hostAvailabilityRepository";
+import { refreshAgentsAffectedByTunnelExitLiveness } from "./hostAddressRuntime";
 
 type HostStatus = "online" | "offline";
 
@@ -166,6 +167,7 @@ export async function primeHostStatusNotifier() {
 }
 
 export async function notifyHostOnlineIfNeeded(host: any) {
+  refreshTunnelExitLiveness(Number(host?.id));
   if (!isPresenceCapableHostConfirmedOffline(host?.id)) void recordHostAvailability(Number(host?.id || 0), true);
   fastOfflineNotificationDebouncer.cancel(Number(host?.id || 0));
   await notifyHostStatusChange(host, "online");
@@ -198,6 +200,7 @@ async function handlePresenceCapableHostOnline(event: AgentFastLivenessTransitio
   if (!event.isCurrent()) return;
   const host = await db.getHostById(hostId);
   if (!host || !event.isCurrent()) return;
+  refreshTunnelExitLiveness(hostId);
   void recordHostAvailability(hostId, true);
   await db.scheduleForwardGroupsForHostHealthChange(hostId);
   if (!event.isCurrent()) return;
@@ -220,6 +223,7 @@ export async function handlePresenceCapableHostOffline(event: AgentFastLivenessT
   // debounce/preferences; a short recovery must not erase an offline incident.
   void recordHostAvailability(hostId, false, event.offlineAt);
   clearTunnelRuntimeStatusForHost(hostId);
+  refreshTunnelExitLiveness(hostId);
   await db.scheduleForwardGroupsForHostHealthChange(hostId);
   if (!event.isCurrent()) {
     await restoreHostOnlineAfterStaleOfflineTransition(hostId);
@@ -234,6 +238,12 @@ export async function handlePresenceCapableHostOffline(event: AgentFastLivenessT
     }),
   );
   console.info(`[HostStatus] Fast offline confirmed host=${hostId} silenceMs=${Math.max(0, event.offlineAt! - (event.lastSeenAt || event.offlineAt!))}`);
+}
+
+function refreshTunnelExitLiveness(hostId: number) {
+  void refreshAgentsAffectedByTunnelExitLiveness(hostId).catch((error) => {
+    console.warn(`[HostStatus] Tunnel exit refresh failed host=${hostId}: ${error instanceof Error ? error.message : String(error)}`);
+  });
 }
 
 subscribeAgentFastLiveness((event) => {
@@ -309,6 +319,7 @@ export async function sweepOfflineHostsAndNotify() {
   for (const host of transitionedHosts) {
     void recordHostAvailability(Number(host.id), false);
     clearTunnelRuntimeStatusForHost(Number(host.id));
+    refreshTunnelExitLiveness(Number(host.id));
     void db.scheduleForwardGroupsForHostHealthChange(Number(host.id)).catch((error) => {
       console.warn(`[HostStatus] Offline forward-group evaluation failed host=${host.id}: ${error instanceof Error ? error.message : String(error)}`);
     });

@@ -1,438 +1,303 @@
-import { t as translateText } from "@/i18n";
-import DeckGL from "@deck.gl/react";
-import { GeoJsonLayer, LineLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
-import MapLibreMap from "react-map-gl/maplibre";
-import "maplibre-gl/dist/maplibre-gl.css";
-import { useEffect, useMemo, useState } from "react";
-import { Loader2 } from "lucide-react";
-import { countryFeatureHasCode, normalizeCountryCode, type CountryFeatureLike } from "@/lib/countryFeatures";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type RefObject } from "react";
+import { getFormatLocale, t } from "@/i18n";
+import { countryFeatureHasCode } from "@/lib/countryFeatures";
+import { countryBorderEdges, countryDisplayName, countryEdgeIsVisible, countrySvgPath, flatMapLinePath, projectFlatMap, type GlobeCountry } from "@/lib/mapGeography";
+import type { ThreeGlobeView } from "./ThreeGlobe";
 
-const HOST_MAP_COUNTRIES_URL = "/globe/ne_110m_admin_0_countries.geojson";
-const HOST_MAP_CLUSTER_DISTANCE_DEGREES = 7.2;
-const HOST_MAP_RIGHT_PULL_DEGREES = 20;
-const HOST_MAP_LABEL_ROW_DEGREES = 9.6;
-const HOST_MAP_MAX_LABELS_PER_COLUMN = 4;
-
-const HOST_MAP_STYLE = {
-  version: 8,
-  sources: {},
-  layers: [
-    {
-      id: "background",
-      type: "background",
-      paint: {
-        "background-color": "#020617",
-      },
-    },
-  ],
+type MapView = [x: number, y: number, zoom: number];
+type FlatMapMarker = {
+  id: number; lat: number; lng: number; name: string; color: string;
+  tooltip: () => string; onClick: () => void;
 };
 
-type HostMapFeatureCollection = {
-  type: "FeatureCollection";
-  features: unknown[];
-};
+const OVERVIEW: MapView = [0, 0, 1];
+const [WORLD_EAST] = projectFlatMap(180, 0);
+const [, WORLD_NORTH] = projectFlatMap(0, 90);
+const OVERVIEW_MARGIN = 8;
+const COUNTRY_LIFT_MS = 180;
+const GRID = [
+  ...Array.from({ length: 11 }, (_, index) => {
+    const longitude = -150 + 30 * index;
+    return flatMapLinePath([[longitude, -85], [longitude, 85]]);
+  }),
+  ...Array.from({ length: 5 }, (_, index) => {
+    const latitude = -60 + 30 * index;
+    return flatMapLinePath([[-180, latitude], [180, latitude]]);
+  }),
+].join("");
 
-const EMPTY_COUNTRIES: HostMapFeatureCollection = {
-  type: "FeatureCollection",
-  features: [],
-};
-
-type HostMapPoint = {
-  host: any;
-  lat: number;
-  lng: number;
-  displayLat: number;
-  displayLng: number;
-  color: [number, number, number, number];
-  haloColor: [number, number, number, number];
-  statusText: string;
-  regionText: string;
-  addressText: string;
-  countryCode: string;
-  flagUrl: string;
-  label: string;
-};
-
-type HostMapCluster = {
-  centerLat: number;
-  centerLng: number;
-  points: HostMapPoint[];
-};
-
-function hostAddressText(host: any) {
-  const parts: string[] = [];
-  if (host.ipv4) parts.push(`IPv4 ${host.ipv4}`);
-  if (host.ipv6) parts.push(`IPv6 ${host.ipv6}`);
-  if (parts.length === 0 && host.ip) parts.push(`IP ${host.ip}`);
-  return parts.join("  /  ") || "-";
-}
-
-function hostRegionText(host: any) {
-  const parts = [host.geoCountryName || host.geoCountryCode, host.geoRegion]
-    .map((value) => String(value || "").trim())
-    .filter(Boolean);
-  return parts.join(" / ");
-}
-
-function hostGeoCoordinate(host: any) {
-  if (host?.geoLatitudeMicro == null || host?.geoLongitudeMicro == null) return null;
-  const lat = Number(host.geoLatitudeMicro) / 1_000_000;
-  const lng = Number(host.geoLongitudeMicro) / 1_000_000;
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
-  return { lat, lng };
-}
-
-function hostCountryCode(host: any) {
-  return normalizeCountryCode(host?.geoCountryCode);
-}
-
-function hostFlagUrl(host: any) {
-  const countryCode = hostCountryCode(host).toLowerCase();
-  return /^[a-z]{2}$/.test(countryCode) ? `https://flagcdn.com/24x18/${countryCode}.png` : "";
-}
-
-function hostMapLabel(host: any) {
-  const name = String(host?.name || hostAddressText(host) || "-").trim();
-  return name.length > 12 ? `${name.slice(0, 11)}...` : name;
-}
-
-function clampLatitude(lat: number) {
-  return Math.max(-85, Math.min(85, lat));
-}
-
-function normalizeLongitude(lng: number) {
-  if (lng < -180) return lng + 360;
-  if (lng > 180) return lng - 360;
-  return lng;
-}
-
-function longitudeDistanceDegrees(a: number, b: number) {
-  const diff = Math.abs(a - b);
-  return Math.min(diff, 360 - diff);
-}
-
-function hostMapClusterDistance(point: HostMapPoint, cluster: HostMapCluster) {
-  const latDiff = point.lat - cluster.centerLat;
-  const lngScale = Math.max(0.35, Math.cos((((point.lat + cluster.centerLat) / 2) * Math.PI) / 180));
-  const lngDiff = longitudeDistanceDegrees(point.lng, cluster.centerLng) * lngScale;
-  return Math.sqrt(latDiff * latDiff + lngDiff * lngDiff);
-}
-
-function hostMapPointPulledOut(point: HostMapPoint) {
-  return Math.abs(point.lat - point.displayLat) > 0.01 || Math.abs(point.lng - point.displayLng) > 0.01;
-}
-
-function buildHostMapClusters(points: HostMapPoint[]) {
-  const clusters: HostMapCluster[] = [];
-  points
-    .slice()
-    .sort((a, b) => a.lng - b.lng || a.lat - b.lat)
-    .forEach((point) => {
-      const cluster = clusters.find((item) => hostMapClusterDistance(point, item) <= HOST_MAP_CLUSTER_DISTANCE_DEGREES);
-      if (!cluster) {
-        clusters.push({ centerLat: point.lat, centerLng: point.lng, points: [point] });
-        return;
-      }
-      cluster.points.push(point);
-      cluster.centerLat = cluster.points.reduce((sum, item) => sum + item.lat, 0) / cluster.points.length;
-      cluster.centerLng = cluster.points.reduce((sum, item) => sum + item.lng, 0) / cluster.points.length;
-    });
-  return clusters;
-}
-
-function spreadHostMapPoints(points: HostMapPoint[]) {
-  return buildHostMapClusters(points).flatMap((cluster) => {
-    if (cluster.points.length <= 1) return cluster.points;
-    const sorted = cluster.points.slice().sort((a, b) => String(a.host.name || "").localeCompare(String(b.host.name || "")) || Number(a.host.id || 0) - Number(b.host.id || 0));
-    const lngScale = Math.max(0.38, Math.cos((cluster.centerLat * Math.PI) / 180));
-    const pullLng = HOST_MAP_RIGHT_PULL_DEGREES + Math.min(12, sorted.length * 1.05);
-    const rowStep = Math.max(HOST_MAP_LABEL_ROW_DEGREES, Math.min(14, 8.2 + sorted.length * 0.9));
-    return sorted.map((point, index) => {
-      const column = Math.floor(index / HOST_MAP_MAX_LABELS_PER_COLUMN);
-      const row = index % HOST_MAP_MAX_LABELS_PER_COLUMN;
-      const columnSize = Math.min(HOST_MAP_MAX_LABELS_PER_COLUMN, sorted.length - column * HOST_MAP_MAX_LABELS_PER_COLUMN);
-      const rowOffset = row - (columnSize - 1) / 2;
-      return {
-        ...point,
-        displayLat: clampLatitude(cluster.centerLat + rowOffset * rowStep),
-        displayLng: normalizeLongitude(cluster.centerLng + (pullLng + column * 12) / lngScale),
-      };
-    });
-  });
-}
-
-function escapeTooltipHtml(value: unknown) {
-  return String(value ?? "").replace(/[&<>"']/g, (char) => {
-    switch (char) {
-      case "&":
-        return "&amp;";
-      case "<":
-        return "&lt;";
-      case ">":
-        return "&gt;";
-      case '"':
-        return "&quot;";
-      case "'":
-        return "&#39;";
-      default:
-        return char;
+const MapSurface = memo(function MapSurface({ countries, countryCodes, lifted }: { countries: readonly GlobeCountry[]; countryCodes: string; lifted: ReadonlySet<GlobeCountry> }) {
+  const { areas, edges } = useMemo(() => {
+    const codes = new Set(countryCodes.split(","));
+    const highlighted = (country: GlobeCountry) => countryFeatureHasCode(country, codes);
+    const areas = countries.map((country, index) => ({
+      index, country, path: countrySvgPath(country), highlighted: highlighted(country),
+    }));
+    const edges = Array.from(countryBorderEdges(countries, highlighted), edge => ({ edge, path: flatMapLinePath([edge.start, edge.end]) }));
+    return { areas, edges };
+  }, [countries, countryCodes]);
+  const { boundaries, highlightedBoundaries } = useMemo(() => {
+    const normal: string[] = [];
+    const active: string[] = [];
+    for (const { edge, path } of edges) {
+      if (countryEdgeIsVisible(edge, lifted)) (edge.highlighted ? active : normal).push(path);
     }
-  });
-}
+    return { boundaries: normal.join(""), highlightedBoundaries: active.join("") };
+  }, [edges, lifted]);
 
-function deckColorToCss(color: [number, number, number, number]) {
-  const [red, green, blue, alpha] = color;
-  return `rgba(${red},${green},${blue},${Math.max(0, Math.min(1, alpha / 255))})`;
-}
+  return <>
+    {areas.map(area => <path key={area.index} d={area.path} data-country-index={area.index} data-highlighted={area.highlighted}
+      data-lifted={lifted.has(area.country) || undefined} className="flat-map-land" fillRule="evenodd" />)}
+    <path className="flat-map-grid" d={GRID} vectorEffect="non-scaling-stroke" />
+    <path className="flat-map-boundary" d={boundaries} vectorEffect="non-scaling-stroke" />
+    <path className="flat-map-boundary flat-map-boundary-highlighted" d={highlightedBoundaries} vectorEffect="non-scaling-stroke" />
+  </>;
+});
 
-function renderHostMapTooltip(point: HostMapPoint) {
-  const rows = [
-    { label: translateText("地址"), value: point.addressText },
-    { label: translateText("地区"), value: point.regionText || translateText("地区获取中") },
-    { label: translateText("系统"), value: point.host.osInfo || translateText("系统信息未上报") },
-    { label: "Agent", value: point.host.agentVersion ? `v${point.host.agentVersion}` : translateText("未上报") },
-  ];
-  const regionValue = point.flagUrl
-    ? `<span style="display:inline-flex;min-width:0;align-items:center;gap:7px;"><img src="${escapeTooltipHtml(point.flagUrl)}" alt="${escapeTooltipHtml(point.countryCode)}" referrerpolicy="no-referrer" style="width:20px;height:15px;flex:0 0 auto;border-radius:2px;object-fit:cover;" onerror="this.style.display='none';this.nextElementSibling.style.display='inline';" /><span style="display:none;flex:0 0 auto;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,'Liberation Mono',monospace;font-size:11px;color:#cbd5e1;">${escapeTooltipHtml(point.countryCode)}</span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;">${escapeTooltipHtml(point.regionText || translateText("地区获取中"))}</span></span>`
-    : escapeTooltipHtml(point.regionText || translateText("地区获取中"));
-  return `
-    <div style="min-width:260px;max-width:330px;border:1px solid rgba(255,255,255,.14);border-radius:8px;background:rgba(8,13,24,.94);box-shadow:0 18px 44px rgba(0,0,0,.4);backdrop-filter:blur(10px);color:#f8fafc;padding:12px;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
-        <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:700;">${escapeTooltipHtml(point.host.name || "-")}</div>
-        <div style="display:flex;align-items:center;gap:6px;color:#cbd5e1;font-size:12px;">
-          <span style="width:8px;height:8px;border-radius:999px;background:${deckColorToCss(point.color)};box-shadow:0 0 14px ${deckColorToCss(point.haloColor)};"></span>
-          ${escapeTooltipHtml(point.statusText)}
-        </div>
-      </div>
-      ${rows.map((row) => `
-        <div style="display:grid;grid-template-columns:42px minmax(0,1fr);gap:8px;align-items:start;margin-top:6px;font-size:12px;line-height:1.45;">
-          <span style="color:#94a3b8;">${escapeTooltipHtml(row.label)}</span>
-          <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;color:#e2e8f0;${row.label === translateText("地址") || row.label === "Agent" ? "font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,'Liberation Mono',monospace;" : ""}">${row.label === translateText("地区") ? regionValue : escapeTooltipHtml(row.value)}</span>
-        </div>
-      `).join("")}
-    </div>
-  `;
-}
-
-function buildHostMapPoints(hosts: any[]) {
-  const points = hosts.map((host) => {
-    const coord = hostGeoCoordinate(host);
-    if (!coord) return null;
-    const isOnline = !!host.isOnline;
-    return {
-      host,
-      lat: coord.lat,
-      lng: coord.lng,
-      displayLat: coord.lat,
-      displayLng: coord.lng,
-      color: isOnline ? [74, 222, 128, 245] : [251, 191, 36, 235],
-      haloColor: isOnline ? [74, 222, 128, 125] : [251, 191, 36, 110],
-      statusText: isOnline ? translateText("在线") : translateText("离线"),
-      regionText: host.geoLocationApproximate ? `${hostRegionText(host)} · ${translateText("国家或地区级近似位置")}` : hostRegionText(host),
-      addressText: hostAddressText(host),
-      countryCode: hostCountryCode(host),
-      flagUrl: hostFlagUrl(host),
-      label: hostMapLabel(host),
-    } satisfies HostMapPoint;
-  }).filter(Boolean) as HostMapPoint[];
-
-  return spreadHostMapPoints(points);
-}
-
-function getInitialMapView(points: HostMapPoint[]) {
-  if (points.length === 0) {
-    return { longitude: 105, latitude: 25, zoom: 1.3, pitch: 0, bearing: 0 };
-  }
-  const center = points.reduce(
-    (acc, point) => ({
-      lat: acc.lat + point.lat,
-      lng: acc.lng + point.lng,
-    }),
-    { lat: 0, lng: 0 }
-  );
-  return {
-    longitude: center.lng / points.length,
-    latitude: clampLatitude(center.lat / points.length),
-    zoom: points.length === 1 ? 3 : 1.6,
-    pitch: 0,
-    bearing: 0,
-  };
-}
-
-export default function HostFlatMap({
-  hosts,
-  onEdit,
-}: {
-  hosts: any[];
-  onEdit: (host: any) => void;
+function FlatCountryLift({ country, active, animated, scale, onLand }: {
+  country: GlobeCountry; active: boolean; animated: boolean; scale: number; onLand: (country: GlobeCountry) => void;
 }) {
-  const [countries, setCountries] = useState<HostMapFeatureCollection | null>(null);
-  const [countriesLoading, setCountriesLoading] = useState(true);
-  const points = useMemo(() => buildHostMapPoints(hosts), [hosts]);
-  const missingCount = Math.max(0, hosts.length - points.length);
-  const initialViewState = useMemo(() => getInitialMapView(points), [points]);
-  const leaderPoints = useMemo(() => points.filter(hostMapPointPulledOut), [points]);
-  const hostCountryCodes = useMemo(() => {
-    const codes = new Set<string>();
-    hosts.forEach((host) => {
-      const code = hostCountryCode(host);
-      if (code) codes.add(code);
-    });
-    return codes;
-  }, [hosts]);
-
+  const [raised, setRaised] = useState(false);
+  const shape = useMemo(() => ({
+    fill: countrySvgPath(country),
+    boundary: Array.from(countryBorderEdges([country], () => false), edge => flatMapLinePath([edge.start, edge.end])).join(""),
+  }), [country]);
   useEffect(() => {
-    let cancelled = false;
-    setCountriesLoading(true);
-    fetch(HOST_MAP_COUNTRIES_URL)
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data) => {
-        if (cancelled) return;
-        if (Array.isArray(data?.features)) setCountries(data as HostMapFeatureCollection);
-        else setCountries(null);
-      })
-      .catch(() => {
-        if (!cancelled) setCountries(null);
-      })
-      .finally(() => {
-        if (!cancelled) setCountriesLoading(false);
+    if (!animated) {
+      if (!active) onLand(country);
+      return;
+    }
+    if (active) {
+      let frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => setRaised(true));
       });
-    return () => {
-      cancelled = true;
-    };
+      return () => cancelAnimationFrame(frame);
+    }
+    setRaised(false);
+    const timer = window.setTimeout(() => onLand(country), COUNTRY_LIFT_MS + 30);
+    return () => window.clearTimeout(timer);
+  }, [active, animated, country, onLand]);
+
+  return <g className="flat-map-country-hover" data-raised={animated ? raised : active}
+    style={{ "--flat-map-lift": `${-6 / scale}px`, "--flat-map-lift-duration": `${COUNTRY_LIFT_MS}ms` } as CSSProperties}>
+    <path className="flat-map-country-hover-fill" d={shape.fill} fillRule="evenodd" />
+    <path className="flat-map-country-hover-boundary" d={shape.boundary} vectorEffect="non-scaling-stroke" />
+  </g>;
+}
+
+function updateMapZoom(view: MapView, nextZoom: number, x = 0, y = 0, fit = 1): MapView {
+  const zoom = Math.max(1, Math.min(8, nextZoom));
+  const offset = (1 / view[2] - 1 / zoom) / fit;
+  return constrainMapView([view[0] + x * offset, view[1] - y * offset, zoom]);
+}
+
+function constrainMapView([x, y, zoom]: MapView): MapView {
+  return [Math.max(-WORLD_EAST, Math.min(WORLD_EAST, x)), Math.max(-WORLD_NORTH, Math.min(WORLD_NORTH, y)), zoom];
+}
+
+export default function HostFlatMap({ size, viewRef, countries, countryCodes, markers, selectedId, animated, onReady }: {
+  size: { width: number; height: number };
+  viewRef: RefObject<ThreeGlobeView | undefined>;
+  countries: readonly GlobeCountry[];
+  countryCodes: string;
+  markers: FlatMapMarker[];
+  selectedId?: number;
+  animated: boolean;
+  onReady: (ready: boolean) => void;
+}) {
+  const container = useRef<HTMLDivElement>(null);
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const [view, setView] = useState<MapView>(OVERVIEW);
+  const currentView = useRef(view);
+  const targetView = useRef<MapView>(view);
+  const viewFrame = useRef(0);
+  const [hoveredId, setHoveredId] = useState<number>();
+  const [hoveredCountry, setHoveredCountry] = useState<GlobeCountry>();
+  const hoveredCountryRef = useRef<GlobeCountry>(undefined);
+  const [liftedCountries, setLiftedCountries] = useState<GlobeCountry[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
+  const fit = Math.min(size.width / (2 * (WORLD_EAST + OVERVIEW_MARGIN)), size.height / (2 * (WORLD_NORTH + OVERVIEW_MARGIN)));
+  const scale = fit * view[2];
+  const { width, height } = size;
+  const lifted = useMemo(() => new Set(liftedCountries), [liftedCountries]);
+  const countryName = hoveredCountry ? countryDisplayName(hoveredCountry, getFormatLocale()) : "";
+
+  const showCountry = (country?: GlobeCountry) => {
+    if (hoveredCountryRef.current === country) return;
+    hoveredCountryRef.current = country;
+    setHoveredCountry(country);
+    if (country) setLiftedCountries(previous => previous.includes(country) ? previous : [...previous, country]);
+  };
+  const landCountry = useCallback((country: GlobeCountry) => {
+    if (hoveredCountryRef.current !== country) setLiftedCountries(previous => previous.filter(item => item !== country));
   }, []);
 
-  const layers = useMemo(() => [
-    new GeoJsonLayer({
-      id: "host-flat-map-countries",
-      data: (countries || EMPTY_COUNTRIES) as any,
-      pickable: false,
-      stroked: true,
-      filled: true,
-      extruded: false,
-      lineWidthUnits: "pixels",
-      getLineWidth: (feature) => countryFeatureHasCode(feature as CountryFeatureLike, hostCountryCodes) ? 2 : 1,
-      getLineColor: (feature) => countryFeatureHasCode(feature as CountryFeatureLike, hostCountryCodes) ? [125, 211, 252, 245] : [148, 163, 184, 60],
-      getFillColor: (feature) => countryFeatureHasCode(feature as CountryFeatureLike, hostCountryCodes) ? [14, 165, 233, 112] : [15, 23, 42, 28],
-    }),
-    new LineLayer<HostMapPoint>({
-      id: "host-flat-map-leaders",
-      data: leaderPoints,
-      pickable: false,
-      widthUnits: "pixels",
-      widthMinPixels: 1,
-      widthMaxPixels: 2,
-      getSourcePosition: (point) => [point.lng, point.lat],
-      getTargetPosition: (point) => [point.displayLng, point.displayLat],
-      getColor: (point) => point.host.isOnline ? [125, 211, 252, 185] : [251, 191, 36, 170],
-      getWidth: 1.4,
-    }),
-    new ScatterplotLayer<HostMapPoint>({
-      id: "host-flat-map-halo",
-      data: points,
-      pickable: false,
-      getPosition: (point) => [point.displayLng, point.displayLat],
-      getFillColor: (point) => point.haloColor,
-      getRadius: 90000,
-      radiusMinPixels: 14,
-      radiusMaxPixels: 44,
-    }),
-    new ScatterplotLayer<HostMapPoint>({
-      id: "host-flat-map-points",
-      data: points,
-      pickable: true,
-      stroked: true,
-      filled: true,
-      lineWidthUnits: "pixels",
-      getLineWidth: 2,
-      getLineColor: [248, 250, 252, 225],
-      getPosition: (point) => [point.displayLng, point.displayLat],
-      getFillColor: (point) => point.color,
-      getRadius: 38000,
-      radiusMinPixels: 7,
-      radiusMaxPixels: 16,
-    }),
-    new TextLayer<HostMapPoint>({
-      id: "host-flat-map-labels",
-      data: points,
-      pickable: true,
-      getPosition: (point) => [point.displayLng, point.displayLat],
-      getText: (point) => point.label,
-      getSize: 13,
-      getColor: [248, 250, 252, 245],
-      getAngle: 0,
-      getTextAnchor: "middle",
-      getAlignmentBaseline: "bottom",
-      getPixelOffset: [0, -14],
-      background: true,
-      backgroundPadding: [5, 3],
-      getBackgroundColor: [2, 6, 23, 180],
-      sizeUnits: "pixels",
-      fontFamily: "Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
-      fontWeight: 700,
-    }),
-  ], [countries, hostCountryCodes, leaderPoints, points]);
+  const updateCountryHover = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== "mouse" || pointers.current.size) return;
+    const index = (event.target as Element).getAttribute("data-country-index");
+    showCountry(index === null ? undefined : countries[Number(index)]);
+  };
+
+  const stopViewMotion = useCallback(() => {
+    cancelAnimationFrame(viewFrame.current);
+    viewFrame.current = 0;
+    targetView.current = currentView.current;
+  }, []);
+  const changeView = useCallback((next: MapView, duration = 210) => {
+    stopViewMotion();
+    const from = currentView.current;
+    targetView.current = next;
+    if (!animated || from.every((value, index) => value === next[index])) {
+      currentView.current = next;
+      setView(next);
+      return;
+    }
+    const start = performance.now();
+    const tick = (now: number) => {
+      const progress = Math.max(0, Math.min(1, (now - start) / duration));
+      const ease = 1 - (1 - progress) ** 3;
+      const value: MapView = [
+        from[0] + (next[0] - from[0]) * ease,
+        from[1] + (next[1] - from[1]) * ease,
+        1 / ((1 - ease) / from[2] + ease / next[2]),
+      ];
+      currentView.current = value;
+      setView(value);
+      viewFrame.current = progress < 1 ? requestAnimationFrame(tick) : 0;
+    };
+    viewFrame.current = requestAnimationFrame(tick);
+  }, [animated, stopViewMotion]);
+  useEffect(() => {
+    if (!viewFrame.current) targetView.current = currentView.current = view;
+  }, [view]);
+  useEffect(() => stopViewMotion, [animated, stopViewMotion]);
+  const latestChangeView = useRef(changeView);
+  useEffect(() => { latestChangeView.current = changeView; }, [changeView]);
+  useEffect(() => {
+    viewRef.current = {
+      focus: ({ lat, lng }) => latestChangeView.current(constrainMapView([...projectFlatMap(lng, lat), 2.4]), 360),
+      reset: () => latestChangeView.current(OVERVIEW, 320),
+      zoom: direction => latestChangeView.current(updateMapZoom(targetView.current, targetView.current[2] * (direction > 0 ? 1.25 : 0.8))),
+      position: () => [...currentView.current],
+      restore: position => latestChangeView.current(position, 360),
+    };
+    onReady(true);
+    return () => {
+      viewRef.current = undefined;
+      onReady(false);
+    };
+  }, [onReady, viewRef]);
+
+  useEffect(() => {
+    const element = container.current;
+    if (!element) return;
+    const wheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const bounds = element.getBoundingClientRect();
+      const x = event.clientX - bounds.left - bounds.width / 2;
+      const y = event.clientY - bounds.top - bounds.height / 2;
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? bounds.height : 1);
+      const factor = Math.exp(-Math.max(-200, Math.min(200, delta)) / 440);
+      setHoveredId(undefined);
+      const target = targetView.current;
+      const next = updateMapZoom(target, target[2] * factor, x, y, fit);
+      if (next[2] !== target[2]) changeView(next);
+    };
+    element.addEventListener("wheel", wheel, { passive: false });
+    return () => element.removeEventListener("wheel", wheel);
+  }, [changeView, fit]);
+
+  const finishDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (pointers.current.delete(event.pointerId) && !pointers.current.size) setIsDragging(false);
+  };
+  const orderedMarkers = useMemo(() => {
+    if (selectedId === undefined) return markers;
+    const selected = markers.find(marker => marker.id === selectedId);
+    return selected ? [selected, ...markers.filter(marker => marker.id !== selectedId)] : markers;
+  }, [markers, selectedId]);
+  const labelBounds: Array<{ x: number; y: number }> = [];
+  const hovered = markers.find(marker => marker.id === hoveredId);
 
   return (
-    <div className="hidden overflow-hidden rounded-md border border-border/40 bg-[#020617] shadow-sm md:block">
-      <div className="relative h-[720px] min-h-[720px] w-full overflow-hidden xl:h-[820px]">
-        <DeckGL
-          initialViewState={initialViewState}
-          controller={{
-            scrollZoom: true,
-            dragPan: true,
-            dragRotate: false,
-            doubleClickZoom: true,
-            touchZoom: true,
-            keyboard: true,
-          }}
-          layers={layers}
-          getTooltip={({ object }) => {
-            const point = object as HostMapPoint | null;
-            if (!point?.host) return null;
-            return {
-              html: renderHostMapTooltip(point),
-              style: {
-                background: "transparent",
-                border: "none",
-                boxShadow: "none",
-                padding: "0",
-              },
-            };
-          }}
-          getCursor={({ isDragging, isHovering }) => {
-            if (isDragging) return "grabbing";
-            return isHovering ? "pointer" : "grab";
-          }}
-          onClick={({ object }) => {
-            const point = object as HostMapPoint | null;
-            if (!point?.host) return false;
-            onEdit(point.host);
-            return true;
-          }}
-        >
-          <MapLibreMap
-            reuseMaps
-            attributionControl={false}
-            mapStyle={HOST_MAP_STYLE as any}
-            renderWorldCopies={false}
-          />
-        </DeckGL>
-        <div className="pointer-events-none absolute left-4 top-4 rounded-md border border-white/10 bg-black/40 px-3 py-2 text-xs text-white shadow-lg backdrop-blur-md">
-          <div className="font-medium">{translateText("平面主机地图")}</div>
-          <div className="mt-1 text-white/70">{translateText("已定位 ")}{points.length}{translateText(" 台 · 待定位 ")}{missingCount}{translateText(" 台")}</div>
-        </div>
-        {countriesLoading && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#020617]/55 text-sm text-white/70">
-            <Loader2 className="mr-2 h-4 w-4 animate-spin" />{translateText("正在加载地图")}</div>
-        )}
-        {!countriesLoading && points.length === 0 && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center">
-            <div className="rounded-md border border-white/10 bg-black/40 px-4 py-3 text-sm text-white/80 shadow-lg backdrop-blur-md">{translateText("暂无可定位主机")}</div>
-          </div>
-        )}
-      </div>
+    <div ref={container} aria-label={t("平面主机地图")} tabIndex={0}
+      className="flat-map-canvas absolute inset-0 select-none" data-dragging={isDragging}
+      onPointerOver={updateCountryHover}
+      onPointerLeave={() => showCountry()}
+      onPointerDown={event => {
+        if (event.button !== 0 || pointers.current.size >= 2 || (event.target as Element).closest("button")) return;
+        stopViewMotion();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        setHoveredId(undefined);
+        showCountry();
+        setIsDragging(true);
+      }}
+      onPointerMove={event => {
+        const pointer = pointers.current.get(event.pointerId);
+        if (!pointer) {
+          updateCountryHover(event);
+          return;
+        }
+        const dx = event.clientX - pointer.x;
+        const dy = event.clientY - pointer.y;
+        const other = Array.from(pointers.current.values()).find(item => item !== pointer);
+        pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (other) {
+          const bounds = event.currentTarget.getBoundingClientRect();
+          const x = (pointer.x + other.x) / 2 - bounds.left - bounds.width / 2;
+          const y = (pointer.y + other.y) / 2 - bounds.top - bounds.height / 2;
+          const factor = Math.max(1, Math.hypot(pointer.x + dx - other.x, pointer.y + dy - other.y)) /
+            Math.max(1, Math.hypot(pointer.x - other.x, pointer.y - other.y));
+          setView(previous => {
+            const zoomed = updateMapZoom(previous, previous[2] * factor, x, y, fit);
+            const nextScale = fit * zoomed[2];
+            return constrainMapView([zoomed[0] - dx / (2 * nextScale), zoomed[1] + dy / (2 * nextScale), zoomed[2]]);
+          });
+        } else {
+          setView(previous => constrainMapView([previous[0] - dx / scale, previous[1] + dy / scale, previous[2]]));
+        }
+      }}
+      onPointerUp={finishDrag} onPointerCancel={finishDrag} onLostPointerCapture={finishDrag}
+      onDoubleClick={event => {
+        if ((event.target as Element).closest("button")) return;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        const x = event.clientX - bounds.left - bounds.width / 2;
+        const y = event.clientY - bounds.top - bounds.height / 2;
+        changeView(updateMapZoom(targetView.current, targetView.current[2] * 1.45, x, y, fit));
+      }}
+      onKeyDown={event => {
+        if (event.target !== event.currentTarget) return;
+        const offsets: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+        const offset = offsets[event.key];
+        if (!offset) return;
+        event.preventDefault();
+        stopViewMotion();
+        setView(previous => constrainMapView([previous[0] + offset[0] * 40 / scale, previous[1] + offset[1] * 40 / scale, previous[2]]));
+      }}>
+      <svg aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full"
+        viewBox={`${view[0] - width / 2 / scale} ${-view[1] - height / 2 / scale} ${width / scale} ${height / scale}`}>
+        <MapSurface countries={countries} countryCodes={countryCodes} lifted={lifted} />
+        {liftedCountries.map(country => <FlatCountryLift key={countries.indexOf(country)} country={country}
+          active={country === hoveredCountry} animated={animated} scale={scale} onLand={landCountry} />)}
+      </svg>
+      {orderedMarkers.map(marker => {
+        const [markerX, markerY] = projectFlatMap(marker.lng, marker.lat);
+        const x = width / 2 + (markerX - view[0]) * scale;
+        const y = height / 2 - (markerY - view[1]) * scale;
+        if (x < 8 || y < 8 || x > width - 8 || y > height - 8) return null;
+        const active = marker.id === selectedId;
+        const showName = active || (labelBounds.length < 24 && x > 70 && x < width - 70 && y < height - 55 &&
+          labelBounds.every(label => Math.abs(x - label.x) > 120 || Math.abs(y - label.y) > 26));
+        if (showName) labelBounds.push({ x, y });
+        return <button key={marker.id} type="button" aria-label={marker.name} aria-pressed={active}
+          className="flat-map-marker" data-active={active}
+          style={{ left: x, top: y, color: marker.color }} onClick={marker.onClick}
+          onPointerEnter={() => setHoveredId(marker.id)} onPointerLeave={() => setHoveredId(undefined)}>
+          {showName && <span className="flat-map-marker-label">{marker.name}</span>}
+        </button>;
+      })}
+      {hovered ? <div className="globe-tooltip-anchor absolute" dangerouslySetInnerHTML={{ __html: hovered.tooltip() }} />
+        : countryName && <div key={countryName} className="globe-tooltip-anchor absolute"><span className="globe-country-name">{countryName}</span></div>}
     </div>
   );
 }

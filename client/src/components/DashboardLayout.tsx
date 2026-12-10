@@ -88,6 +88,7 @@ import { PANEL_UPGRADE_REFRESH_DELAY_MS, PANEL_UPGRADE_REFRESH_KEY, readPanelUpg
 import PanelChangelogButton from "@/components/PanelChangelogButton";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { AvatarPicker } from "@/components/AvatarPicker";
+import { isBuiltinAvatarValue } from "@shared/avatar";
 import { UserAvatar } from "@/components/UserAvatar";
 import { getSidebarMenuLabel, isSidebarMenuVisible, normalizeSidebarMenuSettings, type SidebarMenuKey } from "@shared/sidebarMenu";
 import { DEVELOPER_ANNOUNCEMENT_INTERVAL_MS } from "@shared/developerAnnouncements";
@@ -799,6 +800,13 @@ function DashboardLayoutContent({
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
 
+  const { data: avatarQuota } = trpc.users.avatarQuota.useQuery(undefined, {
+    enabled: showAvatarDialog && !!user && user.role !== "admin",
+    refetchOnWindowFocus: true,
+    retry: false,
+  });
+  const allowAvatarUpload = user?.role === "admin" || avatarQuota?.userAvatarUploadEnabled === true;
+
   const changePasswordMutation = trpc.auth.changePassword.useMutation({
     onSuccess: () => {
       toast.success(translateText("密码修改成功"));
@@ -816,10 +824,14 @@ function DashboardLayoutContent({
     onSuccess: () => {
       utils.auth.me.invalidate();
       utils.users.list.invalidate();
+      void utils.users.avatarQuota.invalidate();
       toast.success(translateText("头像已更新"));
       setShowAvatarDialog(false);
     },
-    onError: (error) => toast.error(error.message || translateText("头像更新失败")),
+    onError: (error) => {
+      if (error.data?.code === "FORBIDDEN") void utils.users.avatarQuota.invalidate();
+      toast.error(error.message || translateText("头像更新失败"));
+    },
   });
 
   const openAvatarDialog = () => {
@@ -1894,18 +1906,19 @@ function DashboardLayoutContent({
       <Dialog open={showAvatarDialog} onOpenChange={setShowAvatarDialog}>
         <DialogContent className="sm:max-w-md">
           <DialogTitle>{translateText("头像设置")}</DialogTitle>
-          <DialogDescription>{translateText("选择预设头像或上传自定义头像。")}</DialogDescription>
+          <DialogDescription>{translateText(allowAvatarUpload ? "选择预设头像或上传自定义头像。" : "仅可选择预设头像。")}</DialogDescription>
           <AvatarPicker
             value={avatarDraft}
             onChange={setAvatarDraft}
             fallback={user?.id || user?.username}
             disabled={updateAvatarMutation.isPending}
+            allowUpload={allowAvatarUpload}
             onError={(message) => toast.error(message)}
             className="py-2"
           />
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowAvatarDialog(false)} disabled={updateAvatarMutation.isPending}>{translateText("取消")}</Button>
-            <Button onClick={handleSaveAvatar} disabled={updateAvatarMutation.isPending}>
+            <Button onClick={handleSaveAvatar} disabled={updateAvatarMutation.isPending || (!allowAvatarUpload && !isBuiltinAvatarValue(avatarDraft))}>
               {updateAvatarMutation.isPending ? translateText("保存中...") : translateText("保存头像")}
             </Button>
           </DialogFooter>

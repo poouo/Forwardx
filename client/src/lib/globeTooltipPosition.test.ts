@@ -35,12 +35,12 @@ test("short or partially scrolled viewports constrain large tooltip dimensions",
   assert.equal(fitted.y, 12);
 });
 
-test("shared tooltip resets the black shell, clears stacking traps and cleans up tracking", () => {
+test("shared tooltip stays above controls and cleans up tracking", () => {
   const source = readFileSync("client/src/components/GlobeWorkspace.tsx", "utf8");
   assert.match(source, /return trackGlobeTooltip\(element\)/);
   assert.doesNotMatch(source, /className="absolute inset-0 z-\[1\]"/);
   const css = readFileSync("client/src/styles/globe.css", "utf8");
-  assert.match(css, /\.globe-stage \.float-tooltip-kap\s*\{[^}]*padding: 0;[^}]*background: transparent;[^}]*z-index: 4;/s);
+  assert.match(css, /\.globe-stage \.globe-tooltip-anchor\s*\{[^}]*z-index: 4;/s);
   const tracking = readFileSync("client/src/lib/globeTooltipPosition.ts", "utf8");
   assert.match(tracking, /Math\.min\(window.innerHeight, rect.bottom\)/);
   assert.match(tracking, /cancelAnimationFrame\(frame\)/);

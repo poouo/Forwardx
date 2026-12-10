@@ -142,6 +142,7 @@ const (
 	fxpMasterContext     = "forwardx-fxp-v2 master"
 	fxpRuntimeVersion    = "2.2.123"
 	fxpFallbackRetry     = 5 * time.Second
+	fxpFallbackRetryMax  = time.Minute
 	fxpFallbackDial      = 3 * time.Second
 	fxpShutdownDrain     = 5 * time.Second
 
@@ -184,6 +185,8 @@ type exitEndpointSelector struct {
 	endpoints  []exitEndpoint
 	healthy    []bool
 	retryAfter []time.Time
+	probeDelay []time.Duration
+	probing    bool
 	latency    []time.Duration
 	latencyN   []uint32
 	latencyAt  []time.Time
@@ -256,6 +259,7 @@ func newExitEndpointSelector(exits []exitEndpoint, fallback exitEndpoint, strate
 		endpoints:  endpoints,
 		healthy:    healthy,
 		retryAfter: retryAfter,
+		probeDelay: make([]time.Duration, len(endpoints)),
 		latency:    make([]time.Duration, len(endpoints)),
 		latencyN:   make([]uint32, len(endpoints)),
 		latencyAt:  make([]time.Time, len(endpoints)),
@@ -273,6 +277,10 @@ func (s *exitEndpointSelector) count() int {
 }
 
 func (s *exitEndpointSelector) pick(excluded map[int]bool, selectionKeys ...string) (exitEndpoint, int, bool) {
+	return s.pickEndpoint(excluded, false, selectionKeys...)
+}
+
+func (s *exitEndpointSelector) pickEndpoint(excluded map[int]bool, healthyOnly bool, selectionKeys ...string) (exitEndpoint, int, bool) {
 	if s == nil {
 		return exitEndpoint{}, -1, false
 	}
@@ -283,6 +291,9 @@ func (s *exitEndpointSelector) pick(excluded map[int]bool, selectionKeys ...stri
 	}
 	now := time.Now()
 	eligible := func(index int) bool {
+		if healthyOnly {
+			return s.healthy[index]
+		}
 		return s.healthy[index] || s.retryAfter[index].IsZero() || !now.Before(s.retryAfter[index])
 	}
 	if s.strategy == "fallback" {
@@ -294,9 +305,11 @@ func (s *exitEndpointSelector) pick(excluded map[int]bool, selectionKeys ...stri
 				return s.endpoints[i], i, true
 			}
 		}
-		for i := range s.endpoints {
-			if excluded == nil || !excluded[i] {
-				return s.endpoints[i], i, true
+		if !healthyOnly {
+			for i := range s.endpoints {
+				if excluded == nil || !excluded[i] {
+					return s.endpoints[i], i, true
+				}
 			}
 		}
 		return exitEndpoint{}, -1, false
@@ -310,7 +323,7 @@ func (s *exitEndpointSelector) pick(excluded map[int]bool, selectionKeys ...stri
 			candidates = append(candidates, i)
 		}
 	}
-	if len(candidates) == 0 {
+	if len(candidates) == 0 && !healthyOnly {
 		for i := range s.endpoints {
 			if excluded != nil && excluded[i] {
 				continue
@@ -375,6 +388,55 @@ func (s *exitEndpointSelector) pick(excluded map[int]bool, selectionKeys ...stri
 	return s.endpoints[index], index, true
 }
 
+func (s *exitEndpointSelector) pickBusinessEndpoint(excluded map[int]bool, key string, probe func(exitEndpoint) error) (exitEndpoint, int, bool) {
+	if s.strategy == "fallback" || s.strategy == "latency" {
+		if endpoint, index, ok := s.pickEndpoint(excluded, true, key); ok {
+			s.probeFailedEndpoint(index, probe)
+			return endpoint, index, true
+		}
+	}
+	// If every candidate has failed, keep the normal recovery path so a new
+	// connection can use the first reachable exit.
+	return s.pick(excluded, key)
+}
+
+func (s *exitEndpointSelector) probeFailedEndpoint(selected int, probe func(exitEndpoint) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.probing || probe == nil {
+		return
+	}
+	now := time.Now()
+	for i, endpoint := range s.endpoints {
+		if s.strategy == "fallback" && i >= selected {
+			break
+		}
+		if s.healthy[i] || now.Before(s.retryAfter[i]) {
+			continue
+		}
+		s.probing = true
+		retryAfter := s.retryAfter[i]
+		go func() {
+			started := time.Now()
+			err := probe(endpoint)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.probing = false
+			// A newer business result takes precedence over this probe.
+			if s.healthy[i] || !s.retryAfter[i].Equal(retryAfter) {
+				return
+			}
+			if err == nil {
+				s.markHealthyLocked(i, time.Since(started))
+				return
+			}
+			s.probeDelay[i] = min(max(s.probeDelay[i]*2, fxpFallbackRetry), fxpFallbackRetryMax)
+			s.retryAfter[i] = time.Now().Add(s.probeDelay[i])
+		}()
+		return
+	}
+}
+
 func (s *exitEndpointSelector) markFailure(index int, err error) {
 	if s == nil || index < 0 {
 		return
@@ -387,7 +449,7 @@ func (s *exitEndpointSelector) markFailure(index int, err error) {
 	endpoint := s.endpoints[index]
 	wasHealthy := s.healthy[index]
 	s.healthy[index] = false
-	s.retryAfter[index] = time.Now().Add(fxpFallbackRetry)
+	s.retryAfter[index] = time.Now().Add(max(s.probeDelay[index], fxpFallbackRetry))
 	s.mu.Unlock()
 	if wasHealthy {
 		log.Printf("exit endpoint unhealthy index=%d endpoint=%s:%d reason=%v", index, endpoint.Host, endpoint.Port, err)
@@ -399,14 +461,19 @@ func (s *exitEndpointSelector) markHealthy(index int, setupLatency ...time.Durat
 		return
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if index >= len(s.endpoints) {
-		s.mu.Unlock()
 		return
 	}
+	s.markHealthyLocked(index, setupLatency...)
+}
+
+func (s *exitEndpointSelector) markHealthyLocked(index int, setupLatency ...time.Duration) {
 	endpoint := s.endpoints[index]
 	wasHealthy := s.healthy[index]
 	s.healthy[index] = true
 	s.retryAfter[index] = time.Time{}
+	s.probeDelay[index] = 0
 	if len(setupLatency) > 0 && setupLatency[0] > 0 {
 		if s.latencyN[index] == 0 {
 			s.latency[index] = setupLatency[0]
@@ -418,7 +485,6 @@ func (s *exitEndpointSelector) markHealthy(index int, setupLatency ...time.Durat
 		}
 		s.latencyAt[index] = time.Now()
 	}
-	s.mu.Unlock()
 	if !wasHealthy {
 		log.Printf("exit endpoint recovered index=%d endpoint=%s:%d", index, endpoint.Host, endpoint.Port)
 	}
@@ -451,8 +517,20 @@ func dialSelectedSetup(selector *exitEndpointSelector, cfg config, selectionKey 
 	dial func(string, int, config, *exitEndpointSelector, string) (net.Conn, *secureConn, error)) (net.Conn, *secureConn, exitEndpoint, error) {
 	attempted := map[int]bool{}
 	var lastErr error
+	// Verify the real transport and key, without sending a business hello.
+	probe := func(endpoint exitEndpoint) error {
+		probeCfg := cfg
+		if endpoint.Key != "" {
+			probeCfg.Key = endpoint.Key
+		}
+		conn, _, err := dial(endpoint.Host, endpoint.Port, probeCfg, nil, "")
+		if err == nil {
+			_ = conn.Close()
+		}
+		return err
+	}
 	for len(attempted) < selector.count() {
-		endpoint, index, ok := selector.pick(attempted, selectionKey)
+		endpoint, index, ok := selector.pickBusinessEndpoint(attempted, selectionKey, probe)
 		if !ok {
 			break
 		}

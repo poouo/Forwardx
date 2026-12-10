@@ -8,7 +8,7 @@ import { ENV } from "../env";
 import { TRPCError } from "@trpc/server";
 import * as db from "../db";
 import { notificationChannel } from "../notificationSettings";
-import { sendTelegramMessage } from "../telegramBot";
+import { sendTelegramMessage, telegramWebhookStatus } from "../telegramBot";
 import { createMobileTelegramLoginChallenge, takeMobileTelegramLoginChallenge } from "../telegramMobileLogin";
 import { createTelegramMobilePollToken, verifyTelegramMobilePollToken } from "../telegramMobilePollToken";
 import { consumeTelegramWidgetLoginOnce } from "../telegramWidgetSecurity";
@@ -57,7 +57,7 @@ async function getTelegramRuntimeSettings() {
     configured: !!token,
     botUsername: settings.telegramBotUsername || "",
     panelPublicUrl: String(settings.panelPublicUrl || "").trim().replace(/\/+$/, ""),
-    polling: ENV.telegramBotPolling,
+    polling: ENV.telegramBotPolling && settings.telegramUpdateMode !== "webhook",
     tokenSource: envToken ? "env" : dbToken ? "database" : "none",
     tokenMasked: maskToken(token),
   };
@@ -254,6 +254,8 @@ export const telegramRouter = router({
   adminStatus: adminProcedure.query(async () => {
     return getTelegramSettings();
   }),
+
+  webhookStatus: adminProcedure.mutation(() => telegramWebhookStatus()),
 
   testSend: adminProcedure.mutation(async ({ ctx }) => {
     const settings = await getTelegramSettings();

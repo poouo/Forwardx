@@ -125,7 +125,7 @@ import {
 } from "./forwardXTransport";
 import { isTunnelRelayFailover, tunnelRelayCandidates } from "@shared/tunnelRelay";
 import { exitGroupUsesMultipleExits, normalizeExitGroupStrategy, orderedTunnelProbeExtraExits } from "@shared/exitStrategy";
-import { chainTunnelExitProbeBranches, forwardXExitStrategy, gostExitSelector, shouldUseFastTunnelFailover } from "./tunnelExitStrategy";
+import { chainTunnelExitProbeBranches, forwardXExitStrategy, gostExitSelector, selectFallbackTunnelDialExits, shouldUseFastTunnelFailover, usesFallbackTunnelExits } from "./tunnelExitStrategy";
 import {
   getMimicLifecycleRevisionSignature,
   hashConfig,
@@ -2617,6 +2617,24 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         }
       }
     }
+    // Liveness only changes outbound dial lists. Keep the original ports, keys
+    // and listeners so a returning exit can resume with its saved priority.
+    const fallbackExitTunnelIds = new Set<number>();
+    const fallbackExitHostIds = (hostTunnels as any[])
+      .filter((tunnel) => runtimeBool(tunnel.isEnabled) && usesFallbackTunnelExits(tunnel))
+      .flatMap((tunnel) => {
+        const tunnelId = Number(tunnel.id);
+        const backups = (tunnelExitNodesByTunnelId.get(tunnelId) || [])
+          .filter((node) => runtimeBool(node.isEnabled, true) && Number(node.listenPort) > 0);
+        if (backups.length === 0) return [];
+        fallbackExitTunnelIds.add(tunnelId);
+        return [Number(tunnel.exitHostId), ...backups.map((node) => Number(node.hostId))];
+      });
+    const fallbackExitHosts = fallbackExitHostIds.length > 0 ? await db.getHostsByIds(fallbackExitHostIds) : [];
+    const fallbackExitOnline = new Map(fallbackExitHosts.map((exit) => [Number(exit.id), runtimeBool(exit.isOnline)]));
+    const dialableTunnelExits = <T,>(tunnel: any, exits: T[], hostId: (exit: T) => number) => (
+      fallbackExitTunnelIds.has(Number(tunnel.id)) ? selectFallbackTunnelDialExits(exits, hostId, fallbackExitOnline) : exits
+    );
     // realm/socat/gost 进程命令使用原始 targetIp（域名形式），以便工具自身解析 DNS，
     // iptables/nftables/计数链使用已解析的 IP（rule.targetIp 已被替换为解析后的值）。
     const processTarget = (rule: any) => (rule as any)._originalTargetIp || rule.targetIp;
@@ -3249,43 +3267,38 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         const nextHop = isTunnelRelayFailover(tunnel, hops)
           ? hops[hops.length - 1] as any
           : hops[hopIdx + 1] as any;
-        const nextIp = await getHopDialAddress(nextHop, tunnel);
-        const nextUdpPort = !wireGuardV2 && tunnelNeedsMimic(tunnel) ? Number(nextHop?.mimicPort || 0) : 0;
-        const nextMimicPort = tunnelNeedsMimic(tunnel) ? Number(nextHop?.mimicPort || 0) : 0;
-        fxpSpec.relayExitHost = String(nextIp).trim();
-        fxpSpec.relayExitPort = Number(nextHop?.listenPort) || 0;
-        if (wireGuardV2) fxpSpec.relayPeerId = String(Number(nextHop?.hostId || 0));
-        if (nextUdpPort > 0) fxpSpec.udpRelayExitPort = nextUdpPort;
-        fxpSpec.relayKey = fxpHopKey(tunnel, nextHop, hopIdx + 1);
-        if (nextMimicPort > 0) {
-          const endpoint = mimicFilterEndpoint(fxpSpec.relayExitHost, nextMimicPort);
-          if (endpoint) addMimicFilter(`remote=${endpoint}`, hostInterface, [{ resourceType: "tunnel", resourceId: tunnel.id }]);
+        const primaryRoute = {
+          hostId: Number(nextHop?.hostId || 0),
+          host: String(await getHopDialAddress(nextHop, tunnel)).trim(),
+          port: Number(nextHop?.listenPort) || 0,
+          udpPort: Number(nextHop?.mimicPort || 0),
+          key: fxpHopKey(tunnel, nextHop, hopIdx + 1),
+        };
+        const extraRoutes = nextHop === hops[hops.length - 1] ? await forwardXExtraExitRoutes(tunnel) : [];
+        const routes = dialableTunnelExits(tunnel, [primaryRoute, ...extraRoutes], (route) => route.hostId);
+        const nextRoute = routes[0];
+        const needsMimic = tunnelNeedsMimic(tunnel);
+        fxpSpec.relayExitHost = nextRoute.host;
+        fxpSpec.relayExitPort = nextRoute.port;
+        if (wireGuardV2) fxpSpec.relayPeerId = String(nextRoute.hostId);
+        if (!wireGuardV2 && needsMimic && nextRoute.udpPort > 0) fxpSpec.udpRelayExitPort = nextRoute.udpPort;
+        fxpSpec.relayKey = nextRoute.key;
+        if (needsMimic || extraRoutes.length > 0) {
+          addMimicRemoteFilterForRoutes(routes, [{ resourceType: "tunnel", resourceId: tunnel.id }]);
         }
-        const nextIsFinalExit = Number(nextHop?.hostId || 0) === Number((hops[hops.length - 1] as any)?.hostId || 0);
-        if (nextIsFinalExit && runtimeBool((tunnel as any).loadBalanceEnabled)) {
-          const extraRoutes = await forwardXExtraExitRoutes(tunnel);
-          if (extraRoutes.length > 0) {
-            if (tunnelNeedsMimic(tunnel) && extraRoutes.some((route) => Number(route.udpPort || 0) <= 0)) {
-              appendPanelLog("error", `[TunnelRoute] missing ForwardX mimic UDP port tunnel=${tunnel.id} hop=${hopIdx} extraExit=1`);
-              return null;
-            }
-            for (const route of extraRoutes) {
-              if (route.udpPort <= 0) continue;
-              const endpoint = mimicFilterEndpoint(route.host, route.udpPort);
-              if (endpoint) addMimicFilter(`remote=${endpoint}`, hostInterface, [{ resourceType: "tunnel", resourceId: tunnel.id }]);
-            }
-            fxpSpec.exits = [
-              { host: fxpSpec.relayExitHost, port: fxpSpec.relayExitPort, udpPort: fxpSpec.udpRelayExitPort || fxpSpec.relayExitPort, key: fxpSpec.relayKey, peerId: wireGuardV2 ? String(Number(nextHop?.hostId || 0)) : undefined },
-              ...extraRoutes.map((route) => ({ host: route.host, port: route.port, udpPort: wireGuardV2 ? route.port : route.udpPort || 0, key: route.key, peerId: wireGuardV2 ? String(route.hostId) : undefined })),
-            ];
-            fxpSpec.exitStrategy = forwardXExitStrategy((tunnel as any).loadBalanceStrategy);
-          }
+        if (routes.length > 1) {
+          fxpSpec.exits = routes.map((route, index) => ({
+            host: route.host, port: route.port, key: route.key,
+            udpPort: wireGuardV2 ? route.port : (index === 0 ? fxpSpec.udpRelayExitPort || route.port : route.udpPort),
+            peerId: wireGuardV2 ? String(route.hostId) : undefined,
+          }));
+          fxpSpec.exitStrategy = forwardXExitStrategy(tunnel.loadBalanceStrategy);
         }
         if (op === "apply" && (!fxpSpec.relayExitHost || fxpSpec.relayExitPort <= 0 || !fxpSpec.relayKey)) {
           appendPanelLog("error", `[TunnelRoute] invalid ForwardX relay next hop tunnel=${tunnel.id} hop=${hopIdx} nextHost=${fxpSpec.relayExitHost || "-"} nextPort=${fxpSpec.relayExitPort || "-"}`);
           return null;
         }
-        if (op === "apply" && tunnelNeedsMimic(tunnel) && nextMimicPort <= 0) {
+        if (op === "apply" && needsMimic && routes.some((route) => route.udpPort <= 0)) {
           appendPanelLog("error", `[TunnelRoute] missing ForwardX mimic UDP next port tunnel=${tunnel.id} hop=${hopIdx} nextHost=${fxpSpec.relayExitHost || "-"} nextPort=${fxpSpec.relayExitPort || "-"}`);
           return null;
         }
@@ -3344,6 +3357,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       if (primary.host && primary.port > 0 && primary.key) routes.push(primary);
       if (!Array.isArray(hops) || hops.length < 3) {
         routes.push(...await forwardXExtraExitRoutes(tunnel));
+        return dialableTunnelExits(tunnel, routes, (route) => route.hostId);
       }
       return routes;
     };
@@ -3694,7 +3708,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       },
     });
     const buildLoadBalancedExitNodes = async (rule: any, tunnel: any, primaryHostOverride?: string) => {
-      const nodes: any[] = [];
+      const nodes: Array<{ hostId: number; node: ReturnType<typeof gostTunnelNode> }> = [];
       const protocolPlan = planGostTunnelRuleProtocol({
         protocol: rule.protocol,
         tunnelId: Number(tunnel.id),
@@ -3707,15 +3721,16 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
           : await getExtraExitDialAddress(endpoint.node, tunnel);
         if (!exitHost || endpoint.listenPort <= 0) continue;
         const exitKey = endpoint.primary ? 0 : (endpoint.exitSeq || endpoint.exitNodeId);
-        nodes.push(gostTunnelNode(
+        const node = gostTunnelNode(
           `exit-${rule.id}-${exitKey}`,
           endpointHostPort(exitHost, endpoint.listenPort),
           gostTunnelTransportType(tunnel.mode),
           tunnel,
           protocolPlan.chainConnector,
-        ));
+        );
+        nodes.push({ hostId: endpoint.exitHostId, node });
       }
-      return nodes;
+      return dialableTunnelExits(tunnel, nodes, (exit) => exit.hostId).map((exit) => exit.node);
     };
     const gostRelayFailoverHopMetadata = { strategy: "fifo", maxFails: 1, failTimeout: "5s" };
     const gostTunnelExitTargetAddr = async (rule: any, tunnel: any) => {
@@ -4234,14 +4249,14 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         if (!tunnel || !runtimeBool(tunnel.isEnabled) || !isNginxTunnelMode(tunnel) || !isCurrentHostTunnelEntry(tunnel)) continue;
         if (!isTunnelProtocolEnabled(forwardProtocolSettings, tunnel) || !isRuleProtocolEnabled(forwardProtocolSettings, rule, tunnel)) continue;
         const tlsClient = buildNginxTunnelTlsClientOptions(tunnel);
-        const endpoints: Array<{ addr: string; primary?: boolean }> = [];
+        const endpoints: Array<{ addr: string; hostId: number }> = [];
         for (const endpoint of tunnelExitEndpointsForRule(rule, tunnel)) {
           const exitHost = endpoint.primary
             ? (tunnelExitEndpointById.get(tunnel.id)?.host || await tunnelExitHostAddress(tunnel))
             : await getExtraExitDialAddress(endpoint.node, tunnel);
           const addr = nginxEndpoint(exitHost, endpoint.listenPort);
           if (addr) {
-            endpoints.push({ addr, primary: endpoint.primary });
+            endpoints.push({ addr, hostId: endpoint.exitHostId });
             continue;
           }
           warnNginxRoute(`[NginxRuntime] missing endpoint host=${host.id} name=${String(host.name || "-")} tunnel=${tunnel.id} rule=${rule.id} exitHost=${endpoint.exitHostId} listenPort=${endpoint.listenPort || "-"} primary=${endpoint.primary}`);
@@ -4252,10 +4267,11 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         }
         const useRuleGuard = await shouldUseRuleGuard(rule);
         const listenPort = useRuleGuard ? guardBackendPort(rule) : Number(rule.sourcePort);
-        routeSummaries.push(`entry rule=${rule.id} tunnel=${tunnel.id} port=${Number(rule.sourcePort)} listen=${listenPort} endpoints=${endpoints.map((item) => item.addr).join(",")}`);
+        const dialEndpoints = dialableTunnelExits(tunnel, endpoints, (exit) => exit.hostId);
+        routeSummaries.push(`entry rule=${rule.id} tunnel=${tunnel.id} port=${Number(rule.sourcePort)} listen=${listenPort} endpoints=${dialEndpoints.map((item) => item.addr).join(",")}`);
         for (const proto of nginxProtocolsForRule(rule)) {
           const upstream = `fwx_tentry_${Number(rule.id)}_${proto}`;
-          if (!addUpstreamServer(upstream, endpoints, (tunnel as any).loadBalanceStrategy)) continue;
+          if (!addUpstreamServer(upstream, dialEndpoints, (tunnel as any).loadBalanceStrategy)) continue;
           addServer({
             name: `tunnel entry ${Number(tunnel.id)} rule ${Number(rule.id)} ${proto}`,
             listenPort,
@@ -4977,7 +4993,9 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
           && !localTunnelMatches(Number(tunnel.id), tunnelForwardType, listenPortValue, {
             allowPassiveForwardXFirstHop: isFXP && isFirst,
           });
-        const shouldApply = runtimeBool(tunnel.isEnabled) && (!multiHopRuntimeReady || shouldRepairLocalHop || shouldSyncUDPTargets);
+        const reconcilesFallbackExits = isFXP && !isFirst && !isLastHop && fallbackExitTunnelIds.has(Number(tunnel.id))
+          && (hostIdx === hops.length - 2 || isTunnelRelayFailover(tunnel, hops));
+        const shouldApply = runtimeBool(tunnel.isEnabled) && (!multiHopRuntimeReady || shouldRepairLocalHop || shouldSyncUDPTargets || reconcilesFallbackExits);
         const shouldRemove = isFXP ? !runtimeBool(tunnel.isEnabled) : !runtimeBool(tunnel.isEnabled) && (runtimeBool(tunnel.isRunning) || multiHopRuntimeReady);
 
         if (!shouldApply && !shouldRemove) continue;
@@ -6452,7 +6470,9 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       responseIssuedAt,
       nginxReconcileInterval,
     );
-    const nginxModelMayHaveChanged = reportedNginxHasWork && managedPortTopologyChanged;
+    const nginxFallbackExitDesired = nginxDesiredRelevant && (hostTunnels as any[]).some((tunnel) =>
+      fallbackExitTunnelIds.has(Number(tunnel.id)) && isNginxTunnelMode(tunnel) && isCurrentHostTunnelEntry(tunnel));
+    const nginxModelMayHaveChanged = nginxFallbackExitDesired || (reportedNginxHasWork && managedPortTopologyChanged);
     if (!deferActionsForLocalState && (
       nginxRuntimeConfigChanged
       || nginxRuntimeServiceUnhealthy

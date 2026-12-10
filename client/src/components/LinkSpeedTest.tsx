@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -30,7 +30,7 @@ import {
   LinkSpeedGauge,
 } from "@/components/LinkSpeedGauge";
 import { gaugeStops, peakOfSamples } from "@/lib/linkSpeedGauge";
-import { useLinkSpeedPlayback } from "@/hooks/useLinkSpeedPlayback";
+import { linkSpeedDisplaySamples } from "@/lib/linkSpeedSeries";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -46,6 +46,7 @@ import {
   segmentedOptionClassName,
 } from "@/components/ui/segmented";
 import {
+  LINK_SPEED_SAMPLE_INTERVAL_MS,
   linkSpeedActive,
   type LinkSpeedDirection,
   type LinkSpeedMeasurement,
@@ -171,7 +172,7 @@ function PhaseBar({
         <div
           className={cn(
             "h-full rounded-full",
-            animated && "transition-[width] duration-100 ease-linear",
+            animated && "transition-[width] duration-500 ease-out",
           )}
           style={{
             width: `${percent}%`,
@@ -221,7 +222,7 @@ export function LinkSpeedTestButton({
       refetchInterval: (q) =>
         q.state.error?.data?.code !== "NOT_FOUND" &&
         linkSpeedActive(q.state.data?.state || initial?.state)
-          ? 500
+          ? LINK_SPEED_SAMPLE_INTERVAL_MS
           : false,
     },
   );
@@ -242,19 +243,17 @@ export function LinkSpeedTestButton({
     },
     onError: (error) => toast.error(error.message),
   });
-  const playback = useLinkSpeedPlayback(status, open && motionEnabled && !jobLost);
-  const samples = playback.samples;
+  const rawSamples = status?.samples;
+  const samples = useMemo(() => linkSpeedDisplaySamples(rawSamples ?? []), [rawSamples]);
   const latest = samples.at(-1);
-  const displayState = playback.pending
-    ? latest?.direction ?? status?.samples[0]?.direction ?? status?.state
-    : status?.state;
+  const displayState = status?.state;
   const liveDirection =
-    !jobLost && (active || playback.pending) &&
+    active &&
     (displayState === "upload" || displayState === "download")
       ? displayState
       : undefined;
-  const liveMbps =
-    liveDirection && latest?.direction === liveDirection ? latest.mbps : 0;
+  const liveMbps = liveDirection && latest?.direction === liveDirection && latest.elapsedMs > 0
+    ? latest.mbps : undefined;
   const phaseSeconds = status?.duration || Number(duration) || 10;
   const phasePercent = (direction: LinkSpeedDirection) => {
     if (!status) return 0;
@@ -264,10 +263,8 @@ export function LinkSpeedTestButton({
     const elapsed = latest?.direction === direction ? latest.elapsedMs : 0;
     return Math.min(100, (elapsed / (status.duration * 1000)) * 100);
   };
-  const uploadPeak =
-    status?.upload?.peakMbps ?? peakOfSamples(samples, "upload");
-  const downloadPeak =
-    status?.download?.peakMbps ?? peakOfSamples(samples, "download");
+  const uploadPeak = peakOfSamples(samples, "upload");
+  const downloadPeak = peakOfSamples(samples, "download");
   const stops = gaugeStops(
     Math.max(
       uploadPeak,
@@ -304,7 +301,7 @@ export function LinkSpeedTestButton({
     stateLabel,
     status?.upload ? `${t("上传")} ${rate(status.upload.mbps)}` : "",
     status?.download ? `${t("下载")} ${rate(status.download.mbps)}` : "",
-    liveDirection ? rate(liveMbps) : "",
+    liveMbps !== undefined ? rate(liveMbps) : "",
   ]
     .filter(Boolean)
     .join("，");
@@ -314,7 +311,7 @@ export function LinkSpeedTestButton({
       return (
         <>
           <span className="text-[2.5rem] font-semibold leading-none tracking-tight tabular-nums">
-            {compactMbps(liveMbps)}
+            {liveMbps === undefined ? "—" : compactMbps(liveMbps)}
           </span>
           <span className="mt-1 text-xs text-muted-foreground">Mbps</span>
           <span className="mt-2 flex items-center gap-1 text-sm">
@@ -605,6 +602,7 @@ export function LinkSpeedTestButton({
                         ]}
                       />
                       <Area
+                        type="monotoneX"
                         dataKey="upload"
                         name="upload"
                         stroke={LINK_SPEED_UPLOAD_COLOR}
@@ -613,6 +611,7 @@ export function LinkSpeedTestButton({
                         isAnimationActive={false}
                       />
                       <Area
+                        type="monotoneX"
                         dataKey="download"
                         name="download"
                         stroke={LINK_SPEED_DOWNLOAD_COLOR}

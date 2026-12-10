@@ -1,6 +1,6 @@
 type Bounds = { left: number; top: number; right: number; bottom: number };
 
-/** Use the actual tooltip height, not float-tooltip's fixed 100px flip threshold. */
+/** Position the tooltip using its measured height within the visible stage. */
 export function globeTooltipPosition(bounds: Bounds, pointer: { x: number; y: number }, size: { width: number; height: number }) {
   const padding = 12, gap = 16;
   const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, Math.max(min, max)));
@@ -25,7 +25,7 @@ export function trackGlobeTooltip(stage: HTMLElement) {
   const position = () => {
     frame = 0;
     if (!pointer) return;
-    const next = stage.querySelector<HTMLElement>(".float-tooltip-kap");
+    const next = stage.querySelector<HTMLElement>(".globe-tooltip-anchor");
     if (next !== tooltip) {
       if (tooltip) resizeObserver?.unobserve(tooltip);
       tooltip = next;
@@ -49,8 +49,8 @@ export function trackGlobeTooltip(stage: HTMLElement) {
   const move = (event: MouseEvent) => { pointer = { x: event.clientX, y: event.clientY }; schedule(); };
   const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
   resizeObserver?.observe(stage);
-  // Content can arrive after mousemove (the globe raycaster runs independently).
-  // Do not observe styles: both float-tooltip and our positioning write them.
+  // Content can arrive after mousemove. Observing only content avoids a loop
+  // when placement changes the element's styles.
   const observer = new MutationObserver(schedule);
   observer.observe(stage, { childList: true, subtree: true, characterData: true });
   stage.addEventListener("mousemove", move, { passive: true });

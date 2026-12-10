@@ -6,14 +6,12 @@ import AnimatedStatValue, { StatValuePersistenceContext } from "@/components/Ani
 import { useMotionEnabled } from "@/components/MotionPolicy";
 import DashboardLayout from "@/components/DashboardLayout";
 import { MetricReadout } from "@/components/MetricReadout";
-import PanelStartView from "@/components/PanelStartView";
 import MobileAppSettings from "@/components/MobileAppSettings";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
-import { mobileAuth } from "@/lib/mobileAuth";
 import { pollingInterval } from "@/lib/polling";
 import { adaptivePollingInterval } from "@/lib/queryPolicy";
 import { trafficQuotaBreakdown, type TrafficQuotaSourceKind } from "@/lib/trafficQuota";
@@ -36,7 +34,6 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "@/lib/localizedToast";
-import PublicHome, { CustomPublicHome } from "./PublicHome";
 import {
   Area,
   AreaChart,
@@ -1032,12 +1029,7 @@ function DashboardContent() {
 }
 
 export default function Home() {
-  const { user, loading } = useAuth();
-  const { data: settings } = trpc.system.getSettings.useQuery(undefined, {
-    enabled: !loading && !user && (!mobileAuth.isNative || mobileAuth.hasPanelUrl()),
-    retry: false,
-    refetchOnWindowFocus: false,
-  });
+  const { user } = useAuth();
 
   useEffect(() => {
     if (!user || typeof window === "undefined") return;
@@ -1046,23 +1038,6 @@ export default function Home() {
     window.sessionStorage.removeItem(LOGIN_WELCOME_TOAST_KEY);
     toast.success(translateText("欢迎回来！{0} 用户", [welcomeName]), { position: "top-right" });
   }, [user?.id]);
-
-  if (loading) return <PanelStartView />;
-
-  if (!user) {
-    if (mobileAuth.isNative) {
-      if (typeof window !== "undefined") window.location.href = "/login";
-      return null;
-    }
-    if (settings?.homepageEnabled !== false) {
-      if (settings?.homepageCustomEnabled && settings?.homepageHtml?.trim()) {
-        return <CustomPublicHome html={settings.homepageHtml} />;
-      }
-      return <PublicHome />;
-    }
-    if (typeof window !== "undefined") window.location.href = "/login";
-    return null;
-  }
 
   return (
     <DashboardLayout>

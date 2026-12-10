@@ -28,7 +28,8 @@ import {
 } from "../migration";
 import { parseAdminCopyRecipients, sendMail } from "../email";
 import { SMTP_SECURITY_MODES, effectiveSmtpSecurityMode, resolveSmtpSecurityMode } from "../smtpTransport";
-import { refreshTelegramBotProfile, resetTelegramBotPolling, startTelegramBot } from "../telegramBot";
+import { refreshTelegramBotProfile, saveTelegramDeliverySettings } from "../telegramBot";
+import { telegramWebhookUrl } from "../telegramWebhookConfig";
 import { refreshDiscordBotProfile, resetDiscordBot, startDiscordBot, discordConnectionStatus } from "../discordBot";
 import { notificationChannel, publicNotificationSettings } from "../notificationSettings";
 import { validateDiscordBotToken } from "../discordCredentials";
@@ -1749,6 +1750,8 @@ function publicSystemSettings(all: Record<string, string | null>, activeProtocol
       tokenMasked: "",
       tokenSource: "none" as const,
       polling: false,
+      updateMode: "polling" as const,
+      webhookUrl: null,
       expiryReminder: false,
       trafficReminder: false,
       trafficReminderThreshold: 20,
@@ -1942,7 +1945,9 @@ export const systemRouter = router({
           return `${token.slice(0, 8)}${"*".repeat(Math.max(8, token.length - 12))}${token.slice(-4)}`;
         })(),
         tokenSource: ENV.telegramBotToken.trim() ? "env" : (all.telegramBotToken ? "database" : "none"),
-        polling: ENV.telegramBotPolling,
+        polling: ENV.telegramBotPolling && all.telegramUpdateMode !== "webhook",
+        updateMode: all.telegramUpdateMode === "webhook" ? "webhook" as const : "polling" as const,
+        webhookUrl: telegramWebhookUrl(all.panelPublicUrl || ""),
         expiryReminder: all.telegramExpiryReminder === "true",
         trafficReminder: all.telegramTrafficReminder === "true",
         trafficReminderThreshold: Number(all.telegramTrafficReminderThreshold || 20),
@@ -2115,6 +2120,7 @@ export const systemRouter = router({
         telegram: z.object({
           enabled: z.boolean().optional(),
           loginEnabled: z.boolean().optional(),
+          updateMode: z.enum(["polling", "webhook"]).optional(),
           botToken: z.string().max(256).optional(),
           clearToken: z.boolean().optional(),
           expiryReminder: z.boolean().optional(),
@@ -2178,16 +2184,6 @@ export const systemRouter = router({
       })
     )
     .mutation(async ({ input }) => {
-      if (input.panelPublicUrl !== undefined) {
-        const v = input.panelPublicUrl.trim();
-        if (v && !/^https?:\/\//i.test(v)) {
-          throw new Error("面板公开地址必须以 http:// 或 https:// 开头");
-        }
-        // 去除尾部斜杠
-        const normalized = v.replace(/\/+$/, "");
-        await db.setSetting("panelPublicUrl", normalized || null);
-        console.info(`[Settings] panelPublicUrl ${normalized ? "updated" : "cleared"}`);
-      }
       if (input.siteTitle !== undefined) {
         const title = input.siteTitle.trim();
         await db.setSetting("siteTitle", title || null);
@@ -2366,59 +2362,6 @@ export const systemRouter = router({
         await db.setSettings(next);
         console.info("[Settings] email settings updated");
       }
-      if (input.telegram) {
-        const next: Record<string, string | null> = {};
-        const envToken = ENV.telegramBotToken.trim();
-        const currentDbToken = String((await db.getSetting("telegramBotToken")) || "").trim();
-        const currentEnabledSetting = await db.getSetting("telegramBotEnabled");
-        const submittedToken = String(input.telegram.botToken || "").trim();
-        const clearingToken = !!input.telegram.clearToken;
-        const effectiveToken = envToken || (clearingToken ? "" : (submittedToken || currentDbToken));
-        const nextEnabled = input.telegram.enabled !== undefined
-          ? !!input.telegram.enabled
-          : (currentEnabledSetting === "true" || (!!envToken && currentEnabledSetting !== "false"));
-        const wantsReminder = !!input.telegram.expiryReminder || !!input.telegram.trafficReminder || !!input.telegram.hostStatusNotify;
-        if (nextEnabled && !effectiveToken) {
-          throw new Error("请先配置 Telegram Bot Token");
-        }
-        if (wantsReminder && (!nextEnabled || !effectiveToken)) {
-          throw new Error("请先配置并启用 Telegram 机器人");
-        }
-        if (input.telegram.enabled !== undefined) next.telegramBotEnabled = input.telegram.enabled ? "true" : "false";
-        if (input.telegram.loginEnabled !== undefined) next.telegramLoginEnabled = input.telegram.loginEnabled ? "true" : "false";
-        if (input.telegram.expiryReminder !== undefined) next.telegramExpiryReminder = input.telegram.expiryReminder && nextEnabled && !!effectiveToken ? "true" : "false";
-        if (input.telegram.trafficReminder !== undefined) next.telegramTrafficReminder = input.telegram.trafficReminder && nextEnabled && !!effectiveToken ? "true" : "false";
-        if (input.telegram.trafficReminderThreshold !== undefined) next.telegramTrafficReminderThreshold = String(input.telegram.trafficReminderThreshold);
-        if (input.telegram.hostStatusNotify !== undefined) next.telegramHostStatusNotify = input.telegram.hostStatusNotify && nextEnabled && !!effectiveToken ? "true" : "false";
-        let tokenChanged = false;
-        if (input.telegram.clearToken) {
-          next.telegramBotToken = null;
-          next.telegramBotUsername = null;
-          if (!envToken) {
-            next.telegramBotEnabled = "false";
-            next.telegramExpiryReminder = "false";
-            next.telegramTrafficReminder = "false";
-            next.telegramHostStatusNotify = "false";
-          }
-          tokenChanged = true;
-        }
-        if (input.telegram.botToken !== undefined && input.telegram.botToken.trim()) {
-          next.telegramBotToken = input.telegram.botToken.trim();
-          next.telegramBotUsername = null;
-          tokenChanged = true;
-        }
-        await db.setSettings(next);
-        if (tokenChanged) resetTelegramBotPolling();
-        if (next.telegramBotToken || input.telegram.enabled) {
-          await refreshTelegramBotProfile().catch((error) => {
-            console.warn(`[Telegram] getMe after settings update failed: ${error instanceof Error ? error.message : String(error)}`);
-          });
-          startTelegramBot().catch((error) => {
-            console.warn(`[Telegram] start after settings update failed: ${error instanceof Error ? error.message : String(error)}`);
-          });
-        }
-        console.info("[Settings] telegram settings updated");
-      }
       if (input.discord) {
         const current = await db.getAllSettings();
         if (process.env.DISCORD_BOT_TOKEN?.trim() && (input.discord.clearToken || input.discord.botToken?.trim())) throw new Error("Discord Token 由环境变量管理，请修改环境变量并重启面板");
@@ -2448,18 +2391,71 @@ export const systemRouter = router({
         }
         console.info("[Settings] discord settings updated");
       }
+      const telegram = input.telegram;
+      if (telegram || input.panelPublicUrl !== undefined || input.notificationChannel !== undefined) {
+        await saveTelegramDeliverySettings(current => {
+          const next: Record<string, string | null> = {};
+          if (input.panelPublicUrl !== undefined) {
+            const url = input.panelPublicUrl.trim();
+            if (url && !/^https?:\/\//i.test(url)) throw new Error("面板公开地址必须以 http:// 或 https:// 开头");
+            next.panelPublicUrl = url.replace(/\/+$/, "") || null;
+          }
+          if (input.notificationChannel !== undefined) next.notificationChannel = input.notificationChannel;
+          if (telegram) {
+            const envToken = ENV.telegramBotToken.trim();
+            const currentDbToken = String(current.telegramBotToken || "").trim();
+            const currentEnabledSetting = current.telegramBotEnabled;
+            const submittedToken = String(telegram.botToken || "").trim();
+            const clearingToken = !!telegram.clearToken;
+            const effectiveToken = envToken || (clearingToken ? "" : (submittedToken || currentDbToken));
+            const nextEnabled = telegram.enabled !== undefined
+              ? !!telegram.enabled
+              : (currentEnabledSetting === "true" || (!!envToken && currentEnabledSetting !== "false"));
+            const wantsReminder = !!telegram.expiryReminder || !!telegram.trafficReminder || !!telegram.hostStatusNotify;
+            if (nextEnabled && !effectiveToken) {
+              throw new Error("请先配置 Telegram Bot Token");
+            }
+            if (wantsReminder && (!nextEnabled || !effectiveToken)) {
+              throw new Error("请先配置并启用 Telegram 机器人");
+            }
+            if (telegram.enabled !== undefined) next.telegramBotEnabled = telegram.enabled ? "true" : "false";
+            if (telegram.updateMode !== undefined) next.telegramUpdateMode = telegram.updateMode;
+            if (telegram.loginEnabled !== undefined) next.telegramLoginEnabled = telegram.loginEnabled ? "true" : "false";
+            if (telegram.expiryReminder !== undefined) next.telegramExpiryReminder = telegram.expiryReminder && nextEnabled && !!effectiveToken ? "true" : "false";
+            if (telegram.trafficReminder !== undefined) next.telegramTrafficReminder = telegram.trafficReminder && nextEnabled && !!effectiveToken ? "true" : "false";
+            if (telegram.trafficReminderThreshold !== undefined) next.telegramTrafficReminderThreshold = String(telegram.trafficReminderThreshold);
+            if (telegram.hostStatusNotify !== undefined) next.telegramHostStatusNotify = telegram.hostStatusNotify && nextEnabled && !!effectiveToken ? "true" : "false";
+            if (telegram.clearToken) {
+              next.telegramBotToken = null;
+              next.telegramBotUsername = null;
+              if (!envToken) {
+                next.telegramBotEnabled = "false";
+                next.telegramExpiryReminder = "false";
+                next.telegramTrafficReminder = "false";
+                next.telegramHostStatusNotify = "false";
+              }
+            }
+            if (telegram.botToken !== undefined && telegram.botToken.trim()) {
+              next.telegramBotToken = telegram.botToken.trim();
+              next.telegramBotUsername = null;
+            }
+          }
+          return next;
+        });
+        if (telegram?.botToken?.trim() || telegram?.enabled) {
+          await refreshTelegramBotProfile().catch(() => console.warn("[Telegram] Bot profile refresh failed"));
+        }
+      }
       if (input.supportTicketNotificationsEnabled !== undefined) {
         await db.setSetting("supportTicketNotificationsEnabled", String(input.supportTicketNotificationsEnabled));
         console.info(`[Settings] support ticket notifications enabled=${input.supportTicketNotificationsEnabled}`);
       }
       if (input.notificationChannel !== undefined) {
-        await db.setSetting("notificationChannel", input.notificationChannel);
         resetDiscordBot();
         console.info(`[Settings] notification channel selected=${input.notificationChannel}`);
       }
       if (input.notificationChannel !== undefined || input.discord) {
         await startDiscordBot().catch(() => console.warn("[Discord] Bot startup failed; check configuration"));
-        await startTelegramBot().catch(() => console.warn("[Telegram] Bot startup failed; check configuration"));
       }
       if (input.deepseek) {
         const deepseek = input.deepseek;

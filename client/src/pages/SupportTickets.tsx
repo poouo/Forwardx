@@ -1301,6 +1301,22 @@ function TicketList({
       toast.success(t("工单已更新"));
     },
   });
+  const bulkDelete = trpc.supportTickets.bulkDelete.useMutation({
+    onError: (error) => {
+      fail(error);
+      void list.refetch();
+      void summary.refetch();
+    },
+    onSuccess: ({ deletedCount }) => {
+      setSelected([]);
+      void utils.supportTickets.invalidate();
+      toast.success(t("已删除 {0} 个工单", [deletedCount]));
+    },
+  });
+  const selectedTickets = list.data?.items.filter((ticket) => selected.includes(ticket.id)) ?? [];
+  const showBulkDelete = status === "closed" || selectedTickets.some((ticket) => ticket.status === "closed");
+  const canDeleteSelection = selectedTickets.length > 0 && selectedTickets.every((ticket) => ticket.status === "closed");
+  const bulkBusy = bulk.isPending || bulkDelete.isPending || search !== debounced;
   useEffect(() => {
     setSelected([]);
   }, [page, debounced, status, priority, category, assigned, unread]);
@@ -1309,10 +1325,7 @@ function TicketList({
     if (list.data && page > last) setPage(last);
   }, [list.data?.total, page]);
   const doBulk = async (next: TicketStatus) => {
-    const tickets =
-      list.data?.items
-        .filter((item) => selected.includes(item.id))
-        .map((item) => ({ id: item.id, version: item.version })) || [];
+    const tickets = selectedTickets.map(({ id, version }) => ({ id, version }));
     if (
       tickets.length &&
       (await confirm({
@@ -1324,6 +1337,18 @@ function TicketList({
       }))
     )
       bulk.mutate({ tickets, status: next });
+  };
+  const deleteSelected = async () => {
+    if (!canDeleteSelection || bulkBusy) return;
+    const tickets = selectedTickets.map(({ id, version }) => ({ id, version }));
+    if (await confirm({
+      title: t("批量删除工单"),
+      description: t("将永久删除这 {0} 个工单及其回复、内部备注和附件，无法恢复。", [tickets.length]),
+      confirmText: t("删除"),
+      tone: "destructive",
+    })) {
+      bulkDelete.mutate({ tickets });
+    }
   };
   return (
     <div className="space-y-5">
@@ -1350,6 +1375,7 @@ function TicketList({
           <button
             key={value}
             type="button"
+            aria-pressed={status === value}
             className={`pearl-hover-card min-w-0 rounded-xl border p-3 text-left ${status === value ? "border-primary/40 bg-primary/5" : "border-border bg-card"}`}
             onClick={() => {
               setStatus((current) => (current === value ? "all" : value));
@@ -1466,7 +1492,7 @@ function TicketList({
                     !!list.data?.items.length &&
                     list.data.items.every((t) => selected.includes(t.id))
                   }
-                  disabled={bulk.isPending || !list.data?.items.length}
+                  disabled={bulkBusy || !list.data?.items.length}
                   onChange={(e) =>
                     setSelected(
                       e.target.checked ? list.data!.items.map((t) => t.id) : [],
@@ -1476,12 +1502,12 @@ function TicketList({
                 {t("选择本页")}
               </label>
               <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-                {t("已选 {0} 个", [selected.length])}
+                {t("已选 {0} 个", [selectedTickets.length])}
               </span>
               <Button
                 variant="outline"
                 size="sm"
-                disabled={!selected.length || bulk.isPending}
+                disabled={!selectedTickets.length || bulkBusy}
                 onClick={() => void doBulk("resolved")}
               >
                 {t("标记已解决")}
@@ -1489,11 +1515,23 @@ function TicketList({
               <Button
                 variant="outline"
                 size="sm"
-                disabled={!selected.length || bulk.isPending}
+                disabled={!selectedTickets.length || bulkBusy}
                 onClick={() => void doBulk("closed")}
               >
                 {t("批量关闭")}
               </Button>
+              {showBulkDelete && (
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={!canDeleteSelection || bulkBusy}
+                  title={selectedTickets.length && !canDeleteSelection ? t("请先关闭工单，再删除历史记录") : undefined}
+                  onClick={() => void deleteSelected()}
+                >
+                  <Trash2 className="h-4 w-4" />
+                  {t("批量删除")}
+                </Button>
+              )}
             </div>
           )}
           {list.isLoading ? (
@@ -1523,7 +1561,7 @@ function TicketList({
                       aria-label={t("选择工单 #{0}", [ticket.id])}
                       className="mt-1 shrink-0"
                       checked={selected.includes(ticket.id)}
-                      disabled={bulk.isPending}
+                      disabled={bulkBusy}
                       onChange={(e) =>
                         setSelected((ids) =>
                           e.target.checked

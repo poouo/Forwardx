@@ -1763,13 +1763,15 @@ function UsersContent() {
                   const grantedAddonBytes = Number(sub.grantedTrafficAddonBytes || 0);
                   const canAddAddon = active && trafficLimit > 0;
                   const canChangeExpiry = sub.status !== "cancelled";
-                  const label = translateText("用户：{0}", [userLabel(sub)]);
+                  const account = sub.username?.trim() || sub.name?.trim() || `#${sub.userId}`;
+                  const remark = sub.displayRemark?.trim() || sub.name?.trim();
+                  const label = translateText("用户：{0}", [formatUserDisplayLabel(account, remark === account ? null : remark)]);
                   return (
                     <Card key={sub.id} className="border-border/40 bg-card/60">
                       <CardContent className="space-y-3 p-4">
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
-                            <p className="break-words text-sm font-semibold" title={label}>{label}</p>
+                            <p className="[overflow-wrap:anywhere] text-sm font-semibold" title={label}>{label}</p>
                             <p className="mt-1 truncate text-xs text-muted-foreground">{translateText("套餐：{0}", [sub.planName || translateText("套餐 #{0}", [sub.planId])])}</p>
                           </div>
                           <Badge variant={active ? "default" : "secondary"} className="shrink-0 text-[11px]">

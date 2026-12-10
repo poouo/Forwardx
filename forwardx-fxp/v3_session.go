@@ -176,8 +176,19 @@ func (p *v3SessionPool) open(host string, port int, cfg config, selector *exitEn
 	}
 	attempted := map[int]bool{}
 	if selector != nil && selector.count() > 0 {
+		probe := func(endpoint exitEndpoint) error {
+			probeCfg := cfg
+			if endpoint.Key != "" {
+				probeCfg.Key = endpoint.Key
+			}
+			stream, _, err := p.openAt(endpoint.Host, endpoint.Port, probeCfg)
+			if err == nil {
+				_ = stream.Close()
+			}
+			return err
+		}
 		for len(attempted) < selector.count() {
-			endpoint, index, ok := selector.pick(attempted, selectionKey)
+			endpoint, index, ok := selector.pickBusinessEndpoint(attempted, selectionKey, probe)
 			if !ok {
 				break
 			}
@@ -191,10 +202,10 @@ func (p *v3SessionPool) open(host string, port int, cfg config, selector *exitEn
 				selector.markHealthy(index)
 				return stream, sec, nil
 			}
-			selector.markFailure(index, err)
 			if !v3EndpointFailureIsRetryable(err) {
 				return nil, nil, err
 			}
+			selector.markFailure(index, err)
 		}
 		return nil, nil, errors.New("v3: no healthy exit endpoint available")
 	}

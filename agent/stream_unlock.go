@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const streamUnlockProbeVersion = "2"
+const streamUnlockProbeVersion = "3"
 const streamUnlockRequestTimeout = 8 * time.Second
 
 // Region bootstrap data can occur near the end of large platform pages.
@@ -72,6 +72,12 @@ type streamUnlockProvider struct {
 	parse  func(status int, body, effectiveURL string) (state, region, detail, evidence string)
 }
 
+var streamUnlockChallengeTitle = regexp.MustCompile(`(?is)<title\b[^>]*>\s*(?:just a moment(?:\.{3}|…)?|attention required!\s*\|\s*cloudflare)\s*</title>`)
+
+func streamUnlockChallengeState() (state, detail, evidence string) {
+	return "challenge", "平台要求完成浏览器验证，自动探针无法验证服务开放状态", "platform browser verification"
+}
+
 func streamUnlockAvailabilityState(status int, body, effectiveURL string) (state, detail, evidence string) {
 	if status <= 0 {
 		return "error", "网络连接失败或超时", "no response"
@@ -120,6 +126,9 @@ func streamUnlockAvailabilityState(status int, body, effectiveURL string) (state
 	}
 	if status == http.StatusUnavailableForLegalReasons {
 		return "blocked", "服务因地区或法律限制不可用", "HTTP 451"
+	}
+	if streamUnlockChallengeTitle.MatchString(body) {
+		return streamUnlockChallengeState()
 	}
 	if status == http.StatusForbidden {
 		return "unknown", "服务入口拒绝访问，无法确认是否为地区限制", "HTTP 403"
@@ -194,13 +203,14 @@ func streamUnlockHTTPClientWithDial(family string, dial func(context.Context, st
 }
 
 func streamUnlockHTTPGet(ctx context.Context, client *http.Client, rawURL string) (int, string, string, int64, error) {
-	return streamUnlockHTTPGetPage(ctx, client, rawURL, false)
+	status, body, finalURL, latency, _, err := streamUnlockHTTPGetPage(ctx, client, rawURL, false)
+	return status, body, finalURL, latency, err
 }
 
-func streamUnlockHTTPGetPage(ctx context.Context, client *http.Client, rawURL string, browser bool) (int, string, string, int64, error) {
+func streamUnlockHTTPGetPage(ctx context.Context, client *http.Client, rawURL string, browser bool) (int, string, string, int64, bool, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return 0, "", "", 0, err
+		return 0, "", "", 0, false, err
 	}
 	request.Header.Set("User-Agent", "ForwardX-Agent-StreamUnlock/"+streamUnlockProbeVersion)
 	request.Header.Set("Accept", "application/json, text/html;q=0.8, */*;q=0.5")
@@ -213,14 +223,12 @@ func streamUnlockHTTPGetPage(ctx context.Context, client *http.Client, rawURL st
 	response, err := client.Do(request)
 	latency := time.Since(started).Milliseconds()
 	if err != nil {
-		return 0, "", "", latency, err
+		return 0, "", "", latency, false, err
 	}
 	defer response.Body.Close()
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, streamUnlockResponseLimit))
-	if readErr != nil {
-		return response.StatusCode, "", response.Request.URL.String(), latency, readErr
-	}
-	return response.StatusCode, string(body), response.Request.URL.String(), latency, nil
+	challenged := strings.EqualFold(response.Header.Get("Cf-Mitigated"), "challenge")
+	return response.StatusCode, string(body), response.Request.URL.String(), latency, challenged, readErr
 }
 
 func streamUnlockProbeProvider(ctx context.Context, provider streamUnlockProvider, family string) streamUnlockProviderResult {
@@ -235,19 +243,12 @@ func streamUnlockProbeProviderWithClient(ctx context.Context, client *http.Clien
 	if provider.id == "netflix" {
 		return streamUnlockProbeNetflix(ctx, client, provider, family)
 	}
+	if provider.id == "bahamut" {
+		return streamUnlockProbeBahamut(ctx, client, provider, family)
+	}
 	result := streamUnlockProbePage(ctx, client, provider, family)
-	if provider.id == "tiktok" && result.Status == "unknown" {
-		provider.url = strings.TrimRight(provider.url, "/") + "/explore"
-		fallback := streamUnlockProbePage(ctx, client, provider, family)
-		if fallback.Status == "available" || fallback.Status == "blocked" {
-			if fallback.Region == "" {
-				fallback.Region = result.Region
-			}
-			return fallback
-		}
-		if result.Region == "" {
-			result.Region = fallback.Region
-		}
+	if provider.id == "tiktok" {
+		return streamUnlockProbeTikTok(ctx, client, provider, family, result)
 	}
 	if !streamUnlockIsAI(provider.id) || result.Status == "error" {
 		return result
@@ -264,9 +265,13 @@ func streamUnlockProbeProviderWithClient(ctx context.Context, client *http.Clien
 
 func streamUnlockProbePage(ctx context.Context, client *http.Client, provider streamUnlockProvider, family string) streamUnlockProviderResult {
 	result := streamUnlockProviderResult{ProviderID: provider.id, ProviderName: provider.name, Family: family, Status: "error", CheckedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-	status, body, effectiveURL, latency, err := streamUnlockHTTPGetPage(ctx, client, provider.url, provider.domain != "" && provider.id != "abema")
+	status, body, effectiveURL, latency, challenged, err := streamUnlockHTTPGetPage(ctx, client, provider.url, provider.domain != "" && provider.id != "abema")
 	result.HTTPStatus = status
 	result.LatencyMs = latency
+	if challenged {
+		result.Status, result.Detail, result.Evidence = streamUnlockChallengeState()
+		return result
+	}
 	if err != nil {
 		result.Detail = err.Error()
 		return result

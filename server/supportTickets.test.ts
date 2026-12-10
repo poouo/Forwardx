@@ -406,6 +406,39 @@ test("bulk operations roll back entirely on stale/invalid tickets and admin filt
   assert.ok((await caller(admin).summary()).statuses.resolved);
 });
 
+test("bulk deletion removes only the selected closed revisions and rolls back on conflicts", async () => {
+  const staff = caller(admin);
+  const customer = caller(stranger);
+  const first = await customer.create(input({ title: "delete batch first", attachments: [textFile] }));
+  const second = await customer.create(input({ title: "delete batch second" }));
+  await staff.bulkStatus({ tickets: [{ ...first, version: 1 }, { ...second, version: 1 }], status: "closed" });
+  await staff.markRead({ ...first, version: 2 });
+  const closedFirst = { ...first, version: 2 };
+  const closedSecond = { ...second, version: 2 };
+  const batch = { tickets: [closedSecond, closedFirst] };
+
+  await assert.rejects(() => customer.bulkDelete(batch), { code: "FORBIDDEN" });
+  await assert.rejects(() => staff.bulkDelete({ tickets: [closedFirst, closedFirst] }), { code: "BAD_REQUEST" });
+  await staff.update({ ...closedSecond, status: "open" });
+  await assert.rejects(() => staff.bulkDelete(batch), { code: "CONFLICT" });
+  await assert.rejects(() => staff.bulkDelete({ tickets: [closedFirst, { ...second, version: 3 }] }), { code: "BAD_REQUEST" });
+
+  const filtered = await staff.list({ page: 1, status: "closed", search: "delete batch" });
+  assert.deepEqual(filtered.items.map((ticket) => ticket.id), [first.id]);
+  const messages = (await staff.messages(first)).items;
+  const attachment = messages.flatMap((message) => message.attachments)[0];
+  assert.equal((await staff.attachment({ id: attachment.id })).base64, textFile.base64);
+
+  await staff.update({ ...second, version: 3, status: "closed" });
+  assert.deepEqual(await staff.bulkDelete({ tickets: [closedFirst, { ...second, version: 4 }] }), { deletedCount: 2 });
+  await assert.rejects(() => staff.detail(first), { code: "NOT_FOUND" });
+  await assert.rejects(() => staff.detail(second), { code: "NOT_FOUND" });
+  for (const table of ["support_ticket_messages", "support_ticket_attachments", "support_ticket_reads"]) {
+    const rows = await runtime.queryRaw(`SELECT id FROM "${table}" WHERE "ticketId" IN (?, ?)`, [first.id, second.id]);
+    assert.equal(rows.length, 0);
+  }
+});
+
 test("message pagination is bounded and private records are excluded before paging", async () => {
   const created = await caller(stranger).create(input());
   for (let i = 0; i < 62; i++)

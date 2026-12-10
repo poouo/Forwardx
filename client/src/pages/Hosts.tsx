@@ -89,7 +89,7 @@ import { SlidingTabsList, type SlidingTabItem } from "@/components/ui/sliding-ta
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import DataSectionLoading from "@/components/DataSectionLoading";
-import { countryFeatureHasCode, normalizeCountryCode } from "@/lib/countryFeatures";
+import { normalizeCountryCode } from "@/lib/countryFeatures";
 import { normalizeForwardProtocolSettings } from "@shared/forwardTypes";
 import { useUrlTab } from "@/hooks/useUrlTab";
 import { pollingInterval, visiblePollingInterval } from "@/lib/polling";
@@ -131,14 +131,12 @@ import {
   ActivitySquare,
   FolderKanban,
 } from "lucide-react";
-import { GlobeWorkspace, globeTooltip, useGlobeScene } from "@/components/GlobeWorkspace";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { GlobeEditor, GlobeWorkspace, globeTooltip, useGlobeCountries, useGlobeScene } from "@/components/GlobeWorkspace";
+import { useIsMobile } from "@/hooks/useMobile";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { toast } from "@/lib/localizedToast";
-const ReactGlobe = lazy(() => import("react-globe.gl")) as typeof import("react-globe.gl").default;
+const ThreeGlobe = lazy(() => import("@/components/ThreeGlobe"));
 const HostFlatMap = lazy(() => import("@/components/HostFlatMap"));
-const GLOBE_EARTH_IMAGE_URL = "/globe/earth-dark.jpg";
-const GLOBE_BUMP_IMAGE_URL = "/globe/earth-topology.png";
-const GLOBE_COUNTRIES_URL = "/globe/ne_110m_admin_0_countries.geojson";
 const HOST_GLOBE_CLUSTER_DISTANCE_DEGREES = 2.4;
 const HOST_GLOBE_LABEL_PULL_DEGREES = 8.2;
 const HOST_GLOBE_LABEL_ROW_DEGREES = 3.8;
@@ -188,15 +186,6 @@ type HostGlobeCluster = {
   centerLat: number;
   centerLng: number;
   points: HostGlobePoint[];
-};
-
-type GlobeCountryFeature = {
-  type: "Feature";
-  properties?: Record<string, unknown>;
-  geometry: {
-    type: string;
-    coordinates: unknown;
-  };
 };
 
 function clampLatitude(lat: number) {
@@ -353,21 +342,27 @@ function renderHostGlobeTooltip(point: HostGlobePoint) {
 
 function HostWorldMap({
   hosts,
+  flat = false,
   onEdit,
+  editor,
+  editorHostId,
   totalHosts = hosts.length,
   isLoadingMore = false,
 }: {
   hosts: any[];
+  flat?: boolean;
   onEdit: (host: any) => void;
+  editor?: ReactNode;
+  editorHostId?: number;
   totalHosts?: number;
   isLoadingMore?: boolean;
 }) {
-  const [hoveredPoint, setHoveredPoint] = useState<HostGlobePoint | null>(null);
-  const [selectedHostId, setSelectedHostId] = useState<number | null>(null);
+  const [hovered, setHovered] = useState(false);
   const [search, setSearch] = useState("");
-  const scene = useGlobeScene(Boolean(hoveredPoint));
-  const { globeRef, size, palette } = scene;
-  const [countries, setCountries] = useState<GlobeCountryFeature[]>([]);
+  const scene = useGlobeScene(hovered, !!editor, flat);
+  const countries = useGlobeCountries();
+  const editHost = useRef(onEdit);
+  useEffect(() => { editHost.current = onEdit; }, [onEdit]);
 
   const points = useMemo(() => {
     const rawPoints = hosts.map((host) => {
@@ -391,125 +386,84 @@ function HostWorldMap({
       };
     })
     .filter(Boolean) as HostGlobePoint[];
-    return spreadHostGlobePoints(rawPoints);
-  }, [hosts]);
+    return flat ? rawPoints : spreadHostGlobePoints(rawPoints);
+  }, [hosts, flat]);
 
   const missingCount = Math.max(0, hosts.length - points.length);
   const onlinePoints = useMemo(() => points.filter((point) => point.host.isOnline), [points]);
-  const selectedPoint = points.find((point) => Number(point.host.id) === selectedHostId);
+  const selectedPoint = editor ? points.find(point => Number(point.host.id) === editorHostId) : undefined;
+  const { focus, ready } = scene;
+  const lat = selectedPoint?.lat;
+  const lng = selectedPoint?.lng;
+  useEffect(() => {
+    if (editorHostId && ready && lat !== undefined && lng !== undefined) focus({ lat, lng });
+  }, [editorHostId, focus, ready, lat, lng]);
   const visiblePoints = useMemo(() => {
     const query = search.trim().toLowerCase();
     return points.filter((point) => !query || `${point.host.name} ${point.addressText} ${point.regionText}`.toLowerCase().includes(query))
       .sort((a, b) => Number(b.host.isOnline) - Number(a.host.isOnline) || String(a.host.name).localeCompare(String(b.host.name)));
   }, [points, search]);
   const labelPoints = useMemo(() => selectedPoint ? [selectedPoint] : points.slice(0, 48), [points, selectedPoint]);
-  const leaderPaths = useMemo(() => createHostGlobeLeaderPaths(labelPoints), [labelPoints]);
-  const hostCountryCodes = useMemo(() => {
-    const codes = new Set<string>();
-    hosts.forEach((host) => {
-      const code = hostCountryCode(host);
-      if (code) codes.add(code);
-    });
-    return codes;
-  }, [hosts]);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch(GLOBE_COUNTRIES_URL)
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data) => {
-        if (cancelled || !Array.isArray(data?.features)) return;
-        setCountries(data.features as GlobeCountryFeature[]);
-      })
-      .catch(() => {
-        if (!cancelled) setCountries([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const globeLabels = useMemo(() => labelPoints.map(point => ({
+    lat: point.displayLat, lng: point.displayLng, alt: 0.12,
+    element: () => createHostGlobeLabelElement(point, host => editHost.current(host), value => setHovered(!!value)),
+  })), [labelPoints]);
+  const leaderPaths = useMemo(() => createHostGlobeLeaderPaths(labelPoints).map(({ point, coords }) => ({
+    key: String(point.host.id), coords, color: point.color, opacity: 0.62, width: 1.25,
+  })), [labelPoints]);
+  const markers = useMemo(() => {
+    const pulsing = new Set(selectedPoint ? [selectedPoint] : onlinePoints.slice(0, 80));
+    return points.map(point => ({
+      key: String(point.host.id), lat: point.lat, lng: point.lng, color: point.color,
+      alt: point.host.isOnline ? 0.044 : 0.032, size: point === selectedPoint ? 0.014 : 0.008,
+      pulse: pulsing.has(point), tooltip: () => renderHostGlobeTooltip(point), onClick: () => editHost.current(point.host),
+    }));
+  }, [points, onlinePoints, selectedPoint]);
+  const flatMarkers = useMemo(() => flat ? points.map(point => ({
+    id: Number(point.host.id), lat: point.lat, lng: point.lng,
+    name: String(point.host.name || point.addressText), color: point.color,
+    tooltip: () => renderHostGlobeTooltip(point), onClick: () => editHost.current(point.host),
+  })) : [], [flat, points]);
+  const countryCodes = useMemo(() => [...new Set(hosts.map(hostCountryCode).filter(Boolean))].sort().join(","), [hosts]);
 
   return (
-    <GlobeWorkspace scene={scene} title={translateText("全球主机地图")} subtitle={translateText("节点分布 · 在线状态一览")}
+    <GlobeWorkspace scene={scene} flat={flat} editor={editor} title={translateText(flat ? "平面主机地图" : "全球主机地图")} subtitle={translateText("节点分布 · 在线状态一览")}
       stats={[{ label: translateText("在线"), value: hosts.filter((host) => host.isOnline).length, tone: "success" }, { label: translateText("已定位"), value: `${points.length} / ${Math.max(totalHosts, hosts.length)}` }, { label: translateText("待定位"), value: missingCount, tone: missingCount ? "warning" : undefined }]}
       empty={points.length === 0 ? translateText("暂无可定位主机") : undefined}
       legend={<><span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-500" />{translateText("在线")}</span><span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-amber-400" />{translateText("离线")}</span></>}
       sidebar={<>
         <div className="space-y-3 border-b border-border/50 px-4 py-3"><div className="flex justify-between gap-2 text-xs"><h4 className="font-semibold">{translateText("节点列表")}</h4><span className="text-muted-foreground">{points.length}</span></div><Input className="h-8 text-xs" aria-label={translateText("搜索节点")} placeholder={translateText("搜索名称、IP 或地区")} value={search} onChange={(event) => setSearch(event.target.value)} /></div>
-        {selectedPoint && <div className="m-3 rounded-xl border border-primary/20 bg-primary/5 p-3"><div className="flex items-start justify-between gap-2"><span className="min-w-0 break-words text-xs font-semibold">{selectedPoint.host.name}</span><button type="button" aria-label={translateText("取消选择")} className="text-muted-foreground hover:text-foreground" onClick={() => setSelectedHostId(null)}>×</button></div><p className="mt-2 text-[11px] text-muted-foreground">{selectedPoint.regionText || translateText("未定位")}</p><p className="mt-1 break-all font-mono text-[11px]">{selectedPoint.addressText}</p><Button variant="outline" size="sm" className="mt-3 h-7 w-full text-xs" onClick={() => onEdit(selectedPoint.host)}>{translateText("编辑主机")}</Button></div>}
         <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
-          {visiblePoints.slice(0, 60).map((point) => <button type="button" key={point.host.id} className="globe-list-row" data-active={selectedPoint?.host.id === point.host.id} aria-pressed={selectedPoint?.host.id === point.host.id} onClick={() => { setSelectedHostId(Number(point.host.id)); scene.focus(point); }}>
+          {visiblePoints.slice(0, 60).map((point) => <button type="button" key={point.host.id} className="globe-list-row" data-active={selectedPoint?.host.id === point.host.id} aria-pressed={selectedPoint?.host.id === point.host.id} onClick={() => onEdit(point.host)}>
             <div className="flex min-w-0 items-center gap-2"><span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: point.color }} /><span className="min-w-0 flex-1 truncate text-xs font-medium">{point.host.name}</span><span className="shrink-0 text-[11px] text-muted-foreground">{point.statusText}</span></div><div className="ml-4 mt-1 truncate text-[11px] text-muted-foreground">{point.regionText || point.addressText}</div>
           </button>)}
           {visiblePoints.length === 0 && <p className="py-8 text-center text-xs text-muted-foreground">{translateText("暂无匹配节点")}</p>}
         </div>
-        <div className="border-t border-border/50 px-4 py-3 text-[11px] text-muted-foreground">{isLoadingMore ? translateText("正在补充节点") : translateText("点击节点定位，点击标记编辑")}{visiblePoints.length > 60 ? ` · ${translateText("显示前 {0} 项", [60])}` : ""}</div>
+        {(isLoadingMore || visiblePoints.length > 60) && <div className="border-t border-border/50 px-4 py-3 text-[11px] text-muted-foreground">{isLoadingMore ? translateText("正在补充节点") : translateText("显示前 {0} 项", [60])}</div>}
       </>}
     >
         <Suspense
           fallback={
             <div className="absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />{translateText("正在加载地球视图")}</div>
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />{translateText(flat ? "正在加载平面地图" : "正在加载地球视图")}</div>
           }
         >
-          <ReactGlobe
-            ref={globeRef}
-            width={size.width}
-            height={size.height}
-            backgroundColor="rgba(0,0,0,0)"
-            globeImageUrl={GLOBE_EARTH_IMAGE_URL}
-            bumpImageUrl={GLOBE_BUMP_IMAGE_URL}
-            showAtmosphere
-            atmosphereColor={palette.primary}
-            atmosphereAltitude={0.14}
-            showGraticules={false}
-            globeCurvatureResolution={4}
-            polygonsData={countries}
-            polygonGeoJsonGeometry="geometry"
-            polygonAltitude={(country) => countryFeatureHasCode(country as GlobeCountryFeature, hostCountryCodes) ? 0.014 : 0.004}
-            polygonCapColor={(country) => countryFeatureHasCode(country as GlobeCountryFeature, hostCountryCodes) ? palette.cap : "rgba(15,23,42,.03)"}
-            polygonSideColor={(country) => countryFeatureHasCode(country as GlobeCountryFeature, hostCountryCodes) ? palette.side : "rgba(2,6,23,.1)"}
-            polygonStrokeColor={(country) => countryFeatureHasCode(country as GlobeCountryFeature, hostCountryCodes) ? palette.stroke : palette.mutedStroke}
-            polygonCapCurvatureResolution={4}
-            polygonsTransitionDuration={0}
-            pathsData={leaderPaths}
-            pathPoints="coords"
-            pathPointLat="lat"
-            pathPointLng="lng"
-            pathPointAlt="alt"
-            pathResolution={2}
-            pathColor={(path: object) => ((path as HostGlobeLeaderPath).point.host.isOnline ? "rgba(94,234,212,.78)" : "rgba(251,191,36,.78)")}
-            pathStroke={1.35}
-            pathTransitionDuration={0}
-            pointsData={points}
-            pointLat="lat"
-            pointLng="lng"
-            pointAltitude={(point) => ((point as HostGlobePoint).host.isOnline ? 0.045 : 0.032)}
-            pointRadius={(point) => (point as HostGlobePoint).host.id === selectedPoint?.host.id ? 0.58 : 0.3}
-            pointResolution={28}
-            pointColor={(point) => (point as HostGlobePoint).color}
-            pointsTransitionDuration={0}
-            ringsData={scene.motionEnabled ? (selectedPoint ? [selectedPoint] : onlinePoints.slice(0, 80)) : []}
-            ringLat="lat"
-            ringLng="lng"
-            ringAltitude={0.048}
-            ringColor={() => ["rgba(74,222,128,.85)", "rgba(94,234,212,.26)", "rgba(74,222,128,0)"]}
-            ringMaxRadius={2.5}
-            ringPropagationSpeed={0.72}
-            ringRepeatPeriod={2600}
-            htmlElementsData={labelPoints}
-            htmlLat="displayLat"
-            htmlLng="displayLng"
-            htmlAltitude={0.12}
-            htmlElement={(point) => createHostGlobeLabelElement(point as HostGlobePoint, onEdit, setHoveredPoint)}
-            htmlTransitionDuration={0}
-            pointLabel={(point) => renderHostGlobeTooltip(point as HostGlobePoint)}
-            onPointHover={(point) => setHoveredPoint(point as HostGlobePoint | null)}
-            onPointClick={(point) => onEdit((point as HostGlobePoint).host)}
-            showPointerCursor={(objectType) => objectType === "point"}
-            enablePointerInteraction
-            onGlobeReady={() => scene.setReady(true)}
-          />
+          {flat ? <HostFlatMap viewRef={scene.globeRef} size={scene.size} countries={countries} countryCodes={countryCodes}
+            markers={flatMarkers} selectedId={editorHostId} animated={scene.motionEnabled} onReady={scene.setReady} /> : <ThreeGlobe
+            viewRef={scene.globeRef}
+            size={scene.size}
+            countries={countries}
+            countryCodes={countryCodes}
+            primary={scene.primary}
+            dark={scene.dark}
+            markers={markers}
+            labels={globeLabels}
+            paths={leaderPaths}
+            animated={scene.motionEnabled}
+            autoRotate={scene.autoRotate}
+            onHover={key => setHovered(key !== null)}
+            onReady={scene.setReady}
+          />}
         </Suspense>
     </GlobeWorkspace>
   );
@@ -1212,6 +1166,7 @@ function HostGroupFilterBar({
 }
 
 function HostsContent() {
+  const isMobile = useIsMobile();
   const { user } = useAuth();
   const managedTheme = useThemeDefinition();
   const themeHosts = managedTheme?.manifest.views?.hosts;
@@ -1362,6 +1317,8 @@ function HostsContent() {
   const upgradingHosts = useRef<Map<number, string | null>>(new Map());
 
   const [showDialog, setShowDialog] = useState(false);
+  const [globeHost, setGlobeHost] = useState<{ id: number; name: string; address: string } | null>(null);
+  const globeHostRequest = useRef<symbol | null>(null);
   const [hostDialogTab, setHostDialogTab] = useState<HostDialogTab>("basic");
   const [upgradeHost, setUpgradeHost] = useState<any>(null);
   const [probeLatencyHost, setProbeLatencyHost] = useState<any>(null);
@@ -1592,6 +1549,7 @@ function HostsContent() {
       utils.hosts.getById.invalidate();
       utils.hosts.summary.invalidate();
       setShowDialog(false);
+      setGlobeHost(null);
       resetForm();
       toast.success(translateText("主机更新成功"));
     },
@@ -1707,7 +1665,11 @@ function HostsContent() {
     setTokenCreateSignal((value) => value + 1);
   };
 
-  const openEdit = (host: any) => {
+  const openEdit = (host: any, fromGlobe = false) => {
+    if (!fromGlobe) {
+      globeHostRequest.current = null;
+      setGlobeHost(null);
+    }
     setForm({
       agentPanelUrlEnabled: !!host.agentPanelUrlEnabled,
       agentPanelUrl: host.agentPanelUrl || "",
@@ -1758,22 +1720,28 @@ function HostsContent() {
     setShowDialog(true);
   };
 
-  const openingMapHostIds = useRef(new Set<number>());
-  const openMapHostEdit = async (host: any) => {
-    const hostId = Number(host?.id);
-    if (!Number.isInteger(hostId) || hostId <= 0 || openingMapHostIds.current.has(hostId)) return;
-    openingMapHostIds.current.add(hostId);
+  const openGlobeHostEdit = async (host: any) => {
+    const id = Number(host.id);
+    if (showDialog || globeHostRequest.current || !Number.isInteger(id) || id <= 0) return;
+    const request = Symbol();
+    const selected = { id, name: String(host.name || host.ip), address: hostAddressText(host) };
+    globeHostRequest.current = request;
+    setGlobeHost(selected);
     try {
-      const fullHost = await utils.hosts.getById.fetch({ id: hostId });
+      const fullHost = await utils.hosts.getById.fetch({ id });
+      if (globeHostRequest.current !== request) return;
       if (!fullHost) {
+        setGlobeHost(null);
         toast.error(translateText("主机不存在或当前账号无权访问"));
         return;
       }
-      openEdit(fullHost);
-    } catch (err: any) {
-      toast.error(err?.message || translateText("获取主机详情失败"));
+      openEdit(fullHost, true);
+    } catch (error) {
+      if (globeHostRequest.current !== request) return;
+      setGlobeHost(null);
+      toast.error(error instanceof Error ? error.message : translateText("获取主机详情失败"));
     } finally {
-      openingMapHostIds.current.delete(hostId);
+      if (globeHostRequest.current === request) globeHostRequest.current = null;
     }
   };
 
@@ -2293,6 +2261,14 @@ function HostsContent() {
     "data-theme-host-grid": themeGridConfigured ? "true" : undefined,
     style: themeGridConfigured ? { ...themeColumnStyles(themeHosts?.cardLayout === "rows" ? { mobile: 1, tablet: 1, desktop: 1 } : themeHosts?.columns), gap: themeHosts?.gap ?? 16 } : undefined,
   };
+  const closeHostEditor = () => {
+    if (isPending) return;
+    globeHostRequest.current = null;
+    setGlobeHost(null);
+    setShowDialog(false);
+  };
+  const showGlobeHostEditor = !!globeHost && isHostMapView && !isMobile;
+
   return (
     <div data-theme-part="hosts" className="space-y-4">
       {/* Header */}
@@ -2553,9 +2529,9 @@ function HostsContent() {
         )}
       {/* Content */}
       <div data-theme-part="hosts-list" className="min-w-0 space-y-4" style={themeSectionStyle("list")}>
-      {isInitialLoadingWithoutCache ? (
+      {!showGlobeHostEditor && isInitialLoadingWithoutCache ? (
         <DataSectionLoading label={translateText("正在加载主机数据")} minHeight="min-h-[260px]" />
-      ) : isError ? (
+      ) : !showGlobeHostEditor && isError ? (
         <Card className="border-border/40 bg-card/60 backdrop-blur-md">
           <CardContent className="p-0">
             <div className="flex flex-col items-center justify-center px-4 py-20 text-center text-muted-foreground">
@@ -2571,33 +2547,24 @@ function HostsContent() {
             </div>
           </CardContent>
         </Card>
-      ) : hasFilteredDisplayHosts ? (
+      ) : hasFilteredDisplayHosts || showGlobeHostEditor ? (
         <>
-        {viewMode === "map" ? (
+        {isHostMapView ? (
           <>
             <HostWorldMap
+              key={viewMode}
+              flat={viewMode === "flat-map"}
               hosts={filteredDisplayHosts}
-              onEdit={openMapHostEdit}
+              onEdit={openGlobeHostEdit}
+              editorHostId={showGlobeHostEditor ? globeHost?.id : undefined}
+              editor={showGlobeHostEditor && globeHost ? <GlobeEditor title={translateText("编辑主机")} name={globeHost.name}
+                pending={isPending} onClose={closeHostEditor} actions={showDialog ? renderHostFormActions() : undefined}
+                summary={<p className="mt-1 break-all font-mono text-xs text-muted-foreground">{globeHost.address}</p>}>
+                {showDialog ? renderHostFormBody() : <DataSectionLoading label={translateText("正在加载主机数据")} />}
+              </GlobeEditor> : undefined}
               totalHosts={mapHostTotal}
               isLoadingMore={hostMapQuery.isFetchingNextPage}
             />
-            <AutoAnimateContainer className="grid grid-cols-1 gap-4 md:hidden">
-              {pagedHosts.map((host) => renderHostCard(host, { compact: false }))}
-            </AutoAnimateContainer>
-            <div className="md:hidden">
-              <PersistentPagination pagination={hostPagination} itemName={translateText("台主机")} />
-            </div>
-          </>
-        ) : viewMode === "flat-map" ? (
-          <>
-            <Suspense
-              fallback={
-                <div className="hidden min-h-[720px] items-center justify-center rounded-md border border-border/40 bg-[#020617] text-sm text-white/70 md:flex">
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />{translateText("正在加载平面地图")}</div>
-              }
-            >
-              <HostFlatMap hosts={filteredDisplayHosts} onEdit={openMapHostEdit} />
-            </Suspense>
             <AutoAnimateContainer className="grid grid-cols-1 gap-4 md:hidden">
               {pagedHosts.map((host) => renderHostCard(host, { compact: false }))}
             </AutoAnimateContainer>
@@ -3004,12 +2971,21 @@ function HostsContent() {
       </Dialog>
 
       {/* 编辑主机对话框 */}
-      <Dialog open={showDialog} onOpenChange={setShowDialog}>
+      <Dialog open={showDialog && !showGlobeHostEditor} onOpenChange={open => { if (!open) closeHostEditor(); }}>
         <DialogContent className="h-[min(720px,86svh)] max-h-[86svh] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-[44rem]">
           <DialogHeader className="shrink-0 space-y-1">
             <DialogTitle>{translateText("编辑主机")}</DialogTitle>
             <DialogDescription className="sr-only">{translateText("修改主机信息")}</DialogDescription>
           </DialogHeader>
+          {renderHostFormBody()}
+          <div className="pt-2">{renderHostFormActions()}</div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+
+  function renderHostFormBody() {
+    return (
           <Tabs
             value={hostDialogTab}
             onValueChange={(value) => setHostDialogTab(value as HostDialogTab)}
@@ -3431,16 +3407,20 @@ function HostsContent() {
 
             </div>
           </Tabs>
-          <DialogFooter className="shrink-0 pt-2">
-            <Button variant="outline" onClick={() => setShowDialog(false)}>{translateText("取消")}</Button>
+    );
+  }
+
+  function renderHostFormActions() {
+    return (
+          <DialogFooter>
+            <Button variant="outline" onClick={closeHostEditor} disabled={isPending}>{translateText("取消")}</Button>
             <Button onClick={handleSubmit} disabled={isPending || !form.name}>
               {isPending ? translateText("处理中...") : translateText("保存")}
             </Button>
           </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </div>
-  );
+    );
+  }
+
 }
 
 export default function Hosts() {

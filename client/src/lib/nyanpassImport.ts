@@ -89,6 +89,23 @@ export function parseCompatibleRuleTransferText(text: string): CompatibleRulePar
   }
 }
 
+export function reconcileNyanpassImportPorts(rules: RuleTransferFileRule[]) {
+  const listeners = new Map<number, string>();
+  let conflictPort: number | undefined;
+  const unique = rules.filter(({ name: _name, ...rule }) => {
+    if (!rule.sourcePort) return true;
+    // Names are labels. Keep the first label when every forwarding option
+    // matches, and keep distinct routes visible so the user can assign ports.
+    const signature = JSON.stringify(rule);
+    const previous = listeners.get(rule.sourcePort);
+    if (previous === signature) return false;
+    if (previous !== undefined) conflictPort ??= rule.sourcePort;
+    else listeners.set(rule.sourcePort, signature);
+    return true;
+  });
+  return { rules: unique, mergedCount: rules.length - unique.length, conflictPort };
+}
+
 /** The existing create API intentionally normalizes unsupported settings. For
  * experimental imports reject those combinations before sending any writes. */
 export function validateNyanpassImportTarget(rules: RuleTransferFileRule[], options: {

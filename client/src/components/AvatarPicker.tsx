@@ -11,6 +11,7 @@ type AvatarPickerProps = {
   onChange: (value: string) => void;
   fallback?: string | number | null;
   disabled?: boolean;
+  allowUpload?: boolean;
   randomDisabled?: boolean;
   randomLoading?: boolean;
   onRandom?: () => void;
@@ -27,6 +28,7 @@ export function AvatarPicker({
   onChange,
   fallback,
   disabled,
+  allowUpload = true,
   randomDisabled,
   randomLoading,
   onRandom,
@@ -63,8 +65,11 @@ export function AvatarPicker({
       <div className={cn("flex items-center gap-3", controlsClassName)}>
         <UserAvatar user={{ id: fallback, username: String(fallback || ""), avatar: value }} className={cn("h-14 w-14", previewClassName)} />
         <div className="flex min-w-0 flex-wrap gap-2">
-          <Button type="button" variant="outline" size="sm" className="gap-2" onClick={() => inputRef.current?.click()} disabled={disabled}>
-            <Upload className="h-4 w-4" />{translateText("上传")}</Button>
+          {allowUpload && (
+            <Button type="button" variant="outline" size="sm" className="gap-2" onClick={() => inputRef.current?.click()} disabled={disabled}>
+              <Upload className="h-4 w-4" />{translateText("上传")}
+            </Button>
+          )}
           <Button type="button" variant="outline" size="sm" className="gap-2" onClick={randomPreset} disabled={disabled || randomDisabled || randomLoading}>
             <Shuffle className="h-4 w-4" />
             {randomLoading ? translateText("随机中...") : translateText("随机")}
@@ -72,14 +77,16 @@ export function AvatarPicker({
           {actions}
         </div>
       </div>
-      <input
-        ref={inputRef}
-        type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif"
-        className="hidden"
-        onChange={handleUpload}
-        disabled={disabled}
-      />
+      {allowUpload && (
+        <input
+          ref={inputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          className="hidden"
+          onChange={handleUpload}
+          disabled={disabled}
+        />
+      )}
       <div className={cn("grid grid-cols-5 gap-2 sm:gap-3", gridClassName)}>
         {BUILTIN_AVATARS.map((avatar) => {
           const preset = builtinAvatarValue(avatar.id);
