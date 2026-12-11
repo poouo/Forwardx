@@ -32,7 +32,7 @@ test("rule list uses complete-scope validation and retains other safety gates", 
   const gate = source.slice(source.indexOf("const ruleSortingEnabled ="), source.indexOf("const ruleSortableItems ="));
   assert.match(gate, /isCompleteRuleSortScope\(ruleCategory, filterResource\)/);
   assert.match(gate, /!pagedRules\.some\(isAdminManagedRule\)/);
-  assert.match(gate, /effectiveViewMode !== "globe"/);
+  assert.match(gate, /&& \(effectiveViewMode === "card" \|\| effectiveViewMode === "table"\)/);
   assert.match(gate, /ruleSearchQuery\.trim\(\)\.length === 0/);
   assert.match(gate, /filterUser !== "all"/);
   assert.match(gate, /!rulePageQuery\.isPlaceholderData/);
