@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { randomInt } from "node:crypto";
 import { bindAffiliateReferral } from "../repositories/affiliateRepository";
 import { nanoid } from "nanoid";
 import jwt from "jsonwebtoken";
@@ -170,7 +171,7 @@ export function ensureAllowedEmail(email: string, config: Awaited<ReturnType<typ
 }
 
 function generateEmailCode() {
-  return String(Math.floor(100000 + Math.random() * 900000));
+  return String(randomInt(100000, 1000000));
 }
 
 function verifyEmailCode(email: string, code?: string) {

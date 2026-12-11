@@ -28,6 +28,11 @@ const TASK_TIMEOUT_MS = 180 * 1000;
 
 function nowIso() { return new Date().toISOString(); }
 
+function providerKey(row: StreamUnlockAgentResult["providers"][number]) {
+  const legacyFamily = /^(ipv[46]):/.exec(row.evidence || "")?.[1];
+  return `${row.providerId}:${row.family || legacyFamily || ""}`;
+}
+
 function snapshot(state: TaskState): StreamUnlockTaskSnapshot {
   const result = state.result || {
     taskId: state.task.taskId,
@@ -68,7 +73,7 @@ function mergeResult(state: TaskState, incoming: StreamUnlockAgentResult, finish
     exitIPv4: incoming.exitIPv4 || current.exitIPv4,
     exitIPv6: incoming.exitIPv6 || current.exitIPv6,
     providers: Array.isArray(incoming.providers) && incoming.providers.length > 0
-      ? [...current.providers.filter((row) => !incoming.providers.some((item) => item.providerId === row.providerId && String(item.evidence || "").startsWith(String(row.evidence || "").split(":")[0]))), ...incoming.providers]
+      ? [...new Map([...current.providers, ...incoming.providers].map((row) => [providerKey(row), row])).values()]
       : current.providers,
     dns: Array.isArray(incoming.dns) && incoming.dns.length > 0
       ? [...current.dns.filter((row) => !incoming.dns.some((item) => item.domain === row.domain && String(item.family || "") === String(row.family || ""))), ...incoming.dns]
@@ -173,8 +178,11 @@ export function completeStreamUnlockAgentTask(hostId: number, result: StreamUnlo
   if (!state || state.hostId !== hostId || TERMINAL.has(state.status)) return false;
   clearTimeout(state.timer);
   const updatedAt = nowIso();
-  state.status = result.error ? "error" : "success";
   mergeResult(state, result, true);
+  if (state.result && !state.result.error && !state.result.providers.some(({ status }) => status !== "error" && status !== "unknown")) {
+    state.result.error = "本轮未取得有效的平台检测结果，请检查主机网络后重测";
+  }
+  state.status = state.result?.error ? "error" : "success";
   state.updatedAt = updatedAt;
   return true;
 }

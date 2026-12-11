@@ -2116,8 +2116,6 @@ async function recoverUserForwardAccessIfEligibleUnlocked(
       await updateUserTrafficSettings(userId, {
         canAddRules: true,
         allowForwardXTunnel: true,
-        expiresAt: null,
-        trafficLimit: 0,
         forwardAccessPauseReason: null,
       });
       const ruleRecovery = await restoreUserForwardRulesIfEligible(userId);

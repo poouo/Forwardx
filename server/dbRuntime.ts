@@ -764,13 +764,13 @@ async function runAfterSettledCallbacks(callbacks: Array<() => Promise<void> | v
   for (const callback of callbacks) await callback();
 }
 
-export async function withDatabaseTransaction<T>(work: () => Promise<T>, options: { retryConflicts?: boolean } = {}): Promise<T> {
+export async function withDatabaseTransaction<T>(work: () => Promise<T>, options: { retryConflicts?: boolean; repeatableRead?: boolean } = {}): Promise<T> {
   return seamlessDatabaseOperation("BEGIN", () => reportDatabaseErrors(() => retryTransactionConflicts(
-    state => runDatabaseTransaction(work, state), options.retryConflicts,
+    state => runDatabaseTransaction(work, state, options.repeatableRead), options.retryConflicts,
   )));
 }
 
-async function runDatabaseTransaction<T>(work: () => Promise<T>, attempt: TransactionAttemptState): Promise<T> {
+async function runDatabaseTransaction<T>(work: () => Promise<T>, attempt: TransactionAttemptState, repeatableRead = false): Promise<T> {
   if (transactionContext.getStore()) return work();
   if (!_db || !_kind) await connectDatabase();
   if (_kind === "mysql") {
@@ -783,6 +783,7 @@ async function runDatabaseTransaction<T>(work: () => Promise<T>, attempt: Transa
     let result: T;
     try {
       try {
+        if (repeatableRead) await connection.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
         await connection.beginTransaction();
         const db = drizzleMysql(reportingDatabaseClient(connection) as any) as Db;
         result = await transactionContext.run({ db, mysqlConnection: connection, afterCommit, afterSettled }, work);
@@ -809,7 +810,7 @@ async function runDatabaseTransaction<T>(work: () => Promise<T>, attempt: Transa
     let result: T;
     try {
       try {
-        await client.query("BEGIN");
+        await client.query(repeatableRead ? "BEGIN ISOLATION LEVEL REPEATABLE READ" : "BEGIN");
         const db = drizzlePostgres(reportingDatabaseClient(client) as any) as Db;
         result = await transactionContext.run({ db, postgresClient: client, afterCommit, afterSettled }, work);
         await client.query("COMMIT");

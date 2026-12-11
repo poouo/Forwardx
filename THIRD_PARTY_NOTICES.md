@@ -116,3 +116,8 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Netdata Topo Ping
+
+- The forwarding topology draws on the interaction design of Netdata Topo Ping and the visual design of Deer Network. [Netdata Topo Ping](https://github.com/KJ20051223/netdata-topo-ping) · [Deer Network](https://network.deerco.de/)
+- The upstream project uses the MIT license. [License text](https://github.com/KJ20051223/netdata-topo-ping/blob/main/LICENSE)

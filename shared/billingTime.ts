@@ -48,6 +48,11 @@ export function billingCalendarParts(value: Date | number | string): BillingCale
   };
 }
 
+export function billingCalendarDayKey(value: Date | number | string) {
+  const { year, month, day } = billingCalendarParts(value);
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
 export function billingDaysInMonth(year: number, month: number) {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }

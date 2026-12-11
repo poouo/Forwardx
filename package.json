@@ -1,6 +1,6 @@
 {
   "name": "forwardx",
-  "version": "2.3.308",
+  "version": "2.3.309",
   "description": "ForwardX 多主机端口转发与隧道管理面板",
   "license": "AGPL-3.0-only",
   "private": true,
@@ -51,6 +51,7 @@
     "test:telegram-login": "node --import tsx --test client/src/lib/telegramWebApp.test.ts server/telegramLoginSettings.test.ts server/telegramMobilePollToken.test.ts",
     "test:password-recovery": "node --import tsx --test server/passwordRecovery.test.ts client/src/components/PasswordRecoveryDialog.test.tsx server/twoFactorChallenges.test.ts",
     "test:link-speed": "node --import tsx --test server/linkSpeed.test.ts client/src/lib/linkSpeedGauge.test.ts client/src/lib/linkSpeedSeries.test.ts",
+    "test:topology": "node --import tsx --test shared/topology.test.ts server/topologyPayload.test.ts server/topologyRoute.test.ts client/src/components/topology/TopologyGraph.test.tsx",
     "test:network-speed": "node --import tsx --test shared/hostNetworkSpeed.test.ts server/metricsRepositorySqlite.test.ts server/hostNetworkSpeed.test.ts server/hostNetworkLive.test.ts shared/themeViews.test.ts",
     "test:port-access-limits": "node --import tsx --test server/portAccessLimits.test.ts server/portAccessLimitRefresh.test.ts server/ipAccessLimits.test.ts",
     "test:plan-display": "node --import tsx --test client/src/components/PlanDetails.test.tsx client/src/components/PlanManagementSettings.test.tsx client/src/components/ProductSorting.test.tsx server/planDescription.test.ts server/productOrder.test.ts shared/dynamicRateLimit.test.ts server/dynamicRateLimit.test.ts shared/planTraffic.test.ts server/planTraffic.test.ts client/src/components/PlanTrafficMode.test.tsx server/planPorts.test.ts client/src/lib/planPorts.test.tsx",

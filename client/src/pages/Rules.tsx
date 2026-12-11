@@ -171,6 +171,7 @@ import { useMotionEnabled } from "@/components/MotionPolicy";
 import { toast } from "@/lib/localizedToast";
 import { useLocation, useSearch } from "wouter";
 import { TcpingDetailDialog } from "@/components/rules/TcpingDetailDialog";
+import { RuleTopologyView } from "@/components/topology/RuleTopologyView";
 import { normalizeCountryCode } from "@/lib/countryFeatures";
 import {
   addHostNodeMeta,
@@ -336,9 +337,9 @@ const ruleTypeDescriptions = {
   group: translateText("使用转发组入口"),
 } as const;
 
-type RuleViewMode = "card" | "table" | "globe";
+type RuleViewMode = "card" | "table" | "globe" | "topology";
 type RuleCardSize = "standard" | "compact";
-type RuleDisplayMode = RuleCardSize | "table" | "globe";
+type RuleDisplayMode = RuleCardSize | Exclude<RuleViewMode, "card">;
 type RulePageSize = 12 | 24 | 36 | 48;
 type RuleGroupType = keyof typeof desktopRuleTypeLabels;
 type RuleGroupCollapsedState = Partial<Record<RuleGroupType, boolean>>;
@@ -384,6 +385,7 @@ function normalizeRuleResourceFilter(value: unknown): RuleResourceFilter {
   return parsed.id ? `${parsed.type}:${parsed.id}` : parsed.type;
 }
 
+const RULE_TOPOLOGY_ENABLED = false;
 const RULE_VIEW_MODE_STORAGE_KEY = "forwardx.rules.viewMode";
 const RULE_CARD_SIZE_STORAGE_KEY = "forwardx.rules.cardSize";
 const RULE_PAGE_SIZE_STORAGE_KEY = "forwardx.rules.pageSize";
@@ -448,7 +450,7 @@ function getStoredRuleViewMode(): RuleViewMode {
   if (typeof window === "undefined") return "card";
   try {
     const value = window.localStorage.getItem(RULE_VIEW_MODE_STORAGE_KEY);
-    return value === "table" || value === "globe" ? value : "card";
+    return value === "table" || value === "globe" || (RULE_TOPOLOGY_ENABLED && value === "topology") ? value : "card";
   } catch {
     return "card";
   }
@@ -2083,7 +2085,10 @@ function RulesContent() {
   });
   const [viewMode, setViewMode] = useState<RuleViewMode>(() => getStoredRuleViewMode());
   const [ruleCardSize, setRuleCardSize] = useState<RuleCardSize>(() => getStoredRuleCardSize());
-  const effectiveViewMode: RuleViewMode = isMobile ? "card" : viewMode;
+  const effectiveViewMode: RuleViewMode = viewMode === "topology"
+    ? (RULE_TOPOLOGY_ENABLED ? "topology" : "card")
+    : (isMobile ? "card" : viewMode);
+  const isRuleTopologyView = effectiveViewMode === "topology";
   const effectiveRuleCardSize: RuleCardSize = isMobile ? "standard" : ruleCardSize;
   const [rulePageSize, setRulePageSize] = useState<RulePageSize>(() =>
     getStoredRulePageSize(getStoredRuleCardSize() === "compact" ? 24 : 12)
@@ -2380,6 +2385,8 @@ function RulesContent() {
   };
 
   const [trafficDetailRule, setTrafficDetailRule] = useState<{ id: number; name: string; isForwardChain?: boolean; probeMethod?: "tcping" | "ping" } | null>(null);
+  const [topologyRuleId, setTopologyRuleId] = useState<number | null>(null);
+  const topologyViewRef = useRef<HTMLDivElement>(null);
   const [selfTestRule, setSelfTestRule] = useState<{ id: number; name: string } | null>(null);
 
   const setRouteMode = (mode: RuleRouteMode) => {
@@ -4324,7 +4331,7 @@ function RulesContent() {
   const ruleSortingEnabled = isCompleteRuleSortScope(ruleCategory, filterResource)
     && activePersonalGroupId === null
     && (user?.role === "admin" || !pagedRules.some(isAdminManagedRule))
-    && effectiveViewMode !== "globe"
+    && (effectiveViewMode === "card" || effectiveViewMode === "table")
     && ruleSearchQuery.trim().length === 0
     && (user?.role !== "admin" || filterUser !== "all");
   const ruleSortingReady = ruleSortingEnabled && !rulePageQuery.isPlaceholderData;
@@ -6171,6 +6178,15 @@ function RulesContent() {
     const probeMethod = ruleLatencyProbeMethodForRule(rule);
     return (
       <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+        {RULE_TOPOLOGY_ENABLED && <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8"
+          onClick={() => openRuleTopology(rule.id)}
+          title={translateText("查看拓扑")}
+        >
+          <Network className="h-3.5 w-3.5" />
+        </Button>}
         <Button
           variant="ghost"
           size="icon"
@@ -6226,13 +6242,15 @@ function RulesContent() {
     storeRuleViewMode(nextViewMode);
   };
 
+  const openRuleTopology = (ruleId: number) => {
+    setTopologyRuleId(ruleId);
+    handleViewModeChange("topology");
+    window.requestAnimationFrame(() => topologyViewRef.current?.scrollIntoView({ block: "start" }));
+  };
+
   const handleDisplayModeChange = (nextMode: RuleDisplayMode) => {
-    if (nextMode === "globe") {
-      handleViewModeChange("globe");
-      return;
-    }
-    if (nextMode === "table") {
-      handleViewModeChange("table");
+    if (nextMode !== "compact" && nextMode !== "standard") {
+      handleViewModeChange(nextMode);
       return;
     }
     setViewMode("card");
@@ -6241,7 +6259,7 @@ function RulesContent() {
     storeRuleCardSize(nextMode);
   };
 
-  const displayMode: RuleDisplayMode = effectiveViewMode === "table" || effectiveViewMode === "globe" ? effectiveViewMode : effectiveRuleCardSize;
+  const displayMode: RuleDisplayMode = effectiveViewMode === "card" ? effectiveRuleCardSize : effectiveViewMode;
 
   const handleRuleCategoryChange = (value: string) => {
     const next = (value === "local" || value === "tunnel" || value === "chain" || value === "group" ? value : "all") as RuleCategory;
@@ -6579,13 +6597,15 @@ function RulesContent() {
               fallbackValue={translateText("0 / 0 已启用")}
             />
           </Badge>
-          <div className="hidden items-center overflow-hidden rounded-md border border-border/40 md:flex">
+          <div role="group" aria-label={translateText("视图")} className="inline-flex items-center justify-self-end overflow-hidden rounded-md border border-border/40">
             <Button
               variant={displayMode === "compact" ? "secondary" : "ghost"}
               size="icon"
-              className="h-8 w-8 rounded-none"
+              className="hidden h-8 w-8 rounded-none md:inline-flex"
               onClick={() => handleDisplayModeChange("compact")}
               title={translateText("精简卡片")}
+              aria-label={translateText("精简卡片")}
+              aria-pressed={displayMode === "compact"}
             >
               <Rows3 className="h-4 w-4" />
             </Button>
@@ -6595,27 +6615,44 @@ function RulesContent() {
               className="h-8 w-8 rounded-none"
               onClick={() => handleDisplayModeChange("standard")}
               title={translateText("标准卡片")}
+              aria-label={translateText("标准卡片")}
+              aria-pressed={displayMode === "standard"}
             >
               <LayoutGrid className="h-4 w-4" />
             </Button>
             <Button
               variant={displayMode === "table" ? "secondary" : "ghost"}
               size="icon"
-              className="h-8 w-8 rounded-none"
+              className="hidden h-8 w-8 rounded-none md:inline-flex"
               onClick={() => handleDisplayModeChange("table")}
               title={translateText("列表")}
+              aria-label={translateText("列表")}
+              aria-pressed={displayMode === "table"}
             >
               <List className="h-4 w-4" />
             </Button>
             <Button
               variant={displayMode === "globe" ? "secondary" : "ghost"}
               size="icon"
-              className="h-8 w-8 rounded-none"
+              className="hidden h-8 w-8 rounded-none md:inline-flex"
               onClick={() => handleDisplayModeChange("globe")}
               title={translateText("3D 流量转发图")}
+              aria-label={translateText("3D 流量转发图")}
+              aria-pressed={displayMode === "globe"}
             >
               <Globe className="h-4 w-4" />
             </Button>
+            {RULE_TOPOLOGY_ENABLED && <Button
+              variant={isRuleTopologyView ? "secondary" : "ghost"}
+              size="icon"
+              className="h-8 w-8 rounded-none"
+              onClick={() => handleViewModeChange("topology")}
+              title={translateText("拓扑视图")}
+              aria-label={translateText("拓扑视图")}
+              aria-pressed={isRuleTopologyView}
+            >
+              <Network className="h-4 w-4" aria-hidden="true" />
+            </Button>}
           </div>
           <Button
             variant="outline"
@@ -6785,7 +6822,7 @@ function RulesContent() {
                 ))}
               </SelectContent>
             </Select>
-            <SummaryToggle collapsed={summaryCollapsed} onCollapsedChange={setSummaryCollapsed} className="justify-self-start sm:ml-auto" />
+            {!isRuleTopologyView && <SummaryToggle collapsed={summaryCollapsed} onCollapsedChange={setSummaryCollapsed} className="justify-self-start sm:ml-auto" />}
             </div>
           </div>
 
@@ -6796,7 +6833,7 @@ function RulesContent() {
       )}
 
       {/* 转发流量汇总 */}
-      <div className={cn("rule-traffic-summary grid grid-cols-3 gap-2 sm:gap-4", summaryCollapsed && "hidden")}>
+      {!isRuleTopologyView && <div className={cn("rule-traffic-summary grid grid-cols-3 gap-2 sm:gap-4", summaryCollapsed && "hidden")}>
         <Card hoverable disableEnterAnimation className="border-border/60">
           <CardContent className="relative flex min-w-0 items-center justify-between p-3 sm:gap-3 sm:p-4">
             <div className="w-full min-w-0 sm:flex-1">
@@ -6914,15 +6951,23 @@ function RulesContent() {
             <Activity className="hidden h-4 w-4 shrink-0 text-muted-foreground sm:block" />
           </CardContent>
         </Card>
-      </div>
+      </div>}
 
       {isOwnRuleScope && <RuleGroupBar value={activePersonalGroupId} onChange={setPersonalGroupFilter} category={ruleCategory} />}
       <RuleContentTransition transitionKey={ruleContentTransitionKey}>
-      {!showGlobeRuleEditor && (isLoading || (!ruleStatusSnapshotReady && !hasCachedRuleStatus)) ? (
-        <DataSectionLoading label={isLoading ? translateText("正在加载转发规则") : translateText("正在加载规则状态")} />
+      {!showGlobeRuleEditor && (isLoading || (isRuleTopologyView ? rulePageQuery.isPlaceholderData : !ruleStatusSnapshotReady && !hasCachedRuleStatus)) ? (
+        <DataSectionLoading label={isLoading || isRuleTopologyView ? translateText("正在加载转发规则") : translateText("正在加载规则状态")} />
       ) : filteredRules.length > 0 || showGlobeRuleEditor ? (
         <>
-          {effectiveViewMode === "globe" ? (
+          {isRuleTopologyView ? (
+            <div ref={topologyViewRef} className="scroll-mt-16">
+              <RuleTopologyView
+                rules={pagedRules}
+                selectedId={topologyRuleId}
+                onSelect={setTopologyRuleId}
+              />
+            </div>
+          ) : effectiveViewMode === "globe" ? (
             (!hosts || !tunnels || !forwardGroups) && !showGlobeRuleEditor ? (
               <DataSectionLoading label={translateText("正在加载转发流量地图")} />
             ) : (

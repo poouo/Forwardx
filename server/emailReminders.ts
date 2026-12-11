@@ -1,4 +1,5 @@
 import * as db from "./db";
+import { BILLING_TIME_ZONE, billingCalendarDayKey } from "../shared/billingTime";
 import { getEmailConfig, parseAdminCopyRecipients, sendMail, type MailPayload } from "./email";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -87,7 +88,7 @@ export function buildAdminReminderDigest(entries: AdminDigestEntry[]) {
   if (expiring.length) {
     lines.push(`即将到期（${expiring.length}）`);
     for (const entry of expiring) {
-      const date = entry.expiresAt ? `（${new Date(entry.expiresAt).toLocaleDateString("zh-CN")}）` : "";
+      const date = entry.expiresAt ? `（${new Date(entry.expiresAt).toLocaleDateString("zh-CN", { timeZone: BILLING_TIME_ZONE })}）` : "";
       lines.push(`- ${userLabel(entry.user)}：${expiryText(entry.daysLeft ?? 0)}${date}${outcomeNote(entry.outcome)}`);
     }
     lines.push("");
@@ -127,7 +128,7 @@ interface ReminderCandidate {
 }
 
 function collectCandidates(config: EmailReminderConfig, users: ReminderUser[], now: number) {
-  const day = new Date(now).toISOString().slice(0, 10);
+  const day = billingCalendarDayKey(now);
   const candidates: ReminderCandidate[] = [];
   for (const user of users) {
     if (user.accountEnabled === false) continue;

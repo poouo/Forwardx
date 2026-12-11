@@ -1595,7 +1595,7 @@ export const hostsRouter = router({
         await assertAgentReleaseAssetsReady(targetVersion);
         await db.requestHostAgentUpgrade(input.hostId, targetVersion);
         const panelUrl = await resolveAgentAdvertisedPanelUrl(host);
-        const pushed = pushAgentUpgrade(input.hostId, targetVersion, panelUrl);
+        const pushed = await pushAgentUpgrade(input.hostId, targetVersion, panelUrl);
         return { success: true, pushed };
       }),
     requestAgentUpgradeMany: adminProcedure
@@ -1640,14 +1640,14 @@ export const hostsRouter = router({
           await db.requestHostAgentUpgrade(host.id, targetVersion, null, requestedAt);
           requested += 1;
           if (delayMs === 0) {
-            if (pushAgentUpgrade(host.id, targetVersion, await resolveAgentAdvertisedPanelUrl(host))) pushed += 1;
+            if (await pushAgentUpgrade(host.id, targetVersion, await resolveAgentAdvertisedPanelUrl(host))) pushed += 1;
           } else {
             scheduled += 1;
             const timer = setTimeout(() => {
               void db.getHostById(Number(host.id)).then(async (currentHost: any) => {
                 if (!currentHost?.agentUpgradeRequested) return;
                 if (normalizeVersion(currentHost.agentUpgradeTargetVersion) !== targetVersion) return;
-                pushAgentUpgrade(host.id, targetVersion, await resolveAgentAdvertisedPanelUrl(currentHost));
+                await pushAgentUpgrade(host.id, targetVersion, await resolveAgentAdvertisedPanelUrl(currentHost));
               }).catch((error) => {
                 console.warn(`[AgentUpgrade] scheduled push failed host=${host.id}: ${error instanceof Error ? error.message : String(error)}`);
               });

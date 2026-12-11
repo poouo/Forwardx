@@ -13,6 +13,7 @@ import { ruleGroupFilterSchema, personalRuleGroupChangeFilterSchema, type Person
 import { getRulePersonalGroupIds, assertPersonalRuleGroups } from "../repositories/ruleGroupRepository";
 import { displayQueries } from "../displayQueryCache";
 import { ruleTasksRouter } from "./rules.tasks";
+import { rulesTopologyRouter } from "./rulesTopology";
 
 async function withRuleResourceAccess<T extends any>(value: T, user: { id: number; role: string }): Promise<T> {
   const scope = user.role === "admin" ? null : await getLinkAccessScope(user);
@@ -218,6 +219,7 @@ export const rulesRouter = router({
   ...personalRuleGroupsRouter._def.procedures,
   ...crudRulesRouter._def.procedures,
   ...ruleTasksRouter._def.procedures,
+  ...rulesTopologyRouter._def.procedures,
   ...trafficRulesRouter._def.procedures,
   ...selfTestRulesRouter._def.procedures,
 });

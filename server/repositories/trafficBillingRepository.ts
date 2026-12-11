@@ -117,6 +117,11 @@ function billedFullGb(totalBytes: number) {
   return Math.max(0, Math.floor(Math.max(0, Number(totalBytes) || 0) / GB_BYTES));
 }
 
+function recordedRuleBilledGb(totalBytes: number, billedGb: number) {
+  // Older rule backfills rounded a partial GB up without charging it.
+  return Math.max(0, Math.min(billedFullGb(totalBytes), Number(billedGb) || 0));
+}
+
 function effectiveAmountCentsForGb(gb: number, pricePerGbMilliCents: number, multiplier: number) {
   const numerator = BigInt(Math.max(0, Math.floor(gb)))
     * BigInt(normalizePriceMilliCents(pricePerGbMilliCents))
@@ -316,7 +321,7 @@ export async function backfillTrafficBillingRuleUsageFromStats() {
         resourceType,
         resourceId,
         totalBytes,
-        billedGb: Math.ceil(totalBytes / GB_BYTES),
+        billedGb: billedFullGb(totalBytes),
         pendingMilliCents: 0,
         settled: false,
         updatedAt: nowDate(),
@@ -328,12 +333,11 @@ export async function backfillTrafficBillingRuleUsageFromStats() {
   await setSetting(TRAFFIC_BILLING_RULE_USAGE_BACKFILL_MARKER, String(Math.floor(Date.now() / 1000)));
   return { skipped: false, inserted };
 }
-async function loadTrafficBillingEnabled(options: { acceptCachedDisabled?: boolean } = {}) {
+async function loadTrafficBillingEnabled() {
   const now = Date.now();
   if (
     trafficBillingEnabledCache
     && trafficBillingEnabledCache.expiresAt > now
-    && (trafficBillingEnabledCache.value || options.acceptCachedDisabled !== false)
   ) {
     return trafficBillingEnabledCache.value;
   }
@@ -353,11 +357,11 @@ export async function isTrafficBillingEnabled() {
 
 /**
  * Accounting writes must distinguish an explicitly disabled feature from an
- * unavailable settings query. A cached disabled value is revalidated so a
- * failed lookup rolls back the surrounding traffic transaction for retry.
+ * unavailable settings query. Charging uses the persisted setting so another
+ * panel process can disable billing immediately.
  */
 export async function getTrafficBillingEnabledForWrite() {
-  return loadTrafficBillingEnabled({ acceptCachedDisabled: false });
+  return (await getSetting("trafficBillingEnabled")) === "true";
 }
 
 export async function setTrafficBillingEnabled(enabled: boolean) {
@@ -412,7 +416,7 @@ export async function getTrafficBillingAccessSnapshot(userId: number): Promise<T
   try {
     // Re-read a cached disabled state so another panel instance cannot enable
     // private billing resources while this authorization path still bypasses them.
-    if (!(await loadTrafficBillingEnabled({ acceptCachedDisabled: false }))) {
+    if (!(await getTrafficBillingEnabledForWrite())) {
       return {
         status: "disabled",
         enabled: false,
@@ -791,8 +795,10 @@ export async function billTrafficUsage(input: {
   const historicalRuleBytes = ruleUsage || hasAnyRuleUsage || !usage
     ? 0
     : Math.max(0, (await getHistoricalRuleTrafficBytes(input.ruleId)) - input.bytes);
-  const previousRuleBytes = Number(ruleUsage?.totalBytes || historicalRuleBytes);
-  const previousRuleBilledGb = Number(ruleUsage?.billedGb || (historicalRuleBytes > 0 ? Math.ceil(historicalRuleBytes / GB_BYTES) : 0));
+  const previousRuleBytes = Number(ruleUsage?.totalBytes ?? historicalRuleBytes);
+  const previousRuleBilledGb = ruleUsage
+    ? recordedRuleBilledGb(previousRuleBytes, ruleUsage.billedGb)
+    : billedFullGb(historicalRuleBytes);
   const nextRuleBytes = previousRuleBytes + input.bytes;
   const nextRuleBilledGb = billedFullGb(nextRuleBytes);
   const newlyBilledGb = Math.max(0, nextRuleBilledGb - previousRuleBilledGb);
@@ -884,7 +890,7 @@ export async function settleTrafficBillingRuleOnDelete(input: {
         resourceType: input.resourceType,
         resourceId: input.resourceId,
         totalBytes: historicalRuleBytes,
-        billedGb: Math.ceil(historicalRuleBytes / GB_BYTES),
+        billedGb: billedFullGb(historicalRuleBytes),
         pendingMilliCents: 0,
         settled: false,
         updatedAt: nowDate(),
@@ -903,18 +909,11 @@ export async function settleTrafficBillingRuleOnDelete(input: {
       : null;
     const pricePerGbMilliCents = configPriceMilliCents(config);
     const totalBytes = Math.max(0, Number(usage.totalBytes || 0));
-    const billedBytes = Math.max(0, Number(usage.billedGb || 0)) * GB_BYTES;
+    const billedBytes = recordedRuleBilledGb(totalBytes, usage.billedGb) * GB_BYTES;
     const remainingBytes = Math.max(0, totalBytes - billedBytes);
+    if (remainingBytes > 0 && (!config || pricePerGbMilliCents <= 0)) continue;
     const multiplier = await getBillingResourceMultiplier(resourceType, resourceId, Number(config?.multiplier || 100));
-    const amountCents = config && pricePerGbMilliCents > 0
-      ? effectiveAmountCentsForBytes(remainingBytes, pricePerGbMilliCents, multiplier)
-      : 0;
-    await db.update(trafficBillingRuleUsage).set({
-      pendingMilliCents: 0,
-      settled: true,
-      updatedAt: nowDate(),
-    } as any).where(eq(trafficBillingRuleUsage.id, usage.id));
-    if (remainingBytes <= 0 || amountCents <= 0) continue;
+    const amountCents = effectiveAmountCentsForBytes(remainingBytes, pricePerGbMilliCents, multiplier);
     const charged = await insertTrafficBillingCharge({
       userId: input.userId,
       ruleId: input.ruleId,
@@ -930,6 +929,13 @@ export async function settleTrafficBillingRuleOnDelete(input: {
     if (charged) {
       totalAmountCents += charged.amountCents;
       balanceAfterCents = charged.balanceAfterCents;
+    }
+    if (charged || amountCents === 0) {
+      await db.update(trafficBillingRuleUsage).set({
+        pendingMilliCents: 0,
+        settled: true,
+        updatedAt: nowDate(),
+      } as any).where(eq(trafficBillingRuleUsage.id, usage.id));
     }
   }
   if (totalAmountCents <= 0 || balanceAfterCents === null) return null;

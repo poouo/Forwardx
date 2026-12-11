@@ -7,10 +7,11 @@ import {
   normalizeAvatarValue, randomBuiltinAvatarValue,
 } from "./avatar";
 
-test("twenty unique presets have small, local WebP assets", () => {
-  assert.equal(BUILTIN_AVATARS.length, 20);
-  assert.equal(new Set(BUILTIN_AVATARS.map((avatar) => avatar.id)).size, 20);
-  assert.equal(readdirSync("client/public/avatars").filter((file) => file.endsWith(".webp")).length, 20);
+test("the 37 selected presets have unique, small, local WebP assets", () => {
+  assert.equal(BUILTIN_AVATARS.length, 37);
+  const files = BUILTIN_AVATARS.map((avatar) => `${avatar.id}.webp`);
+  assert.equal(new Set(files).size, files.length);
+  assert.deepEqual(readdirSync("client/public/avatars").filter((file) => file.endsWith(".webp")).sort(), files.sort());
   for (const avatar of BUILTIN_AVATARS) {
     const value = builtinAvatarValue(avatar.id);
     assert.equal(isBuiltinAvatarValue(value), true);
@@ -26,7 +27,7 @@ test("twenty unique presets have small, local WebP assets", () => {
 });
 
 test("preset validation rejects arbitrary paths and unsafe image sources", () => {
-  for (const value of ["builtin:unknown", "builtin:../panda", "builtin:panda.webp", "/avatars/panda.webp", "https://example.com/a.png", "data:image/svg+xml;base64,PHN2Zz4=", "builtin:PANDA"]) {
+  for (const value of ["builtin:unknown", "builtin:../panda", "builtin:panda.webp", "/avatars/panda.webp", "https://example.com/a.png", "data:image/svg+xml;base64,PHN2Zz4=", "builtin:PANDA", "builtin:__proto__", "builtin:constructor"]) {
     assert.equal(isValidAvatarValue(value), false, value);
     assert.equal(normalizeAvatarValue(value), null);
     assert.match(builtinAvatarPath(value, 1), /^\/avatars\/[a-z-]+\.webp$/);
@@ -48,12 +49,29 @@ test("old generated avatars map stably, without losing uploaded avatars", () => 
   assert.equal(isValidAvatarValue(`data:image/png;base64,${"YQ==".repeat(20_000)}`), false);
 });
 
-test("random selection only uses the twenty presets and excludes current selection", () => {
+test("saved retired presets resolve to the same replacements in display and editing", () => {
+  for (const [retired, replacement] of [
+    ["builtin:ginger-cat", "orange-tabby"],
+    ["builtin:panda", "chibi-panda"],
+    ["builtin:paper-swallow", "java-sparrow"],
+    ["builtin:ink-mountains", "snowy-owl"],
+  ]) {
+    const current = `builtin:${replacement}`;
+    assert.equal(isValidAvatarValue(retired), true);
+    assert.equal(builtinAvatarPath(retired, 10), `/avatars/${replacement}.webp`);
+    assert.equal(migrateLegacyAvatarValue(retired, 10), current);
+    assert.equal(normalizeAvatarValue(retired), current);
+    for (let i = 0; i < 50; i++) assert.notEqual(randomBuiltinAvatarValue(retired), current);
+  }
+});
+
+test("random selection only uses current presets and excludes the current selection", () => {
+  const values = new Set(BUILTIN_AVATARS.map(({ id }) => builtinAvatarValue(id)));
   for (const preset of BUILTIN_AVATARS) {
     const current = builtinAvatarValue(preset.id);
     for (let i = 0; i < 50; i++) {
       const next = randomBuiltinAvatarValue(current);
-      assert.equal(isBuiltinAvatarValue(next), true);
+      assert.ok(values.has(next));
       assert.notEqual(next, current);
     }
   }

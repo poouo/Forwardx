@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "./styles/globe.css";
 @import "./styles/theme-views.css";
+@import "./styles/topology.css";
 
 @custom-variant dark (&:is(.dark *));
 

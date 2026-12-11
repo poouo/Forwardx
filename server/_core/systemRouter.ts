@@ -3021,7 +3021,7 @@ export const systemRouter = router({
         }
         await db.requestHostAgentUpgrade(hostId, target.agentVersion, target.panelVersion);
         requested += 1;
-        if (pushAgentUpgrade(hostId, target.agentVersion, await resolveAgentAdvertisedPanelUrl(host), target.panelVersion)) pushed += 1;
+        if (await pushAgentUpgrade(hostId, target.agentVersion, await resolveAgentAdvertisedPanelUrl(host), target.panelVersion)) pushed += 1;
       }
       console.info(`[AgentRollback] targetAgent=v${target.agentVersion} release=v${target.panelVersion} requested=${requested} pushed=${pushed} skippedSame=${skippedSame}`);
       return {

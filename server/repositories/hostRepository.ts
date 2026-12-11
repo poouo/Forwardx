@@ -920,10 +920,19 @@ export async function getHostsForTrafficAutoReset(now = new Date()) {
   return rows.filter((host: any) => hostResetDueToday(host, now));
 }
 
-export async function markHostTrafficReset(hostId: number) {
-  const db = await getDb();
-  if (!db) return;
-  await db.update(hosts).set({ lastTrafficReset: nowDate(), updatedAt: nowDate() }).where(eq(hosts.id, hostId));
+export async function claimHostTrafficAutoReset(hostId: number, now: Date) {
+  const q = quoteIdentifier;
+  const date = Math.floor(now.getTime() / 1000);
+  const calendar = billingCalendarParts(now);
+  const day = calendar.day >= billingDaysInMonth(calendar.year, calendar.month) ? 31 : calendar.day;
+  const monthStart = Math.floor(billingMonthStart(now).getTime() / 1000);
+  const result = await executeRaw(`UPDATE ${q("hosts")} SET ${q("lastTrafficReset")} = ?, ${q("updatedAt")} = ?
+    WHERE ${q("id")} = ? AND ${q("trafficAutoReset")} = ? AND ${q("trafficResetDay")} <= ?
+      AND (${q("purchasedAt")} IS NULL OR ${q("purchasedAt")} <= ?)
+      AND (${q("stoppedAt")} IS NULL OR ${q("stoppedAt")} > ?)
+      AND (${q("lastTrafficReset")} IS NULL OR ${q("lastTrafficReset")} < ?)`,
+  [date, date, hostId, true, day, date, date, monthStart]);
+  return rawAffectedRows(result) > 0;
 }
 
 const HOST_BILLING_CYCLE_MONTHS = new Set([1, 3, 6, 12, 24, 36]);

@@ -30,8 +30,8 @@ func streamUnlockMediaPageState(id string, status int, body, effectiveURL string
 	if id == "abema" && status == http.StatusForbidden && strings.Contains(streamUnlockRestrictionText(body, ""), "anonymous_ip") {
 		return "blocked", region, "AbemaTV 拒绝匿名代理 IP", "Abema anonymous_ip"
 	}
-	if id == "netflix" && (status == http.StatusNotFound || status == http.StatusGone) {
-		return "blocked", region, "当前出口无法访问测试片目", "Netflix title not found"
+	if id == "netflix" && (status == http.StatusNotFound || status == http.StatusGone) && state == "unknown" {
+		return "unknown", region, "测试片目不存在或当前不可访问，无法判断地区限制", "Netflix sample title not found"
 	}
 	if id == "youtube" && page != nil && strings.EqualFold(page.Hostname(), "www.google.cn") {
 		return "blocked", "CN", "YouTube 入口跳转到 Google 中国", "YouTube redirect to google.cn"
@@ -72,7 +72,7 @@ func streamUnlockMediaPageState(id string, status int, body, effectiveURL string
 		}
 		for _, locale := range streamUnlockDisneyVisitor(body).AvailableLocales {
 			if region != "" && strings.HasSuffix(strings.ToUpper(locale), "-"+region) {
-				return "available", region, "Disney+ 返回当前地区的站点配置", "Disney+ visitor storefront"
+				return "entry_reachable", region, "Disney+ 返回站点配置，尚未确认内容可播放", "Disney+ visitor storefront"
 			}
 		}
 	case "tiktok":
@@ -96,10 +96,12 @@ func streamUnlockMediaPageState(id string, status int, body, effectiveURL string
 		}
 	case "spotify", "abema":
 		if region != "" {
-			return "available", region, "平台入口可访问，已识别当前访客地区", "platform visitor country"
+			return "entry_reachable", region, "平台入口返回地区信息，尚未确认内容可播放", "platform region only"
 		}
-	default:
-		return
+	case "bilibili-tv":
+		if page != nil && (page.Hostname() == "www.bilibili.tv" || page.Hostname() == "bilibili.tv") {
+			return "entry_reachable", region, "平台公开页面可访问，尚未确认内容可播放", "public page reachable"
+		}
 	}
 	return "unknown", region, "平台入口可访问，但缺少确认开放状态的字段", "no affirmative platform signal"
 }
@@ -237,16 +239,22 @@ func streamUnlockNetflixResult(original, licensed streamUnlockProviderResult) st
 	licensedStatus := licensed.Status
 	if licensed.Region == "" {
 		licensed.Region = original.Region
+		licensed.RegionSource = original.RegionSource
 	}
 	switch {
-	case licensed.Status == "available":
-		licensed.Detail = "Netflix 确认测试的第三方片目可用"
+	case licensed.Status == "available" && original.Status == "available":
+		licensed.Detail = "测试的 Netflix 自制与第三方片目均可用"
+	case licensed.Status == "available" && original.Status == "blocked":
+		licensed.Status = "partial"
+		licensed.Detail = "测试的 Netflix 第三方片目可用，自制片不可用"
 	case licensed.Status == "blocked" && original.Status == "available":
 		licensed.Status = "partial"
 		licensed.Detail = "测试的 Netflix 自制片可用，第三方片目不可用"
 	case licensed.Status == "blocked" && original.Status == "blocked":
 		licensed.Detail = "Netflix 自制与第三方测试片目均不可用"
 	case licensed.Status == "error" && original.Status == "error":
+	case licensed.Status == "challenge" || original.Status == "challenge":
+		licensed.Status, licensed.Detail, _ = streamUnlockChallengeState()
 	default:
 		licensed.Status = "unknown"
 		licensed.Detail = "Netflix 未返回足够的片目可用性证据"

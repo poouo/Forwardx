@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const streamUnlockProbeVersion = "3"
+const streamUnlockProbeVersion = "4"
 const streamUnlockRequestTimeout = 8 * time.Second
 
 // Region bootstrap data can occur near the end of large platform pages.
@@ -37,6 +37,7 @@ type streamUnlockProviderResult struct {
 	Detail       string `json:"detail,omitempty"`
 	Evidence     string `json:"evidence,omitempty"`
 	CheckedAt    string `json:"checkedAt,omitempty"`
+	RegionSource string `json:"regionSource,omitempty"`
 }
 
 type streamUnlockDNSResult struct {
@@ -133,7 +134,10 @@ func streamUnlockAvailabilityState(status int, body, effectiveURL string) (state
 	if status == http.StatusForbidden {
 		return "unknown", "服务入口拒绝访问，无法确认是否为地区限制", "HTTP 403"
 	}
-	if status >= 400 && status != http.StatusUnauthorized {
+	if status == http.StatusUnauthorized {
+		return "login_required", "平台要求身份验证", "HTTP 401"
+	}
+	if status < 200 || status >= 300 {
 		return "unknown", fmt.Sprintf("服务入口返回 HTTP %d，无法确认开放状态", status), fmt.Sprintf("HTTP %d", status)
 	}
 	return "available", "服务入口可访问；实际账号登录需用户自行验证", "login entry accessible"
@@ -257,6 +261,7 @@ func streamUnlockProbeProviderWithClient(ctx context.Context, client *http.Clien
 	if result.Region == "" {
 		if region := streamUnlockAIRegion(ctx, client, provider.id, family); region != "" {
 			result.Region = region
+			result.RegionSource = "edge"
 			result.Evidence += "; platform edge request country (not account entitlement)"
 		}
 	}
@@ -277,6 +282,12 @@ func streamUnlockProbePage(ctx context.Context, client *http.Client, provider st
 		return result
 	}
 	result.Status, result.Region, result.Detail, result.Evidence = provider.parse(status, body, effectiveURL)
+	if result.Region != "" {
+		result.RegionSource = "platform"
+		if provider.id == "spotify" {
+			result.RegionSource = "market"
+		}
+	}
 	return result
 }
 

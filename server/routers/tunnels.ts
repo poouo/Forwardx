@@ -620,7 +620,7 @@ async function buildExtraExitNodes(ctx: any, options: {
   return nodes;
 }
 
-async function attachTunnelEndpointHosts(tunnels: any[], options: { includeLatencySeries?: boolean } = {}) {
+export async function attachTunnelEndpointHosts(tunnels: any[], options: { includeLatencySeries?: boolean } = {}) {
   const hostMap = new Map<number, any>();
   const endpointGroupById = new Map<number, any>();
   const hopHostIdsByTunnel = new Map<number, number[]>();
@@ -793,7 +793,7 @@ function visibleTunnelQueryScope(
   };
 }
 
-async function canAccessTunnelRecord(tunnel: any, user: { id: number; role: string }) {
+export async function canAccessTunnelRecord(tunnel: any, user: { id: number; role: string }) {
   if (user.role === "admin") return true;
   if (isReverseTunnel(tunnel)) return false;
   if (Number(tunnel?.userId) === Number(user.id)) return true;
@@ -969,7 +969,8 @@ export const tunnelsRouter = router({
         const availabilityIndex = availabilityIndexForHydratedTunnels(hydratedRows);
         const hydrated = attachTunnelAvailability(hydratedRows, availabilityIndex)[0] || null;
         return hydrated ? tunnelForUser(hydrated, accessScope) : null;
-      }),    listAll: adminProcedure.query(async () => {
+      }),
+    listAll: adminProcedure.query(async () => {
       const hydrated = await attachTunnelEndpointHosts(await db.getTunnels() as any[]);
       const availabilityIndex = availabilityIndexForHydratedTunnels(hydrated);
       return attachTunnelAvailability(hydrated, availabilityIndex);

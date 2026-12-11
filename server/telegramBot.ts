@@ -5042,7 +5042,7 @@ async function executePendingUpdateAction(pending: PendingUpdateAction) {
     try {
       await db.requestHostAgentUpgrade(hostId, targetVersion);
       requested += 1;
-      if (pushAgentUpgrade(hostId, targetVersion, await resolveAgentAdvertisedPanelUrl(host))) pushed += 1;
+      if (await pushAgentUpgrade(hostId, targetVersion, await resolveAgentAdvertisedPanelUrl(host))) pushed += 1;
     } catch {
       failed += 1;
       failedHostIds.push(hostId);

@@ -211,7 +211,7 @@ run_panel_installer() {
     return 1
   fi
 
-  if [ ! -s "$tmp_script" ]; then
+  if [ ! -s "$tmp_script" ] || ! bash -n "$tmp_script"; then
     rm -f "$tmp_script"
     return 1
   fi
@@ -260,7 +260,6 @@ do_install() {
   echo "  ForwardX Agent 安装程序（GitHub 入口）"
   echo "======================================"
   echo "Panel URL: ${PANEL_URL}"
-  echo "Token: ${agent_token:0:8}***"
   echo ""
 
   echo "[信息] 正在从面板获取安装脚本..."
@@ -290,11 +289,6 @@ do_upgrade() {
   echo "  ForwardX Agent 升级程序"
   echo "======================================"
   echo "Panel URL: ${PANEL_URL}"
-  if [ -n "$agent_token" ]; then
-    echo "Token: ${agent_token:0:8}***"
-  else
-    echo "Token: (使用面板脚本或现有配置)"
-  fi
   echo ""
 
   echo "[信息] 正在从面板获取最新安装脚本..."

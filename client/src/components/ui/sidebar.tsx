@@ -7,6 +7,7 @@ import { Separator } from "./separator"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip"
 import { useIsMobile } from "@/hooks/useMobile"
 import { bindSidebarSwipe } from "@/lib/sidebarSwipe"
+import { t } from "@/i18n"
 
 const SIDEBAR_COOKIE_NAME = "sidebar:state"
 const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7
@@ -72,14 +73,17 @@ const SidebarProvider = React.forwardRef<HTMLDivElement, React.ComponentProps<"d
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === SIDEBAR_KEYBOARD_SHORTCUT && (event.metaKey || event.ctrlKey)) {
+      if (!event.defaultPrevented && event.key === "Escape" && isMobile && openMobile) {
+        event.preventDefault()
+        setOpenMobile(false)
+      } else if (event.key === SIDEBAR_KEYBOARD_SHORTCUT && (event.metaKey || event.ctrlKey)) {
         event.preventDefault()
         toggleSidebar()
       }
     }
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [toggleSidebar])
+  }, [isMobile, openMobile, toggleSidebar])
 
   const state = isMobile ? "expanded" : open ? "expanded" : "collapsed"
   const contextValue = React.useMemo<SidebarContext>(() => ({
@@ -144,6 +148,7 @@ const Sidebar = React.forwardRef<HTMLDivElement, React.ComponentProps<"div"> & {
           style={{ width: SIDEBAR_WIDTH_MOBILE }}
           ref={ref}
           {...props}
+          inert={!openMobile}
         >
           {children}
         </div>
@@ -238,7 +243,7 @@ const SidebarTrigger = React.forwardRef<React.ComponentRef<typeof Button>, React
   return (
     <Button ref={ref} data-sidebar="trigger" variant="ghost" size="icon" className={cn("h-7 w-7", className)} onClick={(event) => { onClick?.(event); toggleSidebar() }} {...props}>
       <PanelLeft />
-      <span className="sr-only">Toggle Sidebar</span>
+      <span className="sr-only">{t("切换侧边栏")}</span>
     </Button>
   )
 })

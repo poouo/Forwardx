@@ -1,4 +1,4 @@
-export const STREAM_UNLOCK_PROBE_VERSION = "3";
+export const STREAM_UNLOCK_PROBE_VERSION = "4";
 
 export const STREAM_UNLOCK_PROVIDER_CATALOG = [
   { id: "netflix", name: "Netflix", category: "streaming", availabilityOnly: false },
@@ -26,6 +26,7 @@ export type StreamUnlockProviderResult = {
   family?: "ipv4" | "ipv6" | string;
   status: StreamUnlockProviderStatus;
   region?: string | null;
+  regionSource?: "platform" | "edge" | "market" | null;
   httpStatus?: number | null;
   latencyMs?: number | null;
   detail?: string | null;

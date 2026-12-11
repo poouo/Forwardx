@@ -72,7 +72,7 @@ import { pushAgentRefresh } from "../agentEvents";
 import { mapWithConcurrency } from "../asyncPool";
 import { enqueuePluginAgentTaskGroup, getPluginAgentTaskGroup, type PluginAgentTaskGroup } from "../pluginAgentTasks";
 import { isFreshHostHeartbeat } from "./hostRepository";
-import { assertSafePluginHttpUrl } from "../ssrf";
+import { fetchSafePluginHttpUrl } from "../ssrf";
 import { executePluginPanelRequest, getPluginPanelOperationCapabilities } from "../pluginPanelApi";
 import { getSetting } from "./settingsRepository";
 
@@ -1473,46 +1473,27 @@ function githubTreeApiUrl(repository: string, branch: string) {
   return `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
 }
 
-async function fetchText(url: string, maxBytes = MAX_PLUGIN_ASSET_BYTES) {
-  await assertSafePluginHttpUrl(url);
-  const response = await fetch(url, {
+async function fetchPluginAsset(url: string, accept: string, maxBytes: number) {
+  const response = await fetchSafePluginHttpUrl(url, {
+    signal: AbortSignal.timeout(120_000),
     headers: {
       "User-Agent": "ForwardX-Plugin-Installer",
-      Accept: "application/json,text/plain,*/*",
+      Accept: accept,
     },
-  });
+  }, 5);
   if (!response.ok) {
+    await response.body?.cancel();
     throw new Error(`请求失败 ${response.status}`);
   }
-  if (response.url) await assertSafePluginHttpUrl(response.url);
-  const length = Number(response.headers.get("content-length") || 0);
-  if (length > maxBytes) throw new Error(`响应内容不能超过 ${Math.floor(maxBytes / 1024)}KB`);
-  const text = await response.text();
-  if (Buffer.byteLength(text, "utf8") > maxBytes) throw new Error(`响应内容不能超过 ${Math.floor(maxBytes / 1024)}KB`);
-  return text;
+  return readPluginResponse(response, maxBytes);
+}
+
+async function fetchText(url: string, maxBytes = MAX_PLUGIN_ASSET_BYTES) {
+  return (await fetchPluginAsset(url, "application/json,text/plain,*/*", maxBytes)).toString("utf8");
 }
 
 async function fetchBuffer(url: string) {
-  await assertSafePluginHttpUrl(url);
-  const response = await fetch(url, {
-    headers: {
-      "User-Agent": "ForwardX-Plugin-Installer",
-      Accept: "application/gzip,application/zip,application/octet-stream,*/*",
-    },
-  });
-  if (!response.ok) {
-    throw new Error(`请求失败 ${response.status}`);
-  }
-  if (response.url) await assertSafePluginHttpUrl(response.url);
-  const length = Number(response.headers.get("content-length") || 0);
-  if (length > MAX_PLUGIN_PACKAGE_BYTES) {
-    throw new Error(`插件包不能超过 ${Math.floor(MAX_PLUGIN_PACKAGE_BYTES / 1024 / 1024)}MB`);
-  }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.byteLength > MAX_PLUGIN_PACKAGE_BYTES) {
-    throw new Error(`插件包不能超过 ${Math.floor(MAX_PLUGIN_PACKAGE_BYTES / 1024 / 1024)}MB`);
-  }
-  return buffer;
+  return fetchPluginAsset(url, "application/gzip,application/zip,application/octet-stream,*/*", MAX_PLUGIN_PACKAGE_BYTES);
 }
 
 function contentTypeForPath(assetPath: string) {
@@ -3969,12 +3950,16 @@ function buildPluginHttpBody(request: PluginHttpRequestDefinition, headers: Reco
   return JSON.stringify(rendered ?? {});
 }
 
-async function readResponseTextLimited(response: Response, maxBytes: number) {
-  if (!response.body) return "";
+async function readPluginResponse(response: Response, maxBytes: number) {
+  if (!response.body) return Buffer.alloc(0);
+  const limitMessage = `插件 HTTP 响应过大，不能超过 ${formatByteLimit(maxBytes)}`;
+  if (Number(response.headers.get("content-length") || 0) > maxBytes) {
+    await response.body.cancel();
+    throw new Error(limitMessage);
+  }
   const reader = response.body.getReader();
-  const decoder = new TextDecoder();
+  const chunks: Uint8Array[] = [];
   let totalBytes = 0;
-  let text = "";
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -3985,11 +3970,11 @@ async function readResponseTextLimited(response: Response, maxBytes: number) {
       } catch {
         // Ignore cancellation errors after the limit has already been enforced.
       }
-      throw new Error(`插件 HTTP 响应过大，不能超过 ${formatByteLimit(maxBytes)}`);
+      throw new Error(limitMessage);
     }
-    text += decoder.decode(value, { stream: true });
+    chunks.push(value);
   }
-  return text + decoder.decode();
+  return Buffer.concat(chunks, totalBytes);
 }
 
 async function executePluginHttpAction(plugin: any, action: PluginActionDefinition, input: unknown) {
@@ -4000,36 +3985,28 @@ async function executePluginHttpAction(plugin: any, action: PluginActionDefiniti
   const context = { settings, input: actionInput, plugin };
   const secrets = collectPluginSecretValues(plugin);
   const url = buildPluginHttpUrl(action.request, context);
-  const safeUrl = await assertSafePluginHttpUrl(url.toString());
   const headers = buildPluginHttpHeaders(action.request, context);
   const body = buildPluginHttpBody(action.request, headers, context);
   const timeoutMs = Math.max(1000, Math.min(MAX_PLUGIN_HTTP_TIMEOUT_MS, Number(action.request.timeoutMs || DEFAULT_PLUGIN_HTTP_TIMEOUT_MS)));
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const signal = AbortSignal.timeout(timeoutMs);
   const startedAt = Date.now();
   let response: Response;
+  let responseText: string;
   try {
-    response = await fetch(safeUrl, {
+    response = await fetchSafePluginHttpUrl(url.toString(), {
       method: action.request.method,
       headers,
       body,
-      redirect: "manual",
-      signal: controller.signal,
+      signal,
     });
+    responseText = (await readPluginResponse(response, MAX_PLUGIN_HTTP_RESPONSE_BYTES)).toString("utf8");
   } catch (error) {
-    const message = error instanceof Error && error.name === "AbortError"
+    const message = signal.aborted
       ? `插件 HTTP 请求超时（${timeoutMs}ms）`
       : `插件 HTTP 请求失败：${error instanceof Error ? error.message : String(error)}`;
     throw new Error(redactText(message, secrets));
-  } finally {
-    clearTimeout(timeout);
   }
   const durationMs = Date.now() - startedAt;
-  const contentLength = Number(response.headers.get("content-length") || 0);
-  if (contentLength > MAX_PLUGIN_HTTP_RESPONSE_BYTES) {
-    throw new Error(`插件 HTTP 响应过大，不能超过 ${formatByteLimit(MAX_PLUGIN_HTTP_RESPONSE_BYTES)}`);
-  }
-  const responseText = await readResponseTextLimited(response, MAX_PLUGIN_HTTP_RESPONSE_BYTES);
   const responseHeaders: Record<string, string> = {};
   response.headers.forEach((value, key) => {
     if (key.toLowerCase() === "set-cookie") return;

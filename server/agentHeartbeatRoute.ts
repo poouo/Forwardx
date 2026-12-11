@@ -4,6 +4,7 @@ import { SERVICE_BUSY_MESSAGE } from "../shared/databaseHealth";
 import { parseHostLoadAverage } from "../shared/hostLoad";
 import { observeHostResources } from "./operationsMonitor";
 import * as db from "./db";
+import { AGENT_UPGRADE_INSTALLER_SETTINGS, agentUpgradeInstaller } from "./agentInstallScripts";
 import { AGENT_VERSION } from "./_core/systemRouter";
 import { clearHostTcpingRequest, hasHostTcpingRequest, isHostMetricsWatching, pushAgentDesiredState } from "./agentEvents";
 import { AGENT_PLUGIN_TASK_VERSION, buildMetaAgentSelfTestPayload, buildRuleAgentSelfTestPayload, hasAgentVersionChanged, isAgentUpgradeTargetSatisfied, isAgentVersionAtLeast, parseSelfTestMeta, tunnelSecretSeed } from "./agentRouteUtils";
@@ -6232,6 +6233,8 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       targetVersion: requestedTargetVersion,
       panelUrl: agentMigrationTargetPanelUrl || panelUrl,
       releaseVersion: (host as any).agentUpgradeReleaseVersion || null,
+      installerSha256: requestedTargetVersion === "9999.0.0" ? undefined
+        : agentUpgradeInstaller(await db.getSettings(AGENT_UPGRADE_INSTALLER_SETTINGS)).sha256,
     } : null;
 
     // Do not mark plugin sync as delivered while an Agent is first uploading its

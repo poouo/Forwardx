@@ -44,6 +44,7 @@ test("repairs orphaned and legacy forward-group rule references without touching
     await insertRule(31, 7, null, null, null, false);
     await runtime.executeRaw('UPDATE "forward_rules" SET "name" = \'[组] group-10\', "sourcePort" = 1, "targetPort" = 1 WHERE "id" = 30');
     await runtime.executeRaw('UPDATE "system_settings" SET "value" = \'true\' WHERE "key" = \'trafficBillingEnabled\'');
+    await runtime.executeRaw('INSERT INTO "traffic_billing_configs" ("resourceType", "resourceId", "pricePerGbCents") VALUES (\'forward_group\', 10, 1), (\'host\', 7, 1)');
     await runtime.executeRaw('INSERT INTO "traffic_billing_rule_usage" ("userId", "ruleId", "resourceType", "resourceId", "totalBytes", "billedGb", "pendingMilliCents", "settled") VALUES (9, 12, \'forward_group\', 10, 123, 0, 0, 0), (9, 17, \'forward_group\', 10, 456, 0, 0, 0), (9, 30, \'host\', 7, 789, 0, 0, 0)');
 
     assert.deepEqual(await integrity.repairForwardGroupRuleIntegrity(7), {

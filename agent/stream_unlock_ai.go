@@ -129,18 +129,12 @@ func streamUnlockAIServiceState(status int, body, effectiveURL string) (state, d
 			return "blocked", "服务接口提示当前国家或地区不可用", "explicit region restriction flag"
 		}
 	}
-	hasData := false
-	for key := range object {
-		switch key {
-		case "error", "errors", "message", "detail", "code", "status", "statusCode", "success":
-		default:
-			hasData = true
+	for _, key := range []string{"is_country_supported", "region_supported", "inSupportedLocation"} {
+		if value, ok := object[key]; ok && string(value) == "true" {
+			return "available", "服务接口通过地区检查；实际账号权限需登录后确认", "explicit region support flag"
 		}
 	}
-	if !hasData {
-		return "unknown", "服务接口未返回足够的开放状态信息", "no service data"
-	}
-	return "available", "服务接口通过地区检查；实际账号权限需登录后确认", "valid service region-check response"
+	return "unknown", "服务接口未返回地区开放证明", "no affirmative region flag"
 }
 
 func streamUnlockProbeAIAvailability(ctx context.Context, client *http.Client, providerID string, result *streamUnlockProviderResult) {
@@ -163,46 +157,42 @@ func streamUnlockProbeAIAvailability(ctx context.Context, client *http.Client, p
 	state, detail, evidence := streamUnlockAIServiceState(status, body, effectiveURL)
 	if challenged {
 		state, detail, evidence = streamUnlockChallengeState()
-	} else if providerID == "grok" && status == http.StatusOK && state != "blocked" && state != "challenge" {
+	} else if providerID == "grok" && state != "blocked" && state != "challenge" && state != "login_required" {
 		var session struct {
 			Status string `json:"status"`
 		}
-		if json.Unmarshal([]byte(body), &session) != nil || session.Status != "unauthenticated" {
+		if status != http.StatusOK || json.Unmarshal([]byte(body), &session) != nil || session.Status != "unauthenticated" {
 			return
 		}
 		state, detail, evidence = "entry_reachable", "Grok 会话入口可达，当前未登录，实际服务权限需登录后确认", "Grok anonymous session response"
-	} else if providerID == "claude" && state == "available" {
+	} else if providerID == "claude" && state == "unknown" && status == http.StatusOK {
 		var bootstrap struct {
 			Account      json.RawMessage `json:"account"`
 			FeatureFlags json.RawMessage `json:"feature_flags"`
-			CountryOK    bool            `json:"is_country_supported"`
-			RegionOK     bool            `json:"region_supported"`
-			InLocation   bool            `json:"inSupportedLocation"`
+			Error        json.RawMessage `json:"error"`
 		}
 		if json.Unmarshal([]byte(body), &bootstrap) != nil {
 			return
 		}
-		if !bootstrap.CountryOK && !bootstrap.RegionOK && !bootstrap.InLocation {
-			if len(bootstrap.Account) == 0 || len(bootstrap.FeatureFlags) == 0 || string(bootstrap.FeatureFlags) == "null" {
-				return
-			}
-			state, detail, evidence = "entry_reachable", "Claude 初始化接口可达，实际账号权限需登录确认", "Claude account bootstrap reachable"
+		if len(bootstrap.Account) == 0 || len(bootstrap.FeatureFlags) == 0 || string(bootstrap.FeatureFlags) == "null" || (len(bootstrap.Error) > 0 && string(bootstrap.Error) != "null") {
+			return
 		}
+		state, detail, evidence = "entry_reachable", "Claude 初始化接口可达，实际账号权限需登录确认", "Claude account bootstrap reachable"
 	}
 	// Ignore redirects to unrelated marketing/login origins as positive proof.
 	requested, requestErr := url.Parse(endpoint)
 	resolved, resolvedErr := url.Parse(effectiveURL)
-	if (state == "available" || state == "entry_reachable") && (requestErr != nil || resolvedErr != nil || resolved.Scheme != "https" || !strings.EqualFold(requested.Hostname(), resolved.Hostname())) {
+	if (state == "available" || state == "entry_reachable") && (requestErr != nil || resolvedErr != nil || resolved.Scheme != "https" || !strings.EqualFold(requested.Hostname(), resolved.Hostname()) || resolved.Path != requested.Path) {
 		return
 	}
-	if state == "entry_reachable" && resolved.Path != requested.Path {
-		return
-	}
-	if state == "available" || state == "blocked" || state == "entry_reachable" || (state == "challenge" && result.Status != "available") {
+	if state == "available" || state == "blocked" || state == "entry_reachable" || ((state == "challenge" || state == "login_required") && result.Status != "available") {
 		result.Status, result.Detail, result.Evidence = state, detail, endpoint+": "+evidence
 		result.HTTPStatus, result.LatencyMs = status, latency
 	}
 	if result.Region == "" {
 		result.Region = streamUnlockProviderRegion(providerID, body)
+		if result.Region != "" {
+			result.RegionSource = "platform"
+		}
 	}
 }

@@ -2,7 +2,20 @@
 
 [简体中文](CHANGELOG.md) | [English](CHANGELOG.en.md)
 
-## [Unreleased]
+## [2.3.309] - 2026-12-11
+
+- Redesigned the globe views for hosts, links, and forwarding rules, with improved filtering, positioning, and route display. Speed-test charts update as measurements arrive.
+- Refreshed the built-in avatars and preserved compatibility with saved avatar settings. The panel now shows version changelogs and improves notification and ticket attachment interactions.
+- Improved recovery of Agent forwarding configuration and FXP exit health. Fixed edge cases in host port allowlists and multi-exit strategies.
+
+- Streaming and AI checks distinguish reachable entry points, sign-in requirements, and confirmed availability. The dialog shows DNS classification, check time, egress IP, and probe version, and reports checks with no usable results.
+- Agent sync requires encrypted responses and limits response size. Updated panels include the installer SHA-256 in upgrade instructions. Agent and panel installers verify release assets, and Agent upgrades attempt to restore the previous binaries, configuration, and service if startup fails.
+- Fixed duplicate traffic accounting when the first member of a chained forwarding group is a tunnel. Metered billing uses consistent whole-GB rounding and records usage incurred after the balance runs out. Restoring metered access preserves plan traffic limits and expiry dates.
+- Panel backups use a consistent snapshot by default. Database switching reports PostgreSQL sequence errors, and SQLite startup reports missing columns it could not add. Monthly host traffic resets update usage and the reset marker together. Renewal reminders use the China Standard Time calendar.
+- Deleting an account requires transferring or deleting its owned hosts, tunnels, and related resources first. Account deletion revokes its Agent tokens.
+- Plugin HTTP requests validate addresses at connection time and check each download redirect. The panel accepts forwarded headers from trusted proxies and uses cryptographically secure randomness for email verification codes.
+- Pinch-to-zoom is available on mobile. The closed sidebar stays out of the keyboard focus order and can be closed with Escape. Speed-test tooltips follow the dark theme.
+- Versions are panel `2.3.309`, Android / iOS `2.4.26`, Agent `2.2.219`, and ForwardX FXP runtime `2.2.124`.
 
 ## [2.3.308] - 2026-12-05
 

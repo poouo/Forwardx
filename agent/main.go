@@ -37,7 +37,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-var Version = "2.2.218"
+var Version = "2.2.219"
 var agentProcessStartedAt = time.Now()
 var agentBootID = readAgentBootID()
 var runtimeAgentToken atomic.Value
@@ -2494,9 +2494,10 @@ type dnsChangeReport struct {
 }
 
 type agentUpgrade struct {
-	TargetVersion  string `json:"targetVersion"`
-	PanelURL       string `json:"panelUrl"`
-	ReleaseVersion string `json:"releaseVersion"`
+	TargetVersion   string `json:"targetVersion"`
+	PanelURL        string `json:"panelUrl"`
+	ReleaseVersion  string `json:"releaseVersion"`
+	InstallerSHA256 string `json:"installerSha256,omitempty"`
 }
 
 type agentEventMessage struct {
@@ -13943,7 +13944,14 @@ func postOnceWithClientToPanelURL(client *http.Client, cfg Config, panelURL stri
 	defer res.Body.Close()
 	observeAgentAuthCapability(panelURL, res.Header.Get(agentAuthCapabilityHeader))
 	authResult := res.Header.Get(agentAuthResultHeader)
-	resBody, _ := io.ReadAll(res.Body)
+	const maxPanelResponseBytes = 16 * 1024 * 1024
+	resBody, readErr := io.ReadAll(io.LimitReader(res.Body, maxPanelResponseBytes+1))
+	if readErr != nil {
+		return wrapAgentRequestAttemptError(readErr, auth, authResult, false)
+	}
+	if len(resBody) > maxPanelResponseBytes {
+		return wrapAgentRequestAttemptError(fmt.Errorf("panel response exceeds %d bytes", maxPanelResponseBytes), auth, authResult, false)
+	}
 	decodedBody := resBody
 	var respEnv envelope
 	var decryptErr error
@@ -13966,7 +13974,7 @@ func postOnceWithClientToPanelURL(client *http.Client, cfg Config, panelURL stri
 			PanelURL     string        `json:"panelUrl"`
 			AgentUpgrade *agentUpgrade `json:"agentUpgrade"`
 		}
-		if err := json.Unmarshal(decodedBody, &migrated); err == nil {
+		if decryptedResponse && json.Unmarshal(decodedBody, &migrated) == nil {
 			panelURL := strings.TrimSpace(migrated.PanelURL)
 			if panelURL == "" && migrated.AgentUpgrade != nil {
 				panelURL = strings.TrimSpace(migrated.AgentUpgrade.PanelURL)
@@ -13989,6 +13997,9 @@ func postOnceWithClientToPanelURL(client *http.Client, cfg Config, panelURL stri
 	if decryptErr != nil {
 		return wrapAgentRequestAttemptError(decryptErr, auth, authResult, responseAuthenticated)
 	}
+	if !decryptedResponse {
+		return wrapAgentRequestAttemptError(fmt.Errorf("panel sync success response is not encrypted"), auth, authResult, false)
+	}
 	if err := json.Unmarshal(decodedBody, out); err != nil {
 		return wrapAgentRequestAttemptError(err, auth, authResult, responseAuthenticated)
 	}
@@ -13999,7 +14010,18 @@ func postOnceWithClientToPanelURL(client *http.Client, cfg Config, panelURL stri
 	return nil
 }
 
-func formatPanelErrorBody(body []byte) string {
+func formatPanelErrorBody(body []byte) (detail string) {
+	defer func() {
+		const maxErrorBytes = 2048
+		if len(detail) > maxErrorBytes {
+			for offset := range detail {
+				if offset >= maxErrorBytes {
+					detail = detail[:offset] + "…"
+					break
+				}
+			}
+		}
+	}()
 	trimmed := strings.TrimSpace(string(body))
 	if trimmed == "" {
 		return ""

@@ -140,7 +140,7 @@ const (
 	fxpUDPIdleTimeout    = 5 * time.Minute
 	fxpProtocolSampleMax = 512
 	fxpMasterContext     = "forwardx-fxp-v2 master"
-	fxpRuntimeVersion    = "2.2.123"
+	fxpRuntimeVersion    = "2.2.124"
 	fxpFallbackRetry     = 5 * time.Second
 	fxpFallbackRetryMax  = time.Minute
 	fxpFallbackDial      = 3 * time.Second

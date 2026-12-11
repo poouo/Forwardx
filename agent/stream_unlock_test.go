@@ -11,7 +11,7 @@ func TestStreamUnlockAvailabilityState(t *testing.T) {
 		wantState    string
 	}{
 		{name: "login page is reachable", status: 200, body: `<html><title>Sign in</title></html>`, wantState: "available"},
-		{name: "login-required response is reachable", status: 401, body: `{"error":"login required"}`, wantState: "available"},
+		{name: "login-required response requires an account", status: 401, body: `{"error":"login required"}`, wantState: "login_required"},
 		{name: "explicit country restriction", status: 200, body: `{"error":"unsupported_country"}`, wantState: "blocked"},
 		{name: "localized region restriction", status: 200, body: `This service is not available in your region`, wantState: "blocked"},
 		{name: "redirected to country restriction", status: 302, effectiveURL: "https://chatgpt.com/unsupported_country", wantState: "blocked"},
@@ -78,11 +78,11 @@ func TestStreamUnlockProvidersIncludesBilibiliTVRegionProbe(t *testing.T) {
 	}
 
 	state, region, _, _ := provider.parse(200, `{"data":{"countryCode":"sg"}}`, provider.url)
-	if state != "available" || region != "SG" {
-		t.Fatalf("probe result = (%q, %q), want (available, SG)", state, region)
+	if state != "entry_reachable" || region != "SG" {
+		t.Fatalf("probe result = (%q, %q), want (entry_reachable, SG)", state, region)
 	}
 	state, region, _, _ = provider.parse(200, `<html><title>Bilibili TV</title></html>`, provider.url)
-	if state != "available" || region != "" {
-		t.Fatalf("probe without region data = (%q, %q), want (available, empty)", state, region)
+	if state != "entry_reachable" || region != "" {
+		t.Fatalf("probe without region data = (%q, %q), want (entry_reachable, empty)", state, region)
 	}
 }

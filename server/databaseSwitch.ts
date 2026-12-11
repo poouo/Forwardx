@@ -623,7 +623,7 @@ async function syncTargetPostgresqlSequences(session: TargetSession) {
       session,
       `SELECT setval(pg_get_serial_sequence(?, 'id')::regclass, GREATEST((SELECT COALESCE(MAX(${quote("postgresql", "id")}), 0) FROM ${tableName}), 1), (SELECT COALESCE(MAX(${quote("postgresql", "id")}), 0) FROM ${tableName}) > 0)`,
       [table],
-    ).catch(() => undefined);
+    ).catch((error) => { throw new Error(`PostgreSQL sequence synchronization failed for ${table}`, { cause: error }); });
   }
 }
 

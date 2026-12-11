@@ -195,7 +195,7 @@ is_github_url() {
 
 accelerated_github_url() {
   local url="$1"
-  if [ -n "$GITHUB_ACCELERATOR_URL" ] && is_github_url "$url"; then
+  if [[ "$GITHUB_ACCELERATOR_URL" == https://* ]] && is_github_url "$url"; then
     printf "%s/%s\n" "$GITHUB_ACCELERATOR_URL" "$url"
   else
     printf "%s\n" "$url"
@@ -215,7 +215,7 @@ download_url_to_file() {
   local partial="${output}.part"
   local http_code=""
   rm -f "$partial"
-  http_code="$(curl -fsSL --retry 3 --connect-timeout 10 --write-out "%{http_code}" --output "$partial" "$url" 2>/dev/null || true)"
+  http_code="$(curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 10 --write-out "%{http_code}" --output "$partial" "$url" 2>/dev/null || true)"
   if [ "$http_code" = "200" ]; then
     mv -f "$partial" "$output"
   else
@@ -227,13 +227,29 @@ download_url_to_file() {
 download_github_archive() {
   local url="$1"
   local output="$2"
+  local digest_version="$3"
   local accelerated=""
   local http_code=""
+  local expected="" checksum_status="" checksum_file
+  checksum_file="$(mktemp)"
+  checksum_status="$(download_url_to_file "$url.sha256" "$checksum_file")"
+  if [ "$checksum_status" = "200" ]; then
+    expected="$(awk -v name="$(basename "$url")" '$2 == name {print $1}' "$checksum_file")"
+  fi
+  rm -f "$checksum_file"
+  if ! [[ "$expected" =~ ^[[:xdigit:]]{64}$ ]]; then
+    # Older releases can still be downloaded directly over HTTPS.
+    if [ "$checksum_status" != "404" ] || [ "$(printf '%s\n' 2.3.308 "$digest_version" | sort -V | head -n1)" != "$digest_version" ]; then
+      printf 'checksum-%s\n' "$checksum_status"
+      return
+    fi
+    expected=""
+  fi
   accelerated="$(accelerated_github_url "$url")"
-  if [ "$accelerated" != "$url" ]; then
+  if [ -n "$expected" ] && [ "$accelerated" != "$url" ]; then
     echo "[INFO] Trying GitHub accelerator: $accelerated" >&2
     http_code="$(download_url_to_file "$accelerated" "$output")"
-    if [ "$http_code" = "200" ] && tar -tzf "$output" >/dev/null 2>&1; then
+    if [ "$http_code" = "200" ] && printf "%s  %s\n" "$expected" "$output" | sha256sum -c >/dev/null 2>&1 && tar -tzf "$output" >/dev/null 2>&1; then
       printf "%s\n" "$http_code"
       return
     fi
@@ -244,6 +260,10 @@ download_github_archive() {
     echo "[WARN] GitHub accelerator request failed (HTTP ${http_code:-unknown}); falling back to GitHub." >&2
   fi
   http_code="$(download_url_to_file "$url" "$output")"
+  if [ "$http_code" = "200" ] && [ -n "$expected" ] && ! printf "%s  %s\n" "$expected" "$output" | sha256sum -c >/dev/null 2>&1; then
+    rm -f "$output"
+    http_code="invalid-checksum"
+  fi
   if [ "$http_code" = "200" ] && ! tar -tzf "$output" >/dev/null 2>&1; then
     rm -f "$output"
     http_code="invalid-archive"
@@ -717,7 +737,7 @@ download_panel_bundle() {
   url="$(panel_bundle_url "$version")"
 
   echo "[INFO] Downloading panel bundle: $url"
-  http_code="$(download_github_archive "$url" "$archive")"
+  http_code="$(download_github_archive "$url" "$archive" "$version")"
   if [ "$http_code" = "404" ]; then
     rm -rf "$tmp_dir"
     echo "[INFO] Panel bundle for v$version is not available yet."

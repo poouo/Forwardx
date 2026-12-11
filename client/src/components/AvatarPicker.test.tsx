@@ -1,24 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { BUILTIN_AVATARS, builtinAvatarPath, builtinAvatarValue, migrateLegacyAvatarValue } from "@shared/avatar";
+import { BUILTIN_AVATARS, builtinAvatarPath, migrateLegacyAvatarValue } from "@shared/avatar";
 import { getLanguagePreference, initializeLanguage, setLanguagePreference } from "@/i18n";
 import { avatarSrc } from "@/lib/avatar";
 import { AvatarPicker } from "./AvatarPicker";
 
-test("picker shows all twenty local avatars, with bilingual accessible selection", async () => {
+test("picker shows the new local avatar catalog and selects the replacement for an old avatar", async () => {
   const previous = getLanguagePreference();
   try {
     for (const language of ["zh-CN", "en"] as const) {
       setLanguagePreference(language);
       await initializeLanguage();
-      const value = builtinAvatarValue("panda");
+      const value = "builtin:panda";
       const html = renderToStaticMarkup(<AvatarPicker value={value} onChange={() => {}} />);
-      assert.equal((html.match(/aria-pressed=/g) || []).length, 20);
+      assert.equal((html.match(/aria-pressed=/g) || []).length, BUILTIN_AVATARS.length);
       assert.equal((html.match(/aria-pressed="true"/g) || []).length, 1);
-      assert.equal((html.match(/<img /g) || []).length, 20);
+      assert.match(html, /aria-pressed="true"><img src="\/avatars\/chibi-panda\.webp"/);
+      assert.equal((html.match(/<img /g) || []).length, BUILTIN_AVATARS.length);
       for (const avatar of BUILTIN_AVATARS) {
-        assert.ok(html.includes(builtinAvatarPath(builtinAvatarValue(avatar.id))));
+        assert.ok(html.includes(`/avatars/${avatar.id}.webp`));
         assert.ok(html.includes(`aria-label="${language === "en" ? avatar.nameEn : avatar.name}"`));
       }
       assert.match(html, /type="file"[^>]*accept="image\/png,image\/jpeg,image\/webp,image\/gif"/);
@@ -40,7 +41,7 @@ test("uploaded images survive editing and legacy avatars resolve to local assets
   assert.equal(avatarSrc(uploaded), uploaded);
   const html = renderToStaticMarkup(<AvatarPicker value={uploaded} onChange={() => {}} disabled />);
   assert.doesNotMatch(html, /aria-pressed="true"/);
-  assert.equal((html.match(/aria-pressed=/g) || []).length, 20);
+  assert.equal((html.match(/aria-pressed=/g) || []).length, BUILTIN_AVATARS.length);
   for (const value of ["", "avataaars:legacy", "multiavatar:legacy", "preset:legacy"]) {
     assert.equal(avatarSrc(value, 12), builtinAvatarPath(migrateLegacyAvatarValue(value, 12)));
   }

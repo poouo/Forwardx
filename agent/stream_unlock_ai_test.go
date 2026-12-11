@@ -24,6 +24,7 @@ func TestStreamUnlockAIRejectsReachableRegionDenialPages(t *testing.T) {
 		{"localized visible restriction", "claude", `<div>您所在的国家或地区不可用</div>`, "https://claude.ai/login", "blocked", 200},
 		{"JSON escaped localized restriction", "claude", `{"error":{"message":"\u60a8\u6240\u5728\u7684\u56fd\u5bb6\u6216\u5730\u533a\u4e0d\u53ef\u7528"}}`, "https://claude.ai/api/bootstrap", "blocked", 403},
 		{"script catalog restriction is not visitor denial", "gemini", `<script>{"message":"not available in your country","45631641":true}</script><main>Sign in to Gemini</main>`, "https://gemini.google.com/app", "available", 200},
+		{"Gemini HTTP 401 overrides the page flag", "gemini", `<script>{"45631641":true}</script>`, "https://gemini.google.com/app", "login_required", 401},
 		{"hidden template is not visitor denial", "claude", `<template>not available in your country</template><main>Sign in</main>`, "https://claude.ai/login", "unknown", 200},
 	}
 	for _, tc := range tests {
@@ -41,7 +42,8 @@ func TestStreamUnlockAIServiceRequiresValidResponse(t *testing.T) {
 		status     int
 		body, want string
 	}{
-		{200, `{"config":{"enabled":true},"user":null}`, "available"},
+		{200, `{"config":{"enabled":true},"user":null}`, "unknown"},
+		{200, `{"is_country_supported":true}`, "available"},
 		{200, `<html><title>Sign in</title></html>`, "unknown"},
 		{200, `<html><title>Just a moment...</title></html>`, "challenge"},
 		{200, `{}`, "unknown"},
@@ -51,7 +53,7 @@ func TestStreamUnlockAIServiceRequiresValidResponse(t *testing.T) {
 		{200, `{"success":false}`, "unknown"},
 		{200, `{"message":"Please try again later"}`, "unknown"},
 		{200, `{"is_country_supported":false}`, "blocked"},
-		{401, `{"error":"login_required"}`, "unknown"},
+		{401, `{"error":"login_required"}`, "login_required"},
 		{403, `{"error":{"code":"unsupported_country_region_territory"}}`, "blocked"},
 		{403, `Request blocked`, "unknown"},
 	} {

@@ -1,9 +1,11 @@
 import type { Response } from "express";
 import { AGENT_VERSION } from "./_core/systemRouter";
 import { encryptPayload } from "./agentCrypto";
+import { AGENT_UPGRADE_INSTALLER_SETTINGS, agentUpgradeInstaller } from "./agentInstallScripts";
 import { invalidateAgentStableHeartbeatPlan } from "./agentHeartbeatGate";
 import { pruneMapEntries, setBoundedMapValue } from "./boundedCache";
 import { seamlessBackgroundPaused } from "./seamlessMigrationState";
+import { getSettings } from "./repositories/settingsRepository";
 
 const VERBOSE_AGENT_EVENTS = /^(1|true|yes|on)$/i.test(String(process.env.FORWARDX_VERBOSE_AGENT_EVENTS || ""));
 
@@ -357,12 +359,23 @@ export function pushAgentRefresh(hostId: number, reason: string, options: AgentR
   });
 }
 
-export function pushAgentUpgrade(hostId: number, targetVersion: string | null, panelUrl: string, releaseVersion?: string | null) {
+export async function pushAgentUpgrade(hostId: number, targetVersion: string | null, panelUrl: string, releaseVersion?: string | null) {
   invalidateAgentStableHeartbeatPlan(hostId);
+  if (!agentEventClients.has(hostId)) return false;
+  let installerSha256: string | undefined;
+  if (targetVersion !== "9999.0.0") {
+    try {
+      installerSha256 = agentUpgradeInstaller(await getSettings(AGENT_UPGRADE_INSTALLER_SETTINGS)).sha256;
+    } catch (error) {
+      console.warn(`[AgentUpgrade] Could not prepare push for host=${hostId}; the upgrade remains queued`, error);
+      return false;
+    }
+  }
   return sendAgentEvent(hostId, "agent-upgrade", {
     targetVersion: targetVersion || AGENT_VERSION,
     panelUrl,
     releaseVersion: releaseVersion || null,
+    installerSha256,
   });
 }
 

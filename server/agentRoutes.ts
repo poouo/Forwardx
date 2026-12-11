@@ -5,7 +5,7 @@ import { AGENT_ASSET_NAME_SET, getOrFetchAgentAssetPath } from "./agentAssets";
 import { registerMimicBuildCacheRoutes } from "./mimicBuildCache";
 import { registerAgentDiscoveryRoutes } from "./agentDiscovery";
 import { appendPanelLog } from "./_core/panelLogger";
-import { generateInstallScript } from "./agentInstallScripts";
+import { AGENT_UPGRADE_INSTALLER_SETTINGS, agentUpgradeInstaller, generateInstallScript } from "./agentInstallScripts";
 import { registerAgentEventClient, supersedeAgentEventClient } from "./agentEvents";
 import { agentInstallationGate, agentSupersededResponse, claimAgentInstallation, normalizeAgentInstallationId } from "./agentInstallation";
 import { agentEncryptionMiddleware, getAgentTunneledPath } from "./agentEncryptionMiddleware";
@@ -551,6 +551,12 @@ agentRouter.get("/api/agent/install.sh", async (req: Request, res: Response) => 
   // This endpoint is public and is piped into a shell. A failed settings read
   // must answer with a script that stops, never reject out of the handler.
   try {
+    if (req.query.mode === "upgrade") {
+      const { script } = agentUpgradeInstaller(await db.getSettings(AGENT_UPGRADE_INSTALLER_SETTINGS));
+      res.setHeader("Cache-Control", "no-store");
+      res.type("text/plain").send(script);
+      return;
+    }
     const panelUrl = await resolvePanelUrl(req);
     const settings = await db.getAllSettings();
     const panelMigration = await getPanelMigrationAgentDirective();

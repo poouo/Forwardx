@@ -41,6 +41,10 @@ test("avatar saves and random selection respect quotas and the administrator upl
       // Admin edits still bypass self-service quotas.
       await users.updateUserAvatarWithQuota(id, upload, { actorRole: "admin", countQuota: true });
       assert.equal((await users.getUserById(id)).avatar, upload);
+      const preset = avatars.builtinAvatarValue("chibi-panda");
+      await runtime.executeRaw('UPDATE "users" SET "avatar" = ? WHERE id = ?', ["builtin:panda", id]);
+      assert.equal((await users.updateUserAvatarWithQuota(id, preset, options)).used, 3);
+      assert.equal((await users.getUserById(id)).avatar, preset);
       for (let i = 0; i < avatars.AVATAR_RANDOM_WINDOW_LIMIT; i++) users.checkAvatarRandomRateLimit(987654);
       assert.throws(() => users.checkAvatarRandomRateLimit(987654), /过于频繁/);
 
@@ -60,7 +64,6 @@ test("avatar saves and random selection respect quotas and the administrator upl
       }
       assert.equal((await users.getUserById(registeredId)).avatar, upload);
       assert.equal((await customer.avatarQuota()).used, 1);
-      const preset = avatars.builtinAvatarValue("panda");
       assert.equal((await customer.updateAvatar({ avatar: preset })).quota.used, 2);
       const random = await customer.randomAvatar();
       assert.ok(avatars.isBuiltinAvatarValue(random.avatar));

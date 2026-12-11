@@ -40,6 +40,7 @@ export function AvatarPicker({
   onError,
 }: AvatarPickerProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const selectedPreset = migrateLegacyAvatarValue(value, fallback);
 
   const handleUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -57,7 +58,7 @@ export function AvatarPicker({
       onRandom();
       return;
     }
-    onChange(randomBuiltinAvatarValue(migrateLegacyAvatarValue(value, fallback)));
+    onChange(randomBuiltinAvatarValue(selectedPreset));
   };
 
   return (
@@ -90,7 +91,7 @@ export function AvatarPicker({
       <div className={cn("grid grid-cols-5 gap-2 sm:gap-3", gridClassName)}>
         {BUILTIN_AVATARS.map((avatar) => {
           const preset = builtinAvatarValue(avatar.id);
-          const selected = migrateLegacyAvatarValue(value, fallback) === preset;
+          const selected = selectedPreset === preset;
           const label = getLanguage() === "en" ? avatar.nameEn : avatar.name;
           return (
             <button

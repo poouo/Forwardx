@@ -341,11 +341,9 @@ function CommandRow({
           variant="ghost"
           size="icon"
           className="h-10 w-10 shrink-0"
-          aria-disabled={copyDisabled}
-          onClick={() => {
-            if (copyDisabled) return;
-            onCopy();
-          }}
+          aria-label={translateText("复制")}
+          disabled={copyDisabled}
+          onClick={onCopy}
         >
           <Copy className="h-4 w-4" />
         </Button>

@@ -18,7 +18,7 @@ func TestStreamUnlockMediaRequiresPlatformEvidence(t *testing.T) {
 		{"YouTube marketing copy", "youtube", `<script>{"contentRegion":"JP"}</script><h1>YouTube Premium</h1><p>Watch ad-free</p>`, "https://www.youtube.com/premium", "unknown", "JP", 200},
 		{"YouTube denied with HTTP 200", "youtube", `<h1>Premium is not available in your country</h1>`, "https://www.youtube.com/premium", "blocked", "", 200},
 		{"YouTube consent", "youtube", `<h1>Before you continue to YouTube</h1>`, "https://consent.youtube.com/", "unknown", "", 200},
-		{"Disney visitor locale", "disney-plus", `<script id="langRegionRedirect">window.langRegionRedirectProps = {"availableLocales":["en-hk"],"location":"HK","urlRegion":"us"};</script>`, "https://www.disneyplus.com/", "available", "HK", 200},
+		{"Disney visitor locale", "disney-plus", `<script id="langRegionRedirect">window.langRegionRedirectProps = {"availableLocales":["en-hk"],"location":"HK","urlRegion":"us"};</script>`, "https://www.disneyplus.com/", "entry_reachable", "HK", 200},
 		{"Disney unrelated store locale", "disney-plus", `<script id="langRegionRedirect">{"availableLocales":["en-us"],"location":"HK"}</script>`, "https://www.disneyplus.com/", "unknown", "HK", 200},
 		{"Disney preview", "disney-plus", `<h1>Disney+</h1>`, "https://www.disneyplus.com/en-jp/preview", "partial", "", 200},
 		{"Abema rejects proxy", "abema", `{"message":"anonymous_ip"}`, "https://api.abema.io/v1/ip/check", "blocked", "", 403},
@@ -89,7 +89,7 @@ func TestStreamUnlockNetflixProbesOriginalAndLicensedTitle(t *testing.T) {
 	}{
 		{"licensed available", `{"metaData":{"isIndexable":true,"isAvailable":true},"requestCountry":{"id":"JP"}}`, "available", http.StatusOK},
 		{"original only in sample", `{"metaData":{"isAvailable":false}}`, "partial", http.StatusOK},
-		{"licensed title missing", `<h1>Oh no!</h1>`, "partial", http.StatusNotFound},
+		{"licensed title missing", `<h1>Oh no!</h1>`, "unknown", http.StatusNotFound},
 		{"generic forbidden cannot prove originals only", "Access denied", "unknown", http.StatusForbidden},
 		{"marketing page cannot prove licensed access", "<title>Netflix</title>", "unknown", http.StatusOK},
 	} {

@@ -483,7 +483,7 @@ export async function updateUserAvatarWithQuota(userId: number, avatar: string, 
     updatedAt: nowDate(),
   };
 
-  if (isSelfServiceLimited && normalized !== current.avatar) {
+  if (isSelfServiceLimited && normalized !== normalizeAvatarValue(current.avatar)) {
     const today = avatarChangeDayKey();
     const used = current.avatarChangeDay === today ? Number(current.avatarChangeCount || 0) : 0;
     if (used >= AVATAR_DAILY_CHANGE_LIMIT) {

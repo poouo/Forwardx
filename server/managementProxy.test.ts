@@ -183,7 +183,7 @@ test("generated installer persists proxy before starting and bundles offline man
   const script = generateInstallScript("https://panel.example.com");
   assert.match(script, /proxyUrl:\$proxy/);
   const upgrade = script.slice(script.indexOf("do_upgrade() {"), script.indexOf("# ============ 入口"));
-  assert.ok(upgrade.indexOf("fwx_agent_proxy_save") < upgrade.indexOf("start_agent_service"));
+  assert.match(upgrade, /fwx_agent_proxy_save \|\| return 1\s+install_management_command\s+write_agent_service \|\| return 1\s+start_agent_service \|\| return 1/);
   assert.match(script, /install -m 755 .*\/usr\/local\/bin\/fwxm/);
   assert.doesNotMatch(script, /rm -rf [^\n]*\/etc\/forwardx /);
   assert.match(source("install-panel-docker.sh"), /docker cp "\$CONTAINER_NAME:\/app\/dist\/management\/\."/);

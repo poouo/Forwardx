@@ -137,7 +137,7 @@ export function trafficAccountingHostIds(
   return ids;
 }
 
-export function shouldAccountForwardRuleTraffic(rule: any, group: any | null) {
+export function shouldAccountForwardRuleTraffic(rule: any, group: any | null, tunnel?: any | null) {
   const groupId = Number(rule?.forwardGroupId || 0);
   const templateId = Number(rule?.forwardGroupRuleId || 0);
   const memberId = Number(rule?.forwardGroupMemberId || 0);
@@ -145,12 +145,11 @@ export function shouldAccountForwardRuleTraffic(rule: any, group: any | null) {
   if (String(group?.groupMode || "failover") !== "chain") return true;
   const members = [...(group.members || [])]
     .filter((member: any) => !!member.isEnabled)
-    .sort((a: any, b: any) => Number(a.priority) - Number(b.priority));
+    .sort((a: any, b: any) => Number(a.priority) - Number(b.priority) || Number(a.id) - Number(b.id));
   const firstMember = members[0] as any;
   if (Number(firstMember?.id || 0) !== memberId) return false;
-  const firstHostId = Number(firstMember?.hostId || 0);
-  if (!firstHostId) return true;
-  return Number(rule?.hostId || 0) === firstHostId;
+  const firstHostId = Number(firstMember.memberType === "tunnel" ? tunnel?.entryHostId : firstMember.hostId);
+  return firstHostId > 0 && Number(rule?.hostId || 0) === firstHostId;
 }
 
 function quotaTrafficMultiplierForRule(rule: any, tunnel: any | null, group: any | null) {
@@ -949,7 +948,7 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
         ignoredStatCount += 1;
         continue;
       }
-      if (!shouldAccountForwardRuleTraffic(rule, group)) {
+      if (!shouldAccountForwardRuleTraffic(rule, group, tunnel)) {
         ignoredStatCount += 1;
         continue;
       }
@@ -1016,13 +1015,6 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
 
     for (const { rule, ruleBytes, billingResource } of billingEntries) {
       strictTrafficAccounting = true;
-      const user = await db.getUserById(Number(rule.userId));
-      if (user && Number((user as any).balanceCents || 0) <= 0) {
-        console.warn(`[TrafficBilling] user=${rule.userId} balance unavailable, disabling rules`);
-        await db.setUserForwardAccess(rule.userId, false, "traffic_billing_balance");
-        await refreshUserRuleAgents(rule.userId, "traffic-billing-balance-unavailable");
-        continue;
-      }
       const billed = await db.billTrafficUsage({
         userId: Number(rule.userId),
         ruleId: Number(rule.id),
@@ -1030,10 +1022,11 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
         resourceType: billingResource.resourceType,
         resourceId: billingResource.resourceId,
       });
-      if (billed && billed.balanceAfterCents < 0) {
-        console.warn(`[TrafficBilling] user=${rule.userId} balance negative, disabling rules`);
+      const balanceCents = billed?.balanceAfterCents ?? (await db.getUserById(Number(rule.userId)))?.balanceCents;
+      if (balanceCents != null && Number(balanceCents) <= 0) {
+        console.warn(`[TrafficBilling] user=${rule.userId} balance exhausted, disabling rules`);
         await db.setUserForwardAccess(rule.userId, false, "traffic_billing_balance");
-        await refreshUserRuleAgents(rule.userId, "traffic-billing-balance-negative");
+        await refreshUserRuleAgents(rule.userId, "traffic-billing-balance-unavailable");
       }
     }
 

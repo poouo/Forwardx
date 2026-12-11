@@ -4,12 +4,12 @@
 
 | 组件 | 版本 |
 | --- | --- |
-| 面板 | 2.3.308 |
-| Android / iOS | 2.4.25 |
-| Agent | 2.2.218 |
-| FXP 运行时 | 2.2.123 |
+| 面板 | 2.3.309 |
+| Android / iOS | 2.4.26 |
+| Agent | 2.2.219 |
+| FXP 运行时 | 2.2.124 |
 
-`2.3.308` 于 2026-12-05 发布，增加 Linux Agent 安装包和 Crisp 客服，修复主机瞬时流量刷新与 Guard 限速接管，并为主机监控补充诊断日志。完整记录见 [中文 changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.md) / [English changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.en.md)。
+`2.3.309` 于 2026-12-11 发布，更新地球视图和内置头像，改进 Agent 升级校验、FXP 出口恢复和按量计费。完整记录见 [中文 changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.md) / [English changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.en.md)。
 
 表中是仓库源码里的版本号。各平台安装包由 GitHub Actions 分别构建，完成时间有先后，升级前请确认 [GitHub Releases](https://github.com/poouo/Forwardx/releases) 里已经有对应附件。Android 和 iOS 共用一个 App 版本号，与面板、Agent、FXP 的版本号各自独立；iOS 包需要 [自行签名](./mobile-app.md)。
 

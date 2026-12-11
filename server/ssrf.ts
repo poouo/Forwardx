@@ -1,5 +1,6 @@
 import { lookup } from "dns/promises";
 import { isIP } from "net";
+import type { Agent, Dispatcher } from "undici";
 
 type SafeOutboundOptions = {
   allowPrivate?: boolean;
@@ -86,7 +87,44 @@ export async function assertSafeOutboundUrl(rawUrl: string, options: SafeOutboun
   return url;
 }
 
-export async function assertSafePluginHttpUrl(rawUrl: string) {
+const pluginDispatchers = new Map<boolean, Promise<Agent>>();
+
+function pluginDispatcher(allowPrivate: boolean) {
+  const existing = pluginDispatchers.get(allowPrivate);
+  if (existing) return existing;
+  const dispatcher = import("undici").then(({ Agent }) => new Agent({ connect: {
+    lookup(hostname, options, callback) {
+      void lookup(hostname, { all: true, verbatim: true }).then((records) => {
+        if (!records.length || records.some(({ address }) => isRestrictedIp(address, allowPrivate))) {
+          callback(blockedHostError("插件 HTTP 请求", hostname), "", 4);
+          return;
+        }
+        const matching = options.family ? records.filter(({ family }) => family === options.family) : records;
+        if (!matching.length) callback(new Error(`目标地址没有所需的 IP 协议`), "", 4);
+        else if (options.all) callback(null, matching);
+        else callback(null, matching[0].address, matching[0].family);
+      }, (error) => callback(error, "", 4));
+    },
+  } }));
+  pluginDispatchers.set(allowPrivate, dispatcher);
+  return dispatcher;
+}
+
+export async function fetchSafePluginHttpUrl(rawUrl: string, options: RequestInit = {}, maxRedirects = 0) {
   const allowPrivate = /^(1|true|yes|on)$/i.test(String(process.env.FORWARDX_ALLOW_PRIVATE_PLUGIN_HTTP || ""));
-  return assertSafeOutboundUrl(rawUrl, { allowPrivate, purpose: "插件 HTTP 请求" });
+  const dispatcher = await pluginDispatcher(allowPrivate);
+  const request: RequestInit & { dispatcher: Dispatcher } = { ...options, redirect: "manual", dispatcher };
+  let current = rawUrl;
+  for (let redirects = 0; ; redirects++) {
+    request.signal?.throwIfAborted();
+    const url = await assertSafeOutboundUrl(current, { allowPrivate, purpose: "插件 HTTP 请求" });
+    const response = await fetch(url, request);
+    if (!maxRedirects || ![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get("location");
+    await response.body?.cancel();
+    if (!location || redirects >= maxRedirects) throw new Error("插件下载重定向次数过多或地址无效");
+    const next = new URL(location, url);
+    if (url.protocol === "https:" && next.protocol !== "https:") throw new Error("插件下载不允许从 HTTPS 重定向到 HTTP");
+    current = next.href;
+  }
 }

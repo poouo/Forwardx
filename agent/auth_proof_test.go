@@ -696,6 +696,19 @@ func TestPostToPanelURLUsesTheTrafficIdentitySnapshot(t *testing.T) {
 	}
 }
 
+func TestPanelSyncRejectsUnencryptedSuccess(t *testing.T) {
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]bool{"success": true})
+	}))
+	defer panel.Close()
+
+	var response map[string]any
+	err := postOnceWithClientToPanelURL(panel.Client(), Config{PanelURL: panel.URL, Token: "test-token"}, panel.URL, "/api/agent/heartbeat", map[string]any{}, &response)
+	if err == nil || !strings.Contains(err.Error(), "not encrypted") || response != nil {
+		t.Fatalf("response=%v, err=%v", response, err)
+	}
+}
+
 func TestAgentEventStreamSendsRequestAuthProof(t *testing.T) {
 	resetAgentAuthChallengeCacheForTests()
 	t.Cleanup(resetAgentAuthChallengeCacheForTests)

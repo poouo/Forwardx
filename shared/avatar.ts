@@ -11,36 +11,85 @@ export const AVATAR_RANDOM_WINDOW_LIMIT = 10;
 
 export const BUILTIN_AVATAR_PREFIX = "builtin:";
 export const BUILTIN_AVATARS = [
-  { id: "ink-mountains", name: "水墨青山", nameEn: "Ink Mountains" },
-  { id: "jiangnan-bridge", name: "烟雨江南", nameEn: "Jiangnan Bridge" },
-  { id: "hanfu-woman", name: "青衣花影", nameEn: "Jade Blossom" },
-  { id: "hanfu-man", name: "竹影公子", nameEn: "Bamboo Scholar" },
-  { id: "crane-moon", name: "月下仙鹤", nameEn: "Moonlit Crane" },
-  { id: "koi", name: "锦鲤游春", nameEn: "Spring Koi" },
-  { id: "panda", name: "竹林熊猫", nameEn: "Bamboo Panda" },
-  { id: "moon-rabbit", name: "桂月玉兔", nameEn: "Moon Rabbit" },
-  { id: "celadon-tea", name: "青瓷茶韵", nameEn: "Celadon Tea" },
-  { id: "dunhuang-lotus", name: "敦煌飞花", nameEn: "Dunhuang Lotus" },
-  { id: "snow-plum", name: "踏雪寻梅", nameEn: "Snowy Plum" },
-  { id: "pink-lotus", name: "荷风清韵", nameEn: "Pink Lotus" },
-  { id: "ginger-cat", name: "花间橘猫", nameEn: "Garden Cat" },
-  { id: "blue-dragon", name: "祥云青龙", nameEn: "Cloud Dragon" },
-  { id: "starry-peaks", name: "雪山星河", nameEn: "Starry Peaks" },
-  { id: "ginkgo-temple", name: "银杏古寺", nameEn: "Ginkgo Temple" },
-  { id: "paper-swallow", name: "剪纸春燕", nameEn: "Paper Swallow" },
-  { id: "porcelain-lotus", name: "青花莲韵", nameEn: "Porcelain Lotus" },
-  { id: "neon-pavilion", name: "霓虹楼阁", nameEn: "Neon Pavilion" },
-  { id: "cloud-sunrise", name: "云海朝阳", nameEn: "Cloud Sunrise" },
+  { id: "orange-tabby", name: "小橘猫", nameEn: "Orange Tabby" },
+  { id: "red-fox", name: "小狐狸", nameEn: "Red Fox" },
+  { id: "shiba-inu", name: "柴犬", nameEn: "Shiba Inu" },
+  { id: "lop-rabbit", name: "垂耳兔", nameEn: "Lop Rabbit" },
+  { id: "chibi-panda", name: "熊猫", nameEn: "Panda" },
+  { id: "red-panda", name: "小熊猫", nameEn: "Red Panda" },
+  { id: "raccoon", name: "浣熊", nameEn: "Raccoon" },
+  { id: "calico-cat", name: "三花猫", nameEn: "Calico Cat" },
+  { id: "sea-otter", name: "海獭", nameEn: "Sea Otter" },
+  { id: "snowy-owl", name: "雪鸮", nameEn: "Snowy Owl" },
+  { id: "jade-dragon", name: "小青龙", nameEn: "Jade Dragon" },
+  { id: "penguin-chick", name: "小企鹅", nameEn: "Penguin Chick" },
+  { id: "jade-ribbon", name: "绿丝带少女", nameEn: "Jade Ribbon" },
+  { id: "round-glasses", name: "圆眼镜少年", nameEn: "Round Glasses" },
+  { id: "star-clip", name: "星星发夹", nameEn: "Star Clip" },
+  { id: "silver-hair", name: "银发少年", nameEn: "Silver Hair" },
+  { id: "copper-freckles", name: "雀斑少女", nameEn: "Copper Freckles" },
+  { id: "moon-hairpin", name: "月亮发夹", nameEn: "Moon Hairpin" },
+  { id: "yellow-hoodie", name: "黄卫衣少年", nameEn: "Yellow Hoodie" },
+  { id: "lilac-beret", name: "紫色贝雷帽", nameEn: "Lilac Beret" },
+  { id: "chestnut-curls", name: "栗色卷发", nameEn: "Chestnut Curls" },
+  { id: "cockatiel", name: "玄凤鹦鹉", nameEn: "Cockatiel" },
+  { id: "lovebird", name: "桃脸牡丹鹦鹉", nameEn: "Peach-Faced Lovebird" },
+  { id: "zebra-finch", name: "斑胸草雀", nameEn: "Zebra Finch" },
+  { id: "java-sparrow", name: "文鸟", nameEn: "Java Sparrow" },
+  { id: "kingfisher", name: "翠鸟", nameEn: "Kingfisher" },
+  { id: "duckling", name: "小黄鸭", nameEn: "Duckling" },
+  { id: "robin", name: "知更鸟", nameEn: "Robin" },
+  { id: "frieren", name: "芙莉莲", nameEn: "Frieren" },
+  { id: "maomao", name: "猫猫", nameEn: "Maomao" },
+  { id: "okarun", name: "厄卡伦", nameEn: "Okarun" },
+  { id: "tanjiro", name: "炭治郎", nameEn: "Tanjiro" },
+  { id: "bakugo", name: "爆豪胜己", nameEn: "Katsuki Bakugo" },
+  { id: "hu-tao", name: "胡桃", nameEn: "Hu Tao" },
+  { id: "march-seventh", name: "三月七", nameEn: "March 7th" },
+  { id: "ellen-joe", name: "艾莲", nameEn: "Ellen Joe" },
+  { id: "jinhsi", name: "今汐", nameEn: "Jinhsi" },
 ] as const;
 
 export type BuiltinAvatarId = typeof BUILTIN_AVATARS[number]["id"];
+
+// Keep saved presets usable after replacing their artwork and URLs.
+const retiredAvatars: Record<string, BuiltinAvatarId> = {
+  "ink-mountains": "snowy-owl",
+  "jiangnan-bridge": "sea-otter",
+  "hanfu-woman": "maomao",
+  "hanfu-man": "silver-hair",
+  "crane-moon": "cockatiel",
+  "koi": "kingfisher",
+  "panda": "chibi-panda",
+  "moon-rabbit": "lop-rabbit",
+  "celadon-tea": "lovebird",
+  "dunhuang-lotus": "jade-ribbon",
+  "snow-plum": "lilac-beret",
+  "pink-lotus": "march-seventh",
+  "ginger-cat": "orange-tabby",
+  "blue-dragon": "jade-dragon",
+  "starry-peaks": "yellow-hoodie",
+  "ginkgo-temple": "robin",
+  "paper-swallow": "java-sparrow",
+  "porcelain-lotus": "jinhsi",
+  "neon-pavilion": "ellen-joe",
+  "cloud-sunrise": "duckling",
+};
+const builtinAvatarIds = new Set<string>(BUILTIN_AVATARS.map(({ id }) => id));
 
 export function builtinAvatarValue(id: BuiltinAvatarId) {
   return `${BUILTIN_AVATAR_PREFIX}${id}`;
 }
 
+function resolveBuiltinAvatarValue(value?: string | null) {
+  if (!value?.startsWith(BUILTIN_AVATAR_PREFIX)) return null;
+  const id = value.slice(BUILTIN_AVATAR_PREFIX.length);
+  if (builtinAvatarIds.has(id)) return value;
+  return Object.hasOwn(retiredAvatars, id) ? builtinAvatarValue(retiredAvatars[id]) : null;
+}
+
 export function isBuiltinAvatarValue(value?: string | null) {
-  return BUILTIN_AVATARS.some((avatar) => builtinAvatarValue(avatar.id) === value);
+  return resolveBuiltinAvatarValue(value) !== null;
 }
 
 // Map old generated avatars deterministically without rewriting user records.
@@ -51,12 +100,13 @@ export function builtinAvatarForSeed(seed: string | number) {
 }
 
 export function randomBuiltinAvatarValue(exclude?: string | null) {
-  const choices = BUILTIN_AVATARS.filter((avatar) => builtinAvatarValue(avatar.id) !== exclude);
+  const current = resolveBuiltinAvatarValue(exclude);
+  const choices = BUILTIN_AVATARS.filter((avatar) => builtinAvatarValue(avatar.id) !== current);
   return builtinAvatarValue(choices[Math.floor(Math.random() * choices.length)].id);
 }
 
 export function builtinAvatarPath(value?: string | null, fallback?: string | number | null) {
-  const normalized = isBuiltinAvatarValue(value) ? String(value) : builtinAvatarForSeed(avatarSeedFromValue(value, fallback));
+  const normalized = resolveBuiltinAvatarValue(value) ?? builtinAvatarForSeed(avatarSeedFromValue(value, fallback));
   return `/avatars/${normalized.slice(BUILTIN_AVATAR_PREFIX.length)}.webp`;
 }
 
@@ -88,8 +138,8 @@ export function isLegacyAvatarPreset(value?: string | null) {
 
 export function migrateLegacyAvatarValue(value?: string | null, fallback?: string | number | null) {
   const text = String(value || "").trim();
-  if (isBuiltinAvatarValue(text) || (IMAGE_DATA_URL_RE.test(text) && isValidAvatarValue(text))) return text;
-  return builtinAvatarForSeed(avatarSeedFromValue(text, fallback));
+  if (IMAGE_DATA_URL_RE.test(text) && isValidAvatarValue(text)) return text;
+  return resolveBuiltinAvatarValue(text) ?? builtinAvatarForSeed(avatarSeedFromValue(text, fallback));
 }
 
 export function avatarSeedFromValue(value?: string | null, fallback?: string | number | null) {
@@ -125,7 +175,7 @@ export function isValidAvatarValue(value?: string | null) {
 
 export function normalizeAvatarValue(value?: string | null) {
   const text = String(value || "").trim();
-  return isValidAvatarValue(text) ? text : null;
+  return resolveBuiltinAvatarValue(text) ?? (isValidAvatarValue(text) ? text : null);
 }
 
 export function isValidBrandLogoValue(value?: string | null) {

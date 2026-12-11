@@ -832,12 +832,20 @@ function ensureSqliteSchema(sqlite: Database.Database) {
     const columns = table.columns.map((column) => columnSql("sqlite", column)).filter(Boolean);
     const unique = (table.unique || []).map((cols) => `UNIQUE (${cols.map((col) => quote("sqlite", col)).join(", ")})`);
     sqlite.exec(`CREATE TABLE IF NOT EXISTS ${quote("sqlite", table.name)} (${[...columns, ...unique].join(", ")})`);
+    const readColumnNames = () => new Set(
+      (sqlite.prepare(`PRAGMA table_info(${quote("sqlite", table.name)})`).all() as { name: string }[])
+        .map((column) => column.name),
+    );
+    const existingColumns = readColumnNames();
     for (const column of table.columns) {
-      if (column.type === "id") continue;
+      if (column.type === "id" || existingColumns.has(column.name)) continue;
       try {
         sqlite.exec(`ALTER TABLE ${quote("sqlite", table.name)} ADD COLUMN ${columnSql("sqlite", column, true)}`);
-      } catch {
-        // Column already exists.
+      } catch (error) {
+        // Another panel process may have added the same column after inspection.
+        if (!readColumnNames().has(column.name)) {
+          throw new Error(`SQLite schema upgrade failed for ${table.name}.${column.name}`, { cause: error });
+        }
       }
     }
     for (const cols of [...(table.indexes || []), ...(table.unique || [])]) {

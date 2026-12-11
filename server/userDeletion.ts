@@ -2,7 +2,8 @@ import { and, eq, isNull } from "drizzle-orm";
 import { forwardRules, paymentOrders } from "../drizzle/schema";
 import * as db from "./db";
 import { pushAgentRefresh } from "./agentEvents";
-import { executeRaw, getDatabaseKind, getDb, nowDate, queryRaw, quoteDbIdentifier as q, withDatabaseTransaction } from "./dbRuntime";
+import { afterDatabaseCommit, executeRaw, getDatabaseKind, getDb, nowDate, queryRaw, quoteDbIdentifier as q, withDatabaseTransaction } from "./dbRuntime";
+import { invalidateAgentAuthTokenCandidates } from "./repositories/tokenRepository";
 import { withTrafficBillingUserLock } from "./keyedTaskLock";
 import { clearLinkAccessScopeCache } from "./linkAccessView";
 import { pushTunnelEndpointRefresh } from "./routers/helpers";
@@ -13,7 +14,10 @@ const userRecords = [
   "user_traffic_addons", "announcement_reads", "support_ticket_reads", "forward_tests",
   "traffic_billing_usage", "traffic_billing_rule_usage", "traffic_stat_buckets", "forward_rule_traffic_counters", "user_traffic_counters",
   "operations_traffic_daily", "operations_source_daily",
+  "agent_tokens",
 ] as const;
+
+const ownedResources = ["hosts", "tunnels", "forward_groups", "host_groups", "host_probe_services"] as const;
 
 export async function deleteAccountWithRecords(userId: number) {
   const endpoints = await withTrafficBillingUserLock(userId, () => withDatabaseTransaction(async () => {
@@ -22,6 +26,11 @@ export async function deleteAccountWithRecords(userId: number) {
     const lock = getDatabaseKind() === "sqlite" ? "" : " FOR UPDATE";
     const [owner] = await queryRaw(`SELECT ${q("id")} FROM ${q("users")} WHERE ${q("id")} = ?${lock}`, [userId]);
     if (!owner) return [];
+
+    for (const table of ownedResources) {
+      const [resource] = await queryRaw(`SELECT ${q("id")} FROM ${q(table)} WHERE ${q("userId")} = ? LIMIT 1`, [userId]);
+      if (resource) throw new Error("该账户仍拥有主机、隧道、转发组、主机组或探针服务，请先转移或删除这些资源");
+    }
 
     const rules: { id: number; hostId: number; tunnelId: number | null; pendingDelete: boolean }[] = await connection.select({ id: forwardRules.id, hostId: forwardRules.hostId, tunnelId: forwardRules.tunnelId, pendingDelete: forwardRules.pendingDelete })
       .from(forwardRules).where(eq(forwardRules.userId, userId));
@@ -51,6 +60,7 @@ export async function deleteAccountWithRecords(userId: number) {
 
     await db.deleteUserPermissions(userId);
     await db.deleteUser(userId);
+    await afterDatabaseCommit(invalidateAgentAuthTokenCandidates);
     return rules;
   }, { retryConflicts: true }));
 

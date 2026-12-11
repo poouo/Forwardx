@@ -40,11 +40,19 @@ test("account deletion removes the owner's visible data and retains stop actions
     await insert("user_host_permissions", { userId: 2, hostId: 1 });
     await insert("balance_transactions", { userId: 2, type: "purchase", amountCents: -100, balanceAfterCents: 0 });
     await insert("payment_orders", { userId: 2, planId: 1, stockReserved: true, outTradeNo: "ACCOUNT-DELETE", subject: "pending", amountCents: 100, status: "pending", orderType: "plan", provider: "stripe", paymentType: "stripe" });
+    const ownedHost = await insert("hosts", { userId: 2, name: "owned", ip: "192.0.2.20" });
+    await insert("agent_tokens", { userId: 2, token: "test-owned-account-token" });
+    await insert("agent_tokens", { userId: 3, token: "test-retained-account-token" });
 
     const caller = usersRouter.createCaller({ user: { id: 1, username: "admin", role: "admin", accountEnabled: true }, req: { headers: {} }, res: {} } as any);
     await assert.rejects(() => caller.delete({ userId: 1 }), /不能删除当前登录账户/);
+    await assert.rejects(() => caller.delete({ userId: 2 }), /请先转移或删除这些资源/);
+    assert.ok(await db.getUserById(2));
+    assert.deepEqual(await runtime.queryRaw('SELECT "userId" FROM "agent_tokens" ORDER BY "userId"'), [{ userId: 2 }, { userId: 3 }]);
+    await runtime.executeRaw('UPDATE "hosts" SET "userId" = 1 WHERE "id" = ?', [ownedHost]);
     assert.deepEqual(await caller.delete({ userId: 2 }), { success: true });
     assert.equal(await db.getUserById(2), undefined);
+    assert.deepEqual(await runtime.queryRaw('SELECT "userId" FROM "agent_tokens"'), [{ userId: 3 }]);
     await assert.rejects(() => db.createForwardRule({ ...rule, userId: 2, sourcePort: 12002 }), /用户不存在/);
     assert.equal(await db.getUserSubscriptionById(subscriptionId), undefined);
     assert.deepEqual((await db.getForwardRules()).map((row: any) => row.id), [keptRule]);

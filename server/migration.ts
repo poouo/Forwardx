@@ -248,12 +248,12 @@ export async function exportMigrationSnapshot(
   await connectDatabase();
   await ensureDatabaseSchema();
   const dataScope = normalizePanelMigrationScope(options.dataScope);
+  const consistent = options.consistent !== false;
   const tables: MigrationSnapshot["tables"] = {};
   const includedTables = MIGRATION_TABLES.filter((table) => (
     dataScope !== "essential" || !ESSENTIAL_MIGRATION_OMITTED_TABLES.has(table)
   ));
   const readTables = async () => {
-    if (options.consistent && getDatabaseKind() === "postgresql") await executeRaw("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
     const financialTables = new Set<string>(AFFILIATE_TABLES);
     const financialRows = new Map<string, Record<string, any>[]>();
     for (let index = 0; index < includedTables.length; index += 1) {
@@ -264,16 +264,15 @@ export async function exportMigrationSnapshot(
         // Even lightweight/live backups must read wallets, reservations and
         // their ledger at one point in time, not on opposite sides of a payout.
         await withDatabaseTransaction(async () => {
-          if (!options.consistent && getDatabaseKind() === "postgresql") await executeRaw("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
           for (const financialTable of AFFILIATE_TABLES) financialRows.set(financialTable, await queryRaw(`SELECT * FROM ${quote(financialTable)}`));
-        });
+        }, { repeatableRead: true });
       }
       const rows = financialRows.get(table) || await queryRaw(`SELECT * FROM ${quote(table)}`);
       tables[table] = rows;
       options.onProgress?.({ table, tableIndex, tableTotal: includedTables.length, status: "complete", rowCount: rows.length });
     }
   };
-  if (options.consistent) await withDatabaseTransaction(readTables);
+  if (consistent) await withDatabaseTransaction(readTables, { repeatableRead: true });
   else await readTables();
   return { version: 1, exportedAt: Date.now(), appVersion: APP_VERSION, sourcePanelUrl, dataScope, tables };
 }
@@ -1857,7 +1856,7 @@ async function syncPostgresqlSequences() {
     await executeRaw(
       `SELECT setval(pg_get_serial_sequence(?, 'id')::regclass, GREATEST(${maxId}, 1), ${maxId} > 0)`,
       [table],
-    ).catch(() => undefined);
+    ).catch((error) => { throw new Error(`PostgreSQL sequence synchronization failed for ${table}`, { cause: error }); });
   }
 }
 
@@ -2215,7 +2214,7 @@ export async function announcePanelMigration(
         }
       }
       await requestHostAgentUpgrade(Number(host.id), targetVersion);
-      pushAgentUpgrade(Number(host.id), targetVersion, normalized);
+      await pushAgentUpgrade(Number(host.id), targetVersion, normalized);
     }));
   }
   return { hostCount: hosts.length, panelUrl: normalized };

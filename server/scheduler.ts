@@ -35,7 +35,7 @@ import {
   selfTestSweepActivity,
   startSelfTestSweepTimer,
 } from "./selfTestTiming";
-import { billingMonthlyBoundary, billingStartOfCalendarDay } from "@shared/billingTime";
+import { BILLING_TIME_ZONE, billingCalendarDayKey, billingMonthlyBoundary, billingStartOfCalendarDay } from "@shared/billingTime";
 import { expireStalePendingOrders, recoverStaleProcessingPaymentOrders, reconcilePendingPaymentOrders } from "./payment";
 import { settleAffiliateCommissions } from "./repositories/affiliateRepository";
 
@@ -106,14 +106,21 @@ async function runMonthlyTrafficReset() {
       console.log(`[Scheduler] Monthly traffic reset: ${usersToReset.length} user(s) reset`);
     }
 
-    const hostsToReset = await db.getHostsForTrafficAutoReset(new Date());
+    const resetAt = new Date();
+    const hostsToReset = await db.getHostsForTrafficAutoReset(resetAt);
+    let resetHostCount = 0;
     for (const host of hostsToReset as any[]) {
-      await db.resetHostTraffic(Number(host.id));
-      await db.markHostTrafficReset(Number(host.id));
+      const reset = await db.withDatabaseTransaction(async () => {
+        if (!await db.claimHostTrafficAutoReset(Number(host.id), resetAt)) return false;
+        await db.resetHostTraffic(Number(host.id));
+        return true;
+      }, { retryConflicts: true });
+      if (!reset) continue;
+      resetHostCount++;
       console.log(`[Scheduler] Auto-reset host traffic for host ${host.id} (${host.name})`);
     }
-    if (hostsToReset.length > 0) {
-      console.log(`[Scheduler] Monthly host traffic reset: ${hostsToReset.length} host(s) reset`);
+    if (resetHostCount > 0) {
+      console.log(`[Scheduler] Monthly host traffic reset: ${resetHostCount} host(s) reset`);
     }
 
     const recharged = await db.rechargeSubscriptionTrafficCycles();
@@ -381,7 +388,7 @@ async function runTcpingCleanup() {
 }
 
 function dayKey(prefix: string, userId: number) {
-  return `${prefix}:${userId}:${new Date().toISOString().slice(0, 10)}`;
+  return `${prefix}:${userId}:${billingCalendarDayKey(new Date())}`;
 }
 
 async function runEmailReminders() {
@@ -425,7 +432,7 @@ async function runTelegramReminders() {
               "ForwardX 到期提醒",
               "",
               `你的套餐将在 ${daysLeft} 天后到期。`,
-              `到期时间：${new Date(user.expiresAt).toLocaleDateString("zh-CN")}`,
+              `到期时间：${new Date(user.expiresAt).toLocaleDateString("zh-CN", { timeZone: BILLING_TIME_ZONE })}`,
               "请及时续费或联系管理员。",
             ].join("\n"),
           );
@@ -510,7 +517,7 @@ async function runTelegramReminders() {
           "",
           `主机：${escapeHtmlLocal(host.name || `#${host.id}`)}`,
           `剩余：${daysLeft} 天`,
-          `到期时间：${new Date(host.stoppedAt).toLocaleDateString("zh-CN")}`,
+          `到期时间：${new Date(host.stoppedAt).toLocaleDateString("zh-CN", { timeZone: BILLING_TIME_ZONE })}`,
           "请及时续费或联系管理员。",
         ].join("\n"),
       );

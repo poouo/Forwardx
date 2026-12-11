@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/hex"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -11,6 +13,25 @@ func selfUpgrade(cfg Config, up *agentUpgrade) {
 	if isLegacyPanelMigrationUpgrade(up) {
 		handleLegacyPanelMigrationUpgrade(cfg, up)
 		return
+	}
+	panel := strings.TrimRight(up.PanelURL, "/")
+	if panel == "" {
+		panel = currentPanelURL(cfg)
+	}
+	parsedPanel, err := url.Parse(panel)
+	hash := strings.TrimSpace(up.InstallerSHA256)
+	checksum, hashErr := hex.DecodeString(hash)
+	if err != nil || parsedPanel.Hostname() == "" || (parsedPanel.Scheme != "https" && parsedPanel.Scheme != "http") || (hash != "" && (hashErr != nil || len(checksum) != 32)) || (hash == "" && parsedPanel.Scheme != "https") {
+		logf("self-upgrade rejected: use an authenticated installer checksum or an HTTPS panel")
+		return
+	}
+	installPath := "/api/agent/install.sh"
+	protocols := "=https"
+	verifyInstaller := ""
+	if hash != "" {
+		installPath += "?mode=upgrade"
+		protocols = "=http,https"
+		verifyInstaller = fmt.Sprintf(`if ! printf '%%s  %%s\n' %s "$tmp" | sha256sum -c >/dev/null 2>&1; then upgrade_log checksum-failed; exit 1; fi; `, shellQuote(hash))
 	}
 	now := time.Now()
 	if !atomic.CompareAndSwapInt32(&upgradeStarted, 0, 1) {
@@ -24,10 +45,6 @@ func selfUpgrade(cfg Config, up *agentUpgrade) {
 	} else {
 		atomic.StoreInt64(&upgradeStartedAt, now.Unix())
 	}
-	panel := strings.TrimRight(up.PanelURL, "/")
-	if panel == "" {
-		panel = currentPanelURL(cfg)
-	}
 	releaseVersion := strings.TrimSpace(up.ReleaseVersion)
 	installEnv := fmt.Sprintf("PANEL_URL=%s", shellQuote(panel))
 	if releaseVersion != "" {
@@ -37,7 +54,7 @@ func selfUpgrade(cfg Config, up *agentUpgrade) {
 	// reads the existing token from config.json, so it never needs to appear in
 	// argv or shell history. A filesystem lock also covers duplicate upgrade
 	// requests delivered to separate agent processes.
-	installURL := shellQuote(panel + "/api/agent/install.sh")
+	installURL := shellQuote(panel + installPath)
 	// The installer runs asynchronously after the launcher exits. Keep a small
 	// stage record in the normal Agent log and the installer output in a
 	// separate file, so failures remain diagnosable even when systemd-run is
@@ -45,7 +62,7 @@ func selfUpgrade(cfg Config, up *agentUpgrade) {
 	upgradeTarget := shellQuote(strings.TrimSpace(up.TargetVersion))
 	upgradeRelease := shellQuote(releaseVersion)
 	upgradeLogPath := shellQuote(agentLogDir + "/agent-upgrade.log")
-	upgradeCmd := fmt.Sprintf(`sleep 1; upgrade_log(){ stage="$1"; shift; printf '%%s self-upgrade stage=%%s target=%%s release=%%s %%s\n' "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" "$stage" %s %s "$*" >> %s 2>/dev/null || true; }; lock=/var/lock/forwardx-agent-upgrade; if ! mkdir -p /var/lock || ! mkdir "$lock" 2>/dev/null; then upgrade_log lock-skipped; exit 0; fi; upgrade_log lock-acquired; tmp=$(mktemp /tmp/forwardx-agent-upgrade.XXXXXX) || { upgrade_log temp-file-failed; exit 1; }; cleanup(){ rm -f "$tmp"; rmdir "$lock" 2>/dev/null || true; }; trap cleanup EXIT; if ! curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 %s -o "$tmp"; then upgrade_log download-failed; exit 1; fi; upgrade_log download-ok; if ! bash -n "$tmp"; then upgrade_log syntax-check-failed; exit 1; fi; upgrade_log syntax-check-ok; env %s bash "$tmp" upgrade >> %s 2>&1; status=$?; upgrade_log installer-finished exit=$status; exit $status`, upgradeTarget, upgradeRelease, upgradeLogPath, installURL, installEnv, upgradeLogPath)
+	upgradeCmd := fmt.Sprintf(`sleep 1; upgrade_log(){ stage="$1"; shift; printf '%%s self-upgrade stage=%%s target=%%s release=%%s %%s\n' "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" "$stage" %s %s "$*" >> %s 2>/dev/null || true; }; lock=/var/lock/forwardx-agent-upgrade; if ! mkdir -p /var/lock || ! mkdir "$lock" 2>/dev/null; then upgrade_log lock-skipped; exit 0; fi; upgrade_log lock-acquired; tmp=$(mktemp /tmp/forwardx-agent-upgrade.XXXXXX) || { upgrade_log temp-file-failed; exit 1; }; cleanup(){ rm -f "$tmp"; rmdir "$lock" 2>/dev/null || true; }; trap cleanup EXIT; if ! curl -fsSL --proto %s --proto-redir '=https' --connect-timeout 15 --speed-limit 1024 --speed-time 60 %s -o "$tmp"; then upgrade_log download-failed; exit 1; fi; upgrade_log download-ok; %sif ! bash -n "$tmp"; then upgrade_log syntax-check-failed; exit 1; fi; upgrade_log syntax-check-ok; env %s bash "$tmp" upgrade >> %s 2>&1; status=$?; upgrade_log installer-finished exit=$status; exit $status`, upgradeTarget, upgradeRelease, upgradeLogPath, shellQuote(protocols), installURL, verifyInstaller, installEnv, upgradeLogPath)
 	// systemd-run does not inherit the Agent's environment. Read the protected
 	// config inside the new task; never put proxy credentials in its command line.
 	upgradeCmd = agentUpgradeProxySetup(activeConfigPath) + upgradeCmd

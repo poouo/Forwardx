@@ -3,9 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
-import { generateInstallScript } from "./agentInstallScripts";
+import { agentUpgradeInstaller, generateInstallScript } from "./agentInstallScripts";
 import { hardenManagedServiceUnit } from "./agentActionCommands";
 
 function scriptSection(script: string, start: string, end: string) {
@@ -239,7 +240,7 @@ test("Agent upgrade atomically normalizes config before replacing and restarting
   const runtimeIndex = upgrade.indexOf("if ! install_runtime; then");
   const configIndex = upgrade.indexOf("if ! normalize_upgrade_agent_config; then");
   const serviceIndex = upgrade.indexOf("    write_agent_service");
-  const restartIndex = upgrade.indexOf("    start_agent_service");
+  const restartIndex = upgrade.indexOf("\n    start_agent_service || return 1");
   const registerIndex = upgrade.indexOf("    if ! register_agent_once; then");
 
   assert.ok(runtimeIndex >= 0, "upgrade must finish runtime dependencies before config normalization");
@@ -259,6 +260,8 @@ test("Agent binary downloads fail when the downloaded file cannot be installed",
   assert.match(script, /MAGIC="\$\(od -An -tx1 -N4/);
   assert.match(script, /MACHINE="\$\(od -An -tx1 -j18 -N2/);
   assert.match(downloader, /elf_binary_healthy "\$TMP_FILE"/);
+  assert.match(downloader, /verify_release_binary "\$URL" "\$TMP_FILE"/);
+  assert.ok(downloader.indexOf('verify_release_binary "$URL" "$TMP_FILE"') < downloader.indexOf('mv -f "$TMP_FILE" "$DST"'));
   assert.match(downloader, /不是当前主机可执行的 ELF 二进制/);
   assert.match(downloader, /TMP_FILE=\"\" STATUS_FILE=\"\"/);
   assert.match(downloader, /mktemp "\$\{DST\}\.tmp\.XXXXXX"/);
@@ -266,6 +269,15 @@ test("Agent binary downloads fail when the downloaded file cannot be installed",
   assert.doesNotMatch(downloader, /install -m 0755 "\$\{DST\}\.tmp" "\$DST"/);
   assert.match(downloader, /echo "\[警告\] \$LABEL 安装失败: \$DST"/);
   assert.match(downloader, /return 1/);
+});
+
+test("the Agent upgrade checksum covers the exact installer and keeps existing migration state", () => {
+  const settings = { githubAcceleratorEnabled: "true", githubAcceleratorUrl: "https://mirror.example.com" };
+  const { script, sha256 } = agentUpgradeInstaller(settings);
+  assert.equal(sha256, createHash("sha256").update(script).digest("hex"));
+  assert.equal(agentUpgradeInstaller(settings).sha256, sha256);
+  assert.match(script, /PRESERVE_MIGRATION_STATE="true"/);
+  assert.notEqual(agentUpgradeInstaller({ ...settings, agentPreferPanelInstall: "true" }).sha256, sha256);
 });
 
 test("iperf3 is optional and cannot abort Agent installation", () => {
@@ -295,9 +307,10 @@ test("Agent upgrade config normalization preserves unknown fields and applies mi
   assert.match(normalizer, /SOURCE="\$CONFIG_DIR\/config\.json"/);
   assert.match(normalizer, /SOURCE="\$LEGACY_CONFIG_DIR\/config\.json"/);
   assert.match(normalizer, /mktemp "\$CONFIG_DIR\/config\.json\.tmp\.XXXXXX"/);
-  assert.match(normalizer, /if ! jq -e /);
-  assert.match(normalizer, /if ! jq -n -e /);
-  assert.match(normalizer, /\.panelUrl = \$panelUrl \| \.token = \$token \| \.interval = 30/);
+  assert.match(normalizer, /if ! FORWARDX_INSTALL_AGENT_TOKEN="\$AGENT_TOKEN" jq -e /);
+  assert.match(normalizer, /if ! FORWARDX_INSTALL_AGENT_TOKEN="\$AGENT_TOKEN" jq -n -e /);
+  assert.match(normalizer, /\.panelUrl = \$panelUrl \| \.token = env\.FORWARDX_INSTALL_AGENT_TOKEN \| \.interval = 30/);
+  assert.doesNotMatch(normalizer, /--arg token /);
   assert.match(normalizer, /\.migrationFallbackPanelUrl = \$fallback/);
   assert.match(normalizer, /del\(\.migrationFallbackPanelUrl, \.panelMigrationId, \.panelMigrationStartedAt\)/);
   assert.doesNotMatch(normalizer, /\{\s*panelUrl\s*:/);

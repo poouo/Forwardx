@@ -595,6 +595,7 @@ export function LinkSpeedTestButton({
                       />
                       <YAxis width={52} tick={{ fontSize: 11 }} />
                       <Tooltip
+                        contentStyle={{ backgroundColor: "var(--card)", color: "var(--card-foreground)", borderColor: "var(--border)" }}
                         labelFormatter={(v) => `${v}s`}
                         formatter={(v: number, key: string) => [
                           rate(v),

@@ -334,6 +334,7 @@ test("local release downloads reject an accelerator HTTP 200 error page and fall
     args: ["upgrade", "--github-accelerator=https://mirror.example.com"],
     body: `
 resolve_github_accelerator
+tar -czf "$OUTPUT_FILE.fixture" --files-from /dev/null
 curl() {
   local output=""
   local url=""
@@ -352,12 +353,13 @@ curl() {
   done
   printf '%s\\n' "$url" >> "$CALL_LOG"
   case "$url" in
+    https://github.com/*.tar.gz.sha256) printf '%s  %s\\n' "$(sha256sum "$OUTPUT_FILE.fixture" | cut -d ' ' -f1)" forwardx-panel-v9.8.7.tar.gz > "$output"; printf '200'; return 0 ;;
     "$GITHUB_ACCELERATOR_URL"/*) printf '<html>mirror error</html>' > "$output"; printf '200'; return 0 ;;
-    https://github.com/*) tar -czf "$output" --files-from /dev/null; printf '200'; return 0 ;;
+    https://github.com/*) cp "$OUTPUT_FILE.fixture" "$output"; printf '200'; return 0 ;;
     *) printf '000'; return 22 ;;
   esac
 }
-code="$(download_github_archive 'https://github.com/poouo/Forwardx/releases/download/v9.8.7/forwardx-panel-v9.8.7.tar.gz' "$OUTPUT_FILE")"
+code="$(download_github_archive 'https://github.com/poouo/Forwardx/releases/download/v9.8.7/forwardx-panel-v9.8.7.tar.gz' "$OUTPUT_FILE" 9.8.7)"
 printf 'CODE=%s\\n' "$code"
 `,
   });
@@ -365,6 +367,7 @@ printf 'CODE=%s\\n' "$code"
   assert.equal(result.stdout.trim(), "CODE=200");
   assert.notEqual(result.output, "<html>mirror error</html>");
   assert.deepEqual(result.calls, [
+    "https://github.com/poouo/Forwardx/releases/download/v9.8.7/forwardx-panel-v9.8.7.tar.gz.sha256",
     "https://mirror.example.com/https://github.com/poouo/Forwardx/releases/download/v9.8.7/forwardx-panel-v9.8.7.tar.gz",
     "https://github.com/poouo/Forwardx/releases/download/v9.8.7/forwardx-panel-v9.8.7.tar.gz",
   ]);

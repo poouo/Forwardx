@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { before, after, test } from "node:test";
 import fs from "node:fs";
 import os from "node:os";
@@ -91,13 +93,14 @@ test("bound installation tokens select the same per-host URL", async () => {
   assert.equal((await tokens.getInstallToken({ id })).agentPanelUrl, "");
 });
 
-test("full and busy heartbeats send host override and switch back to global when disabled", async () => {
+test("heartbeats preserve host panel URL overrides and upgrade delivery matches the served installer", async () => {
   const app = express();
   app.use(express.json());
   const heartbeat = express.Router();
   heartbeat.use((req: any, _res, next) => { req.agentToken = "host-install-token"; next(); });
   (await import("./agentHeartbeatRoute")).registerAgentHeartbeatRoute(heartbeat);
   app.use(heartbeat);
+  app.use((await import("./agentRoutes")).agentRouter);
   server = await new Promise(resolve => { const listening = app.listen(0, "127.0.0.1", () => resolve(listening)); });
   const base = `http://127.0.0.1:${(server!.address() as any).port}`;
   for (const enabled of [true, false]) {
@@ -107,6 +110,45 @@ test("full and busy heartbeats send host override and switch back to global when
       assert.equal(response.status, 200, await response.clone().text());
       assert.equal((await response.json()).panelUrl, enabled ? "https://install.example.com:8443" : "https://global.example.com");
     }
+  }
+
+  await hosts.requestHostAgentUpgrade(1, "2.2.218", "2.3.308");
+  try {
+    const response = await fetch(`${base}/api/agent/heartbeat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ busy: false, forceReconcile: true, agentVersion: "2.2.207" }),
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    const { agentUpgrade } = await response.json();
+    assert.ok(agentUpgrade, "full heartbeat should include the queued upgrade");
+    assert.equal(agentUpgrade.targetVersion, "2.2.218");
+
+    const installer = await fetch(`${base}/api/agent/install.sh?mode=upgrade`);
+    assert.equal(installer.status, 200);
+    assert.equal(installer.headers.get("cache-control"), "no-store");
+    const sha256 = createHash("sha256").update(Buffer.from(await installer.arrayBuffer())).digest("hex");
+    assert.equal(agentUpgrade.installerSha256, sha256);
+
+    const frames: string[] = [];
+    const eventResponse = Object.assign(new EventEmitter(), {
+      write(frame: string) { frames.push(frame); return true; },
+      end() {},
+    });
+    const { pushAgentUpgrade, registerAgentEventClient } = await import("./agentEvents");
+    const stream = registerAgentEventClient(1, "host-install-token", eventResponse as any);
+    try {
+      assert.equal(await pushAgentUpgrade(1, "2.2.218", agentUpgrade.panelUrl, "2.3.308"), true);
+      const envelope = JSON.parse(frames[0].split("data: ")[1]);
+      const { decryptPayload } = await import("./agentCrypto");
+      const event = decryptPayload(envelope, "host-install-token") as { type: string; data: { installerSha256: string } };
+      assert.equal(event.type, "agent-upgrade");
+      assert.equal(event.data.installerSha256, sha256);
+    } finally {
+      stream.close();
+    }
+  } finally {
+    await hosts.clearHostAgentUpgradeRequest(1);
   }
 });
 

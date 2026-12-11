@@ -4,7 +4,7 @@ import { t } from "@/i18n";
 import { trpc } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
 import { hostAddressOptions } from "@shared/hostAddresses";
-import { STREAM_UNLOCK_PROVIDER_CATALOG } from "@shared/streamUnlock";
+import { STREAM_UNLOCK_PROBE_VERSION, STREAM_UNLOCK_PROVIDER_CATALOG } from "@shared/streamUnlock";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import StreamProviderLogo from "./StreamProviderLogo";
@@ -33,6 +33,9 @@ type StreamUnlockResult = {
   country?: string | null;
   family?: string | null;
   detail?: string | null;
+  evidence?: string | null;
+  regionSource?: "platform" | "edge" | "market" | null;
+  latencyMs?: number | null;
 };
 
 type DnsResult = {
@@ -49,6 +52,7 @@ type ProviderDisplay = {
   regions: string[];
   dnsMode: string | undefined;
   detail: string;
+  regionDetail: string;
 };
 
 const DNS_PROVIDER_BY_DOMAIN: Record<string, string> = {
@@ -98,7 +102,7 @@ function accessibleStatus(status: string) {
 
 function statusLabel(status: string, availabilityOnly: boolean) {
   if (availabilityOnly) {
-    if (accessibleStatus(status)) return t("服务开放");
+    if (accessibleStatus(status)) return t("检测可用");
     if (status === "blocked" || status === "no") return t("地区未开放");
   }
   switch (status) {
@@ -207,12 +211,20 @@ function HostStreamUnlockDialogContent({ host, onOpenChange }: HostStreamUnlockD
       status,
       regions,
       dnsMode,
-      detail: [latest?.detail, !legacyDns && dns?.detail].filter(Boolean).join("\n"),
+      detail: [latest?.detail, latest?.latencyMs == null ? null : `${latest.latencyMs} ms`, !legacyDns && dns?.detail].filter(Boolean).join("\n"),
+      regionDetail: latest?.regionSource === "edge" || latest?.evidence?.includes("platform edge request country")
+        ? t("平台边缘节点识别的出口地区")
+        : latest?.regionSource === "market" ? t("平台商店地区") : "",
     };
   }), [familyDnsResults, familyProviderResults, legacyDns]);
 
   const hasPreviousResult = providerResults.length > 0 || dnsResults.length > 0 || Boolean(payload?.checkedAt || payload?.finishedAt || payload?.error);
-  const taskError = startMutation.error?.message || statusQuery.error?.message || payload?.error;
+  const taskError = startMutation.error?.message || statusQuery.error?.message || (payload?.error ? t(payload.error) : "");
+  const checkedAt = payload.finishedAt && new Date(payload.finishedAt);
+  const checkedTime = checkedAt && Number.isFinite(checkedAt.getTime()) ? checkedAt.toLocaleString() : "";
+  const oldProbe = checkedTime && payload.probeVersion !== STREAM_UNLOCK_PROBE_VERSION;
+  const exitIp = activeFamily === "ipv4" ? payload.exitIPv4 : payload.exitIPv6;
+  const testedFamily = payload.family === activeFamily || payload.family === "both";
 
   const startDetection = () => {
     if (!hostId || startMutation.isPending || running) return;
@@ -241,6 +253,16 @@ function HostStreamUnlockDialogContent({ host, onOpenChange }: HostStreamUnlockD
                   {running ? t("正在检测中") : t("尚未进行检测")}
                 </p>
               )}
+              {checkedTime && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {t("检测时间 {0} · 探针 v{1}", [checkedTime, payload.probeVersion || "1"])}
+                </p>
+              )}
+              {testedFamily && (exitIp || checkedTime) && (
+                <p className="mt-1 break-all text-xs text-muted-foreground">
+                  {exitIp ? t("{0} 出口 IP {1}", [activeFamily.toUpperCase(), exitIp]) : t("{0} 出口 IP 未知", [activeFamily.toUpperCase()])}
+                </p>
+              )}
             </div>
             <Button className="shrink-0 gap-2" onClick={startDetection} disabled={!host?.isOnline || running || startMutation.isPending}>
               {running || startMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
@@ -250,6 +272,7 @@ function HostStreamUnlockDialogContent({ host, onOpenChange }: HostStreamUnlockD
 
           {!host?.isOnline && <p className="text-sm text-amber-600 dark:text-amber-400">{t("主机当前离线，Agent 上线后才能开始检测")}</p>}
           {taskError && <p className="text-sm text-destructive">{taskError}</p>}
+          {oldProbe && <p className="text-sm text-muted-foreground">{t("此结果由旧版探针生成，建议重新检测")}</p>}
           <div className="flex justify-end">
             <div role="group" aria-label={t("IP 版本")} className="inline-flex items-center rounded-md border bg-muted/40 p-0.5">
               {(["ipv4", "ipv6"] as const).map((family) => (
@@ -297,15 +320,14 @@ function ProviderResultRow({ item, checking }: { item: ProviderDisplay; checking
     : item.dnsMode === "dns_region_override" ? t("DNS 换区")
     : item.dnsMode === "smart_dns_suspected" ? t("疑似 DNS")
     : null;
-  const status = dnsLabel ? item.dnsMode : item.status;
-  const label = dnsLabel ?? (item.status ? statusLabel(item.status, item.provider.availabilityOnly) : checking ? t("检测中") : null);
+  const label = item.status ? statusLabel(item.status, item.provider.availabilityOnly) : checking ? t("检测中") : null;
 
   return (
     <div className="flex min-w-0 items-center gap-2.5 rounded-md border bg-card/50 px-2.5 py-2">
       <StreamProviderLogo providerId={item.provider.id} className="h-8 w-8 rounded-sm p-1.5" />
       <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_42px_82px] items-center gap-1.5">
         <span className="min-w-0 truncate text-sm font-medium" title={item.provider.name}>{item.provider.name}</span>
-        <span className="flex w-[42px] items-center justify-center gap-1 text-[11px] text-muted-foreground" title={item.regions.join(", ")}>
+        <span className="flex w-[42px] items-center justify-center gap-1 text-[11px] text-muted-foreground" title={[item.regions.join(", "), item.regionDetail].filter(Boolean).join(" · ")}>
           {item.regions.slice(0, 1).map((region) => (
             <span key={region} className="inline-flex min-w-0 items-center justify-center gap-1">
               <img
@@ -323,10 +345,13 @@ function ProviderResultRow({ item, checking }: { item: ProviderDisplay; checking
           ))}
         </span>
         {label ? (
-          <Badge variant="outline" title={item.detail || undefined} className={cn("w-[82px] justify-center gap-1 whitespace-nowrap text-[11px]", statusClass(status || "unknown"))}>
+          <div className="flex flex-col gap-1">
+          <Badge variant="outline" title={item.detail || undefined} className={cn("w-[82px] justify-center gap-1 whitespace-nowrap text-[11px]", statusClass(item.status || "unknown"))}>
             {checking && <Loader2 className="h-3 w-3 animate-spin" />}
             {label}
           </Badge>
+          {dnsLabel && <Badge variant="outline" title={item.detail || undefined} className={cn("w-[82px] justify-center whitespace-nowrap text-[11px]", statusClass(item.dnsMode || "unknown"))}>{dnsLabel}</Badge>}
+          </div>
         ) : (
           <span aria-hidden="true" className="h-6 w-[82px] shrink-0" />
         )}

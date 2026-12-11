@@ -65,11 +65,15 @@ export function resolveRequestPanelUrl(req: Request, configuredPanelUrl = ""): s
   const configured = normalizePanelUrl(configuredPanelUrl);
   if (configured) return configured;
 
-  const proto = forwardedProto(req);
-  const host = forwardedHost(req);
+  const trustProxy = req.app?.get("trust proxy fn") as ((address: string, hop: number) => boolean) | undefined;
+  const peer = req.socket?.remoteAddress;
+  const fromTrustedProxy = Boolean(peer && trustProxy?.(peer, 0));
+  const proto = fromTrustedProxy ? forwardedProto(req) : (req.protocol === "https" ? "https" : "http");
+  const host = fromTrustedProxy ? forwardedHost(req) : (req.get("host") || "");
+  if (/[\s/?#\\@]/.test(host)) return "";
   if (!host) return "";
 
-  const forwardedPort = firstHeaderValue(req.headers["x-forwarded-port"]);
+  const forwardedPort = fromTrustedProxy ? firstHeaderValue(req.headers["x-forwarded-port"]) : "";
   const validForwardedPort = /^\d{1,5}$/.test(forwardedPort) && Number(forwardedPort) > 0 && Number(forwardedPort) <= 65535
     ? forwardedPort
     : "";
@@ -78,7 +82,7 @@ export function resolveRequestPanelUrl(req: Request, configuredPanelUrl = ""): s
   const hostWithPort = !hasPort && validForwardedPort && !defaultPort ? `${host}:${validForwardedPort}` : host;
   try {
     const url = new URL(`${proto}://${hostWithPort}`);
-    url.pathname = forwardedPrefix(req) || "/";
+    url.pathname = (fromTrustedProxy && forwardedPrefix(req)) || "/";
     return normalizePanelUrl(url.toString());
   } catch {
     return "";
