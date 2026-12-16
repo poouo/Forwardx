@@ -1,3 +1,4 @@
+import { isAdminManagedRule } from "@shared/ruleLimits";
 import { t as translateText } from "@/i18n";
 import {
   FORWARD_TYPES,
@@ -7,7 +8,7 @@ import {
 import { z } from "zod";
 
 export const RULE_TRANSFER_FILE_KIND = "forwardx.forward-rules";
-export const RULE_TRANSFER_FILE_VERSION = 1;
+export const RULE_TRANSFER_FILE_VERSION = 2;
 export const RULE_TRANSFER_MAX_IMPORT_COUNT = 500;
 export const RULE_TRANSFER_MAX_FILE_SIZE = 5 * 1024 * 1024;
 export const RULE_IMPORT_PORT_TEXT_MAX_LENGTH = 8192;
@@ -72,6 +73,10 @@ export type RuleTransferFileRule = {
   targetPort: number;
   isEnabled: boolean;
   rateLimitMbps?: number;
+  trafficLimit?: number;
+  trafficMode?: "outbound" | "both" | "max";
+  createdAt?: string;
+  expiresAt?: string | null;
   telegramErrorNotifyEnabled?: boolean;
   proxyProtocolReceive: boolean;
   proxyProtocolSend: boolean;
@@ -79,7 +84,6 @@ export type RuleTransferFileRule = {
   proxyProtocolExitSend: boolean;
   proxyProtocolVersion: ProxyProtocolVersion;
   tcpFastOpen: boolean;
-  zeroCopy: boolean;
   udpOverTcp: boolean;
   udpOverTcpPort: number;
   failoverEnabled: boolean;
@@ -146,6 +150,11 @@ const ruleTransferRuleSchema = z.object({
   targetIp: targetHostSchema,
   targetPort: z.number().int().min(1).max(65535),
   isEnabled: z.boolean().optional().default(true),
+  rateLimitMbps: z.number().int().min(0).max(1_000_000).optional(),
+  trafficLimit: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  trafficMode: z.enum(["outbound", "both", "max"]).optional(),
+  createdAt: z.string().datetime({ offset: true }).optional(),
+  expiresAt: z.string().datetime({ offset: true }).nullable().optional(),
   telegramErrorNotifyEnabled: z.boolean().optional().default(false),
   proxyProtocolReceive: z.boolean().optional().default(false),
   proxyProtocolSend: z.boolean().optional().default(false),
@@ -153,7 +162,6 @@ const ruleTransferRuleSchema = z.object({
   proxyProtocolExitSend: z.boolean().optional().default(false),
   proxyProtocolVersion: z.union([z.literal(1), z.literal(2)]).optional().default(1),
   tcpFastOpen: z.boolean().optional().default(false),
-  zeroCopy: z.boolean().optional().default(false),
   udpOverTcp: z.boolean().optional().default(false),
   udpOverTcpPort: z.number().int().min(0).max(65535).optional().default(0),
   failoverEnabled: z.boolean().optional().default(false),
@@ -177,7 +185,7 @@ export function parseRuleTransferFile(raw: unknown): RuleTransferParseResult {
   if (source.kind !== RULE_TRANSFER_FILE_KIND) {
     return { ok: false, error: translateText("文件不是 ForwardX 转发规则导出文件") };
   }
-  if (source.version !== RULE_TRANSFER_FILE_VERSION) {
+  if (source.version !== 1 && source.version !== RULE_TRANSFER_FILE_VERSION) {
     return { ok: false, error: translateText("不支持该规则文件版本（当前支持 v{0}）", [RULE_TRANSFER_FILE_VERSION]) };
   }
   if (!Array.isArray(source.rules) || source.rules.length === 0) {
@@ -233,4 +241,23 @@ export function findRuleTransferPortConflict(rules: readonly RuleTransferFileRul
     seen.set(rule.sourcePort, index);
   }
   return null;
+}
+
+
+// Only include policy fields for managed rules. Sending defaults on ordinary
+// rules would make them administrator-managed on the destination panel.
+export function exportRulePolicy(rule: any) {
+  if (!isAdminManagedRule(rule)) return {};
+  return {
+    rateLimitMbps: Number(rule.rateLimitMbps ?? 0),
+    trafficLimit: Number(rule.trafficLimit ?? 0),
+    trafficMode: rule.trafficMode ?? "both",
+    createdAt: rule.createdAt ? new Date(rule.createdAt).toISOString() : undefined,
+    expiresAt: rule.expiresAt ? new Date(rule.expiresAt).toISOString() : null,
+  };
+}
+
+export function importRulePolicy({ rateLimitMbps, trafficLimit, trafficMode, createdAt, expiresAt }: RuleTransferFileRule) {
+  return Object.fromEntries(Object.entries({ rateLimitMbps, trafficLimit, trafficMode, createdAt, expiresAt })
+    .filter(([, value]) => value !== undefined));
 }

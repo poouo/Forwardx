@@ -1,3 +1,4 @@
+import { MapPagination } from "@/components/MapPagination";
 import { getFormatLocale } from "@/i18n";
 import { hostNetworkSpeed, stampHostNetworkMetrics } from "@shared/hostNetworkSpeed";
 import { t as translateText } from "@/i18n";
@@ -38,6 +39,7 @@ import HostAddressSelectors from "@/components/hosts/HostAddressSelectors";
 import { normalizeHostDdnsIpVersion, type HostDdnsIpVersion } from "@shared/hostAddresses";
 import HostGroupManager, { compareHostGroupDisplayOrder, type HostGroupView, type HostGroupViewMode } from "@/components/hosts/HostGroupManager";
 import HostProbeServiceManager, { type HostProbeServiceViewMode } from "@/components/hosts/HostProbeServiceManager";
+import { ProbeHistorySettingsButton } from "@/components/hosts/ProbeHistorySettingsButton";
 import HostProbeServiceLatencyDialog from "@/components/hosts/HostProbeServiceLatencyDialog";
 import HostStreamUnlockDialog from "@/components/hosts/HostStreamUnlockDialog";
 import {
@@ -49,6 +51,7 @@ import {
   hostPrimaryAddressText,
   HostRegionBadge,
   hostRegionText,
+  AgentUpgradeProgress,
   isAgentUpgradeTimedOut,
   isAgentVersionBehind,
   metricUsageProgressClass,
@@ -214,7 +217,7 @@ function hostFlagUrl(host: any) {
 
 function hostGlobeLabel(host: any) {
   const name = String(host?.name || hostAddressText(host) || "-").trim();
-  return name.length > 10 ? `${name.slice(0, 9)}…` : name;
+  return name;
 }
 
 function hostGlobePointPulledOut(point: HostGlobePoint) {
@@ -432,10 +435,10 @@ function HostWorldMap({
       empty={points.length === 0 ? translateText("暂无可定位主机") : undefined}
       legend={<><span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-500" />{translateText("在线")}</span><span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-amber-400" />{translateText("离线")}</span></>}
       sidebar={<>
-        <div className="space-y-3 border-b border-border/50 px-4 py-3"><div className="flex justify-between gap-2 text-xs"><h4 className="font-semibold">{translateText("节点列表")}</h4><span className="text-muted-foreground">{points.length}</span></div><Input className="h-8 text-xs" aria-label={translateText("搜索节点")} placeholder={translateText("搜索名称、IP 或地区")} value={search} onChange={(event) => setSearch(event.target.value)} /></div>
+        <div className="space-y-3 border-b border-border/50 px-4 py-3"><div className="flex justify-between gap-2 text-xs"><h4 className="font-semibold">{translateText("节点列表")}</h4><span className="tabular-nums text-muted-foreground">{search.trim() ? visiblePoints.length + " / " : ""}{points.length}</span></div><Input className="h-8 text-xs" aria-label={translateText("搜索节点")} placeholder={translateText("搜索名称、IP 或地区")} value={search} onChange={(event) => setSearch(event.target.value)} /></div>
         <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
-          {visiblePoints.slice(0, 60).map((point) => <button type="button" key={point.host.id} className="globe-list-row" data-active={selectedPoint?.host.id === point.host.id} aria-pressed={selectedPoint?.host.id === point.host.id} onClick={() => onEdit(point.host)}>
-            <div className="flex min-w-0 items-center gap-2"><span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: point.color }} /><span className="min-w-0 flex-1 truncate text-xs font-medium">{point.host.name}</span><span className="shrink-0 text-[11px] text-muted-foreground">{point.statusText}</span></div><div className="ml-4 mt-1 truncate text-[11px] text-muted-foreground">{point.regionText || point.addressText}</div>
+          {visiblePoints.slice(0, 60).map((point) => <button type="button" key={point.host.id} className="globe-list-row" title={point.host.name} data-online={point.host.isOnline} data-active={selectedPoint?.host.id === point.host.id} aria-pressed={selectedPoint?.host.id === point.host.id} onClick={() => onEdit(point.host)}>
+            <div className="flex min-w-0 items-center gap-2"><span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: point.color }} /><span className="min-w-0 flex-1 truncate text-xs font-medium">{point.host.name}</span><span className="globe-node-status shrink-0 text-[11px]">{point.statusText}</span></div><div className="ml-4 mt-1 truncate text-[11px] text-muted-foreground">{point.regionText || point.addressText}</div>
           </button>)}
           {visiblePoints.length === 0 && <p className="py-8 text-center text-xs text-muted-foreground">{translateText("暂无匹配节点")}</p>}
         </div>
@@ -1193,7 +1196,13 @@ function HostsContent() {
     services: "",
   });
   const [bulkUpgradeDialogOpen, setBulkUpgradeDialogOpen] = useState(false);
-  const hostSearchQuery = manageSearchQueries.hosts;
+  const [hostSearchQuery, setHostSearchQuery] = useState("");
+  useEffect(() => {
+    const text = manageSearchQueries.hosts.trim();
+    if (!text) { setHostSearchQuery(""); return; }
+    const timer = setTimeout(() => setHostSearchQuery(text), 200);
+    return () => clearTimeout(timer);
+  }, [manageSearchQueries.hosts]);
   const [hostPageSize, setHostPageSize] = useState<HostPageSize>(() => getStoredHostPageSize());
   const hostPageRequest = usePersistentPageRequest("forwardx.hosts.page");
   const handleHostPageSizeChange = (value: string) => {
@@ -1213,9 +1222,11 @@ function HostsContent() {
     refetchInterval: adaptivePollingInterval(hostListRefreshInterval),
     refetchOnWindowFocus: true,
   });
+  const hostPageFilterKey = JSON.stringify([selectedHostGroupId, hostSearchQuery]);
+  const previousHostPageFilterKey = useRef(hostPageFilterKey);
   const hostPageQuery = trpc.hosts.listPage.useQuery({
     ...hostFilter,
-    page: hostPageRequest.page,
+    page: previousHostPageFilterKey.current === hostPageFilterKey ? hostPageRequest.page : 1,
     pageSize: hostPageSize,
   }, {
     enabled: activeManageTab === "hosts",
@@ -1225,8 +1236,6 @@ function HostsContent() {
     placeholderData: (previousData) => previousData,
   });
   const isHostCategoryLoading = !!hostCategory && hostPageQuery.isPlaceholderData;
-  const hostPageFilterKey = `${selectedHostGroupId}:${hostSearchQuery.trim()}`;
-  const previousHostPageFilterKey = useRef(hostPageFilterKey);
   useEffect(() => {
     if (previousHostPageFilterKey.current === hostPageFilterKey) return;
     previousHostPageFilterKey.current = hostPageFilterKey;
@@ -1252,21 +1261,6 @@ function HostsContent() {
   );
   const mapHostTotal = Number(hostMapQuery.data?.pages[0]?.totalItems || 0);
 
-  useEffect(() => {
-    if (!isHostMapView || !hostMapQuery.hasNextPage || hostMapQuery.isFetchingNextPage) return;
-    const loadNextPage = () => void hostMapQuery.fetchNextPage();
-    let idleHandle: number | undefined;
-    let timeoutHandle: ReturnType<typeof globalThis.setTimeout> | undefined;
-    if ("requestIdleCallback" in window) {
-      idleHandle = window.requestIdleCallback(loadNextPage, { timeout: 1_500 });
-    } else {
-      timeoutHandle = globalThis.setTimeout(loadNextPage, 120);
-    }
-    return () => {
-      if (idleHandle !== undefined && "cancelIdleCallback" in window) window.cancelIdleCallback(idleHandle);
-      if (timeoutHandle !== undefined) globalThis.clearTimeout(timeoutHandle);
-    };
-  }, [hostMapQuery.fetchNextPage, hostMapQuery.hasNextPage, hostMapQuery.isFetchingNextPage, isHostMapView]);
 
   const needsFullHostList = activeManageTab === "groups";
   const fullHostQuery = trpc.hosts.options.useQuery(undefined, {
@@ -1287,7 +1281,7 @@ function HostsContent() {
       ? fullHostQuery.isLoading
       : hostPageQuery.isLoading || isHostCategoryLoading;
   const isError = isHostMapView
-    ? hostMapQuery.isError
+    ? hostMapQuery.isError && !hostMapQuery.isFetchNextPageError
     : needsFullHostList
       ? fullHostQuery.isError
       : hostPageQuery.isError;
@@ -1465,8 +1459,8 @@ function HostsContent() {
     : manageFilterStats[activeManageTab];
   const hasFilteredDisplayHosts = filteredDisplayHosts.length > 0;
   const { data: hostSummary, isLoading: isHostSummaryLoading } = trpc.hosts.summary.useQuery(hostFilter, {
-    enabled: activeManageTab === "hosts",
-    refetchInterval: adaptivePollingInterval(hostLiveRefreshInterval || pollingInterval("slow")),
+    enabled: activeManageTab === "hosts" && !summaryCollapsed && !!hostPageQuery.data,
+    refetchInterval: adaptivePollingInterval(hostLiveRefreshInterval),
     placeholderData: (previousData) => hostCategory ? undefined : previousData,
   });
   const effectiveHostSummary = hostSummary;
@@ -1635,11 +1629,17 @@ function HostsContent() {
     for (const host of displayHosts as any[]) {
       currentIds.add(host.id);
       if (host.agentUpgradeRequested) {
-        tracked.set(host.id, host.agentUpgradeTargetVersion || latestAgentVersion || null);
+        tracked.set(host.id, host.agentUpgradeId || null);
         continue;
       }
       if (tracked.has(host.id)) {
+        const task=tracked.get(host.id);
         tracked.delete(host.id);
+        if(task && task!==host.agentUpgradeId) continue;
+        if(host.agentUpgradeState!=="confirmed") {
+          toast.warning(translateText("{0} Agent 升级结果未确认",[host.name]));
+          continue;
+        }
         toast.success(translateText("{0} Agent 升级成功，当前版本 {1}", [host.name, host.agentVersion ? `v${host.agentVersion}` : translateText("已上报")]));
       }
     }
@@ -2024,7 +2024,9 @@ function HostsContent() {
     }, hostLiveRefreshInterval);
     return () => window.clearInterval(timer);
   }, [hostLiveRefreshInterval, pagedHostIdKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const { data: probeServices = [] } = trpc.hosts.probeServices.useQuery(undefined, { refetchInterval: adaptivePollingInterval(pollingInterval("slow")) });
+  const { data: probeServices = [] } = trpc.hosts.probeServices.useQuery(undefined, {
+    enabled: !!probeLatencyHost, staleTime: 25_000, refetchInterval: adaptivePollingInterval(pollingInterval("slow")),
+  });
   const { data: hostTrafficRows = [] } = trpc.hosts.trafficSummary.useQuery(
     { hostIds: pagedMetricHostIds },
     { enabled: !!hostLiveRefreshInterval && pagedMetricHostIds.length > 0, refetchInterval: adaptivePollingInterval(hostLiveRefreshInterval) }
@@ -2203,7 +2205,8 @@ function HostsContent() {
         const timedOut = isAgentUpgradeTimedOut(host);
         return <div className="flex min-w-0 flex-wrap items-center gap-1">
           <span className="font-mono text-xs text-muted-foreground">{host.agentVersion ? `v${host.agentVersion}` : "—"}</span>
-          {host.agentUpgradeRequested ? <Badge variant="outline" className={cn("shrink-0 whitespace-nowrap px-1 py-0 text-[11px]", timedOut ? "border-destructive/30 text-destructive" : "border-primary/25 text-primary")}>{timedOut ? translateText("升级失败") : translateText("升级中")}</Badge>
+          <AgentUpgradeProgress host={host} />
+          {host.agentUpgradeRequested ? !host.agentUpgradeId && <Badge variant="outline" className={cn("shrink-0 whitespace-nowrap px-1 py-0 text-[11px]", timedOut ? "border-destructive/30 text-destructive" : "border-primary/25 text-primary")}>{timedOut ? translateText("超时未确认") : translateText("升级中")}</Badge>
             : isAgentVersionBehind(host.agentVersion, latestAgentVersion) && <Badge variant="outline" className="shrink-0 whitespace-nowrap border-amber-500/30 px-1 py-0 text-[11px] text-amber-500">{translateText("新版本")}</Badge>}
         </div>;
       }
@@ -2403,8 +2406,9 @@ function HostsContent() {
               </Button>
             </div>
           )}
+          {user?.role === "admin" && activeManageTab === "services" && <ProbeHistorySettingsButton />}
           {user?.role === "admin" && activeManageTab !== "hosts" && (
-            <Button onClick={openCreate} className="col-span-2 w-full gap-2 sm:col-span-1 sm:w-auto">
+            <Button onClick={openCreate} className={activeManageTab === "services" ? "w-full gap-2 sm:w-auto" : "col-span-2 w-full gap-2 sm:col-span-1 sm:w-auto"}>
               <Plus className="h-4 w-4" />
               {activeManageTab === "services" ? translateText("添加服务") : activeManageTab === "groups" ? translateText("添加分组") : translateText("添加主机")}
             </Button>
@@ -2529,6 +2533,7 @@ function HostsContent() {
         )}
       {/* Content */}
       <div data-theme-part="hosts-list" className="min-w-0 space-y-4" style={themeSectionStyle("list")}>
+      {isHostMapView && (hostMapQuery.data || !hostMapQuery.isError) && <MapPagination query={hostMapQuery} />}
       {!showGlobeHostEditor && isInitialLoadingWithoutCache ? (
         <DataSectionLoading label={translateText("正在加载主机数据")} minHeight="min-h-[260px]" />
       ) : !showGlobeHostEditor && isError ? (

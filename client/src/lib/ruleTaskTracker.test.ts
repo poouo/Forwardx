@@ -31,6 +31,12 @@ test("tracker recovers same-tab jobs, isolates accounts, detects restart and nev
     dismissRuleTask(first.id);
     assert.equal(ruleTaskTracker.snapshot().length, 0);
 
+    const recovered = snapshot();
+    registerRuleTask(101, "instance-1", recovered);
+    updateRuleTasks(101, "instance-2", [recovered.id], [{ ...done(recovered), recovered: true }]);
+    assert.equal((await waitForRuleTask(101, recovered.id)).succeeded, 3);
+    dismissRuleTask(recovered.id);
+
     let submits = 0, lookups = 0;
     const next = snapshot();
     const submission = submitRuleTask({

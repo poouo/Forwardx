@@ -2,7 +2,13 @@ import crypto from "crypto";
 import { isSelfTestMeta, type SelfTestMeta } from "../shared/agentDtos";
 import { linkProbeMethodForRule, normalizeLinkProbeMethod } from "../shared/latencyProbe";
 
-export const AGENT_PLUGIN_TASK_VERSION = "2.2.151";
+export const MIN_RUNTIME_AGENT_VERSION = "2.2.187";
+export const AGENT_PLUGIN_TASK_VERSION = MIN_RUNTIME_AGENT_VERSION;
+
+export function supportsRuntimeSync(version?: string | null) {
+  return isAgentVersionAtLeast(version, MIN_RUNTIME_AGENT_VERSION);
+}
+
 export const AGENT_PANEL_MIGRATION_VERSION = "2.2.153";
 
 export function normalizeVersion(version: string | null | undefined) {
@@ -128,7 +134,7 @@ export function buildMetaAgentSelfTestPayload(
       protocol: normalizeLinkProbeMethod(meta.method),
       method: normalizeLinkProbeMethod(meta.method),
       sourcePort: agentInteger(meta.sourcePort),
-      targetIp: meta.targetIp,
+      targetIp: meta.resolvedTargetIp || meta.targetIp,
       targetPort: agentInteger(meta.targetPort),
     };
   }

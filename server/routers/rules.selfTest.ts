@@ -1,4 +1,5 @@
 import { protectedProcedure, router } from "../_core/trpc";
+import { effectiveFamilies, familyTarget } from "../forwardFamily";
 import { z } from "zod";
 import * as db from "../db";
 import { appendPanelLog } from "../_core/panelLogger";
@@ -69,6 +70,10 @@ export const selfTestRulesRouter = router({
           const members = (group.members || []).filter((member: any) => member.memberType === "host" && enabled(member.isEnabled));
           if (!members.length) throw new Error("端口转发没有可测试的入口");
           const children = await db.getForwardGroupChildRulesForTemplate(Number(rule.id)) as any[];
+          // Resolve once, outside the transaction. Keep the configured target in
+          // the snapshot so the trial can detect a later change to the rule.
+          const { targetFamily } = effectiveFamilies(group, rule);
+          const resolvedTargetIp = targetFamily ? await familyTarget(rule.targetIp, targetFamily) : undefined;
           const batchId = `pe-${randomUUID()}`;
           const testHostIds = new Set<number>();
           let firstTestId = 0;
@@ -80,12 +85,14 @@ export const selfTestRulesRouter = router({
               const child = children.find(child => Number(child.forwardGroupMemberId) === Number(member.id)
                 && Number(child.hostId) === entryHostId && !enabled(child.pendingDelete) && enabled(child.isEnabled));
               const error = liveness.trafficExcluded ? "入口主机流量达量，已暂停参与转发"
-                : !liveness.available ? "入口主机离线，无法执行探测" : !child ? "入口规则尚未同步，请检查节点运行详情" : null;
+                : !liveness.available ? "入口主机离线，无法执行探测" : !child || child.targetIp !== rule.targetIp || (child.targetFamily ?? null) !== targetFamily
+                  ? "入口规则尚未同步，请检查节点运行详情" : null;
               if (child) await requireRuleProtocolEnabled(child);
               const snapshot = child || rule;
               const requestMessage = JSON.stringify({ kind: "forward-group", groupId: group.id, memberId: member.id,
                 runtimeRuleId: child?.id || 0, forwardType: snapshot.forwardType, sourcePort: snapshot.sourcePort,
-                targetIp: snapshot.targetIp, targetPort: snapshot.targetPort, method: linkProbeMethodForRule(snapshot),
+                targetIp: snapshot.targetIp, resolvedTargetIp: snapshot.targetIp === rule.targetIp ? resolvedTargetIp : undefined,
+                targetPort: snapshot.targetPort, method: linkProbeMethodForRule(snapshot),
                 sourceLabel: sourceHost?.name || `主机 #${entryHostId}`, targetLabel: rule.name });
               const id = await db.createForwardTest({ruleId: rule.id, hostId: entryHostId, userId: rule.userId,
                 batchId, requestMessage, message: error, status: error ? "failed" : "pending",
@@ -96,7 +103,7 @@ export const selfTestRulesRouter = router({
           });
           for (const id of testHostIds) pushAgentRefresh(id, "port-entry-selftest", {urgent:true});
           appendPanelLog("info", `[SelfTest] rule=${rule.id} port-group=${group.id} batch=${batchId} entries=${members.length} dispatchedHosts=${testHostIds.size}`);
-          return {id:firstTestId,queued:members.length};
+          return {id:firstTestId,queued:members.length,batchId};
         }
         if (String(group?.groupMode || "failover") === "chain") {
           await db.syncForwardGroupRules(Number(group.id));
@@ -214,6 +221,32 @@ export const selfTestRulesRouter = router({
       return { id };
     }),
 
+  entryTrial: protectedProcedure.input(z.object({ruleId:z.number().int().positive(), batchId:z.string().max(64).optional()}))
+    .query(async ({input,ctx})=>{
+      const rule=await db.getForwardRuleById(input.ruleId);
+      if(!rule || (rule.userId!==ctx.user.id && ctx.user.role!=="admin") || !rule.isForwardGroupTemplate || !rule.forwardGroupId)
+        throw new Error("请选择有权限的端口资源规则");
+      const group=await db.getForwardGroupById(rule.forwardGroupId) as any;
+      if(group?.groupMode!=="port" || !group.isEnabled || !rule.isEnabled) throw new Error("试运行需要已启用的普通端口资源和规则");
+      const children=await db.getForwardGroupChildRulesForTemplate(rule.id);
+      const members=(group.members || []).filter((m:any)=>m.isEnabled && m.hostId);
+      if(!members.length) throw new Error("没有启用的入口");
+      let details:any[]=[];
+      if(input.batchId){
+        const batch=await db.getLatestForwardTest(rule.id) as any;
+        if(!input.batchId.startsWith("pe-") || batch?.batchId!==input.batchId) throw new Error("自测批次已变化，请核对后继续");
+        details=JSON.parse(batch.message).details;
+      }
+      const entries=members.map((m:any)=>{
+        const child=children.find((c:any)=>c.hostId===m.hostId && c.forwardGroupMemberId===m.id && c.isEnabled && !c.pendingDelete);
+        const matches=child?.isRunning && (child.targetFamily ?? null) === effectiveFamilies(group, rule).targetFamily && child.targetIp===rule.targetIp && child.targetPort===rule.targetPort && child.sourcePort===rule.sourcePort;
+        const detail=details.find(d=>d.fromHostId===m.hostId && d.runtimeRuleId===child?.id && d.sourcePort===child?.sourcePort && d.targetIp===child?.targetIp && d.targetPort===child?.targetPort);
+        const ready=matches && (!input.batchId || detail?.success);
+        return {hostId:Number(m.hostId),ready:!!ready,failed:!!input.batchId && (!detail || (!detail.pending && !detail.success)),
+          reason:ready?"":!matches?"等待规则确认":detail?.pending?"等待入口自测":detail?.message || "入口自测失败或配置已改变"};
+      });
+      return {entries,sourcePort:rule.sourcePort,targetIp:rule.targetIp,targetPort:rule.targetPort};
+    }),
   latestTest: protectedProcedure
     .input(z.object({ ruleId: z.number(), includeActive: z.boolean().optional().default(true) }))
     .query(async ({ input, ctx }) => {

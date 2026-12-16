@@ -89,15 +89,6 @@ type secureConn struct {
 	writeMu sync.Mutex
 }
 
-type fxpWireContext struct {
-	name          string
-	sessionInfo   []byte
-	lengthAD      []byte
-	payloadAD     []byte
-	masterContext string
-	compat        bool
-}
-
 type replayCache struct {
 	ttl    time.Duration
 	max    int
@@ -140,7 +131,7 @@ const (
 	fxpUDPIdleTimeout    = 5 * time.Minute
 	fxpProtocolSampleMax = 512
 	fxpMasterContext     = "forwardx-fxp-v2 master"
-	fxpRuntimeVersion    = "2.2.124"
+	fxpRuntimeVersion    = "2.2.125"
 	fxpFallbackRetry     = 5 * time.Second
 	fxpFallbackRetryMax  = time.Minute
 	fxpFallbackDial      = 3 * time.Second
@@ -156,16 +147,10 @@ const (
 )
 
 var (
-	fxpSessionInfo       = []byte("forwardx-fxp-v2 session")
-	fxpLengthAD          = []byte("forwardx-fxp-v2 length")
-	fxpPayloadAD         = []byte("forwardx-fxp-v2 payload")
-	fxpCompatSessionInfo = []byte("forwardx-fxp session")
-	fxpCompatLengthAD    = []byte("forwardx-fxp length")
-	fxpCompatPayloadAD   = []byte("forwardx-fxp payload")
-	fxpWireCurrent       = fxpWireContext{name: "current", sessionInfo: fxpSessionInfo, lengthAD: fxpLengthAD, payloadAD: fxpPayloadAD, masterContext: fxpMasterContext}
-	fxpWireCompat2390    = fxpWireContext{name: "2.3.90-compat", sessionInfo: fxpCompatSessionInfo, lengthAD: fxpCompatLengthAD, payloadAD: fxpCompatPayloadAD, masterContext: "forwardx-fxp master", compat: true}
-	fxpWireContexts      = []fxpWireContext{fxpWireCurrent, fxpWireCompat2390}
-	fxpReplaySeen        = newReplayCache(fxpHandshakeWindow, 100000)
+	fxpSessionInfo = []byte("forwardx-fxp-v2 session")
+	fxpLengthAD    = []byte("forwardx-fxp-v2 length")
+	fxpPayloadAD   = []byte("forwardx-fxp-v2 payload")
+	fxpReplaySeen  = newReplayCache(fxpHandshakeWindow, 100000)
 )
 
 type connGate struct {
@@ -874,27 +859,16 @@ func dialV3SingleStream(host string, port int, cfg config) (net.Conn, *secureCon
 }
 
 func dialPhysicalSecureTCP(host string, port int, cfg config) (net.Conn, *secureConn, error) {
-	var lastErr error
-	dialTimeout := secureDialTimeout(cfg)
-	for _, wire := range fxpWireContexts {
-		conn, err := dialTCP(host, port, dialTimeout)
-		if err != nil {
-			return nil, nil, err
-		}
-		sec, err := newClientSecureConnWithWire(conn, cfg, wire)
-		if err == nil {
-			if wire.compat {
-				log.Printf("fxp using compatibility wire context=%s tunnel=%d peer=%s:%d", wire.name, cfg.TunnelID, host, port)
-			}
-			return conn, sec, nil
-		}
-		lastErr = err
+	conn, err := dialTCP(host, port, secureDialTimeout(cfg))
+	if err != nil {
+		return nil, nil, err
+	}
+	sec, err := newClientSecureConn(conn, cfg)
+	if err != nil {
 		_ = conn.Close()
+		return nil, nil, err
 	}
-	if lastErr == nil {
-		lastErr = errors.New("fxp secure connect failed")
-	}
-	return nil, nil, lastErr
+	return conn, sec, nil
 }
 
 func enableTCPKeepAlive(conn net.Conn) {
@@ -2591,10 +2565,6 @@ func newExitSecureConn(conn net.Conn, cfg config) (*secureConn, error) {
 }
 
 func newClientSecureConn(conn net.Conn, cfg config) (*secureConn, error) {
-	return newClientSecureConnWithWire(conn, cfg, fxpWireCurrent)
-}
-
-func newClientSecureConnWithWire(conn net.Conn, cfg config, wire fxpWireContext) (*secureConn, error) {
 	if err := setFXPConnDeadline(conn, fxpHandshakeTimeout); err != nil {
 		return nil, err
 	}
@@ -2610,7 +2580,7 @@ func newClientSecureConnWithWire(conn net.Conn, cfg config, wire fxpWireContext)
 	if _, err := writeFull(conn, salt); err != nil {
 		return nil, err
 	}
-	sec, err := newSessionSecureConnWithWire(conn, cfg.Key, salt, true, wire)
+	sec, err := newSessionSecureConn(conn, cfg.Key, salt, true)
 	if err != nil {
 		return nil, err
 	}
@@ -2633,10 +2603,6 @@ func newClientSecureConnWithWire(conn net.Conn, cfg config, wire fxpWireContext)
 }
 
 func newServerSecureConn(conn net.Conn, cfg config) (*secureConn, error) {
-	return newServerSecureConnWithWires(conn, cfg, fxpWireContexts)
-}
-
-func newServerSecureConnWithWires(conn net.Conn, cfg config, wires []fxpWireContext) (*secureConn, error) {
 	if err := setFXPConnDeadline(conn, fxpHandshakeTimeout); err != nil {
 		return nil, err
 	}
@@ -2654,48 +2620,39 @@ func newServerSecureConnWithWires(conn net.Conn, cfg config, wires []fxpWireCont
 	if _, err := io.ReadFull(conn, lenCipher[:lenSize]); err != nil {
 		return nil, err
 	}
-	var lastErr error
-	for _, wire := range wires {
-		sec, err := newSessionSecureConnWithWire(conn, cfg.Key, salt, false, wire)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		n, err := sec.decryptFrameLength(0, lenCipher[:lenSize])
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		dataCipher := getFXPByteBuffer(int(n) + sec.dataReadAEAD.Overhead())
-		if _, err := io.ReadFull(conn, dataCipher); err != nil {
-			putFXPByteBuffer(dataCipher)
-			return nil, err
-		}
-		ack, err := sec.decryptFrameData(0, dataCipher)
+	sec, err := newSessionSecureConn(conn, cfg.Key, salt, false)
+	if err != nil {
+		return nil, err
+	}
+	n, err := sec.decryptFrameLength(0, lenCipher[:lenSize])
+	if err != nil {
+		return nil, err
+	}
+	dataCipher := getFXPByteBuffer(int(n) + sec.dataReadAEAD.Overhead())
+	if _, err := io.ReadFull(conn, dataCipher); err != nil {
 		putFXPByteBuffer(dataCipher)
-		if err != nil {
-			return nil, err
-		}
-		// Do not let unauthenticated connections populate the replay cache.
-		// The AEAD-authenticated first frame proves knowledge of the tunnel key;
-		// Add remains atomic, so concurrent replays still admit only one request.
-		if !fxpReplaySeen.Add(replayKey(cfg, salt)) {
-			return nil, errors.New("fxp replay detected")
-		}
-		sec.readCounter = 1
-		sec, err = finishServerHandshake(sec, cfg, ack, wire)
-		if err != nil {
-			return nil, err
-		}
-		if err := clearFXPConnDeadline(conn); err != nil && !isClosedErr(err) {
-			return nil, err
-		}
-		return sec, nil
+		return nil, err
 	}
-	if lastErr == nil {
-		lastErr = errors.New("fxp handshake rejected")
+	ack, err := sec.decryptFrameData(0, dataCipher)
+	putFXPByteBuffer(dataCipher)
+	if err != nil {
+		return nil, err
 	}
-	return nil, lastErr
+	// Do not let unauthenticated connections populate the replay cache.
+	// The AEAD-authenticated first frame proves knowledge of the tunnel key;
+	// Add remains atomic, so concurrent replays still admit only one request.
+	if !fxpReplaySeen.Add(replayKey(cfg, salt)) {
+		return nil, errors.New("fxp replay detected")
+	}
+	sec.readCounter = 1
+	sec, err = finishServerHandshake(sec, cfg, ack)
+	if err != nil {
+		return nil, err
+	}
+	if err := clearFXPConnDeadline(conn); err != nil && !isClosedErr(err) {
+		return nil, err
+	}
+	return sec, nil
 }
 
 func setFXPConnDeadline(conn net.Conn, timeout time.Duration) error {
@@ -2751,7 +2708,7 @@ func readSecureHello(sec *secureConn) ([]byte, error) {
 	return hello, nil
 }
 
-func finishServerHandshake(sec *secureConn, cfg config, ack []byte, wire fxpWireContext) (*secureConn, error) {
+func finishServerHandshake(sec *secureConn, cfg config, ack []byte) (*secureConn, error) {
 	var hs fxpHandshake
 	if err := json.Unmarshal(ack, &hs); err != nil || hs.V != fxpHandshakeVersion || hs.TunnelID != cfg.TunnelID {
 		return nil, errors.New("fxp handshake rejected")
@@ -2762,9 +2719,6 @@ func finishServerHandshake(sec *secureConn, cfg config, ack []byte, wire fxpWire
 	if ts := time.Unix(hs.TS, 0); time.Since(ts) > fxpHandshakeWindow || time.Until(ts) > fxpHandshakeWindow {
 		log.Printf("fxp handshake clock skew tunnel=%d skew=%s; accepting because salt replay protection is independent of wall-clock sync", cfg.TunnelID, time.Since(ts))
 	}
-	if wire.compat {
-		log.Printf("fxp accepted compatibility wire context=%s tunnel=%d", wire.name, cfg.TunnelID)
-	}
 	reply, _ := json.Marshal(fxpHandshake{V: fxpHandshakeVersion, TS: time.Now().Unix(), TunnelID: cfg.TunnelID})
 	if err := sec.writeFrame(reply); err != nil {
 		return nil, err
@@ -2773,12 +2727,8 @@ func finishServerHandshake(sec *secureConn, cfg config, ack []byte, wire fxpWire
 }
 
 func newSessionSecureConn(conn net.Conn, key string, salt []byte, client bool) (*secureConn, error) {
-	return newSessionSecureConnWithWire(conn, key, salt, client, fxpWireCurrent)
-}
-
-func newSessionSecureConnWithWire(conn net.Conn, key string, salt []byte, client bool, wire fxpWireContext) (*secureConn, error) {
 	master := sha256.Sum256([]byte(key))
-	material := blake3Derive(master[:], salt, wire.sessionInfo, wire.masterContext, 128)
+	material := blake3Derive(master[:], salt, fxpSessionInfo, fxpMasterContext, 128)
 	c2sLen, err := newAEAD(material[0:32])
 	if err != nil {
 		return nil, err
@@ -2795,7 +2745,7 @@ func newSessionSecureConnWithWire(conn net.Conn, key string, salt []byte, client
 	if err != nil {
 		return nil, err
 	}
-	sec := &secureConn{conn: conn, lengthAD: wire.lengthAD, payloadAD: wire.payloadAD}
+	sec := &secureConn{conn: conn, lengthAD: fxpLengthAD, payloadAD: fxpPayloadAD}
 	if client {
 		sec.lenWriteAEAD, sec.dataWriteAEAD = c2sLen, c2sData
 		sec.lenReadAEAD, sec.dataReadAEAD = s2cLen, s2cData

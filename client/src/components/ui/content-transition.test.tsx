@@ -24,7 +24,7 @@ test("content switches preserve controls and cancel superseded motion without a 
   const root = createRoot(container);
   const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   const userKey = getQueryKey(trpc.auth.me, undefined, "query");
-  queryClient.setQueryData(userKey, { id: 1, animationsEnabled: true });
+  queryClient.setQueryData(userKey, { id: 1, animationsEnabled: true, animationLevel: "enhanced" });
   const client = trpc.createClient({ links: [httpBatchLink({ url: "http://localhost/api/trpc", transformer: superjson })] });
   const animations: { frames: Keyframe[]; cancelled: boolean; onfinish: (() => void) | null }[] = [];
   let mounts = 0;

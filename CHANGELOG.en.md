@@ -2,6 +2,34 @@
 
 [简体中文](CHANGELOG.md) | [English](CHANGELOG.en.md)
 
+## [2.3.310] - 2026-12-16
+
+### Before upgrading
+
+- Back up the database and wait for batch jobs to finish. On first startup, the panel removes the retired `zeroCopy` columns from rules and forwarding groups and three `trafficPadding` columns from tunnels. Restore the matching database backup if you roll back the panel.
+- FXP no longer falls back to the legacy handshake. Update the entry, relay and exit nodes of each ForwardX tunnel in the same maintenance window. Agents older than `2.2.187` or with unrecognized versions must upgrade before syncing new configurations.
+
+### Hosts and monitoring
+
+- Service Management → Settings offers raw data (default), lossless, lossy and deep compression. Service probes and host uptime share a 3–90 day retention setting, defaulting to 30 days. Browse history in 30-day pages or pick dates on mobile.
+- All compression modes keep the latest 24 hours raw. Lossless archives preserve each report. Lossy and deep modes summarize stable periods every five minutes and preserve full detail for at least five minutes on each side of timeouts, packet loss, spikes and gaps. Deep compression groups up to four hours per block. Archiving and cleanup run in batches. Merged timestamps and deleted records cannot be recovered.
+- Improved host list queries, entry health checks and batch Agent upgrades. Multi-entry upgrades can wait for the previous entry to recover. The panel shows version confirmation, pending actions and rule readiness. Service recovery reuses unchanged configurations and reduces redundant checks.
+
+### Forwarding and operations
+
+- Standard port forwarding with Realm, Socat, GOST or Nginx supports separate listener and upstream address families. Restricting the listener requires entry Agent `2.2.220` or later. Forwarding stops if the upstream has no matching address.
+- Preview port conflicts per entry during batch edits. Try one rule first and continue after all entries confirm and pass their self-tests. Improved job deduplication, progress recovery and reporting of interrupted tasks.
+- Filter traffic sources by entry, rule or IP family. DDNS now applies TTL-only changes and keeps automatic TTL for proxied Cloudflare records. Added missing English translations for streaming diagnostics.
+- Split backup, integration and personalization settings into focused pages. Added tunnel diagnostics, rule self-tests and traffic map entry points, with mobile map pagination and clearer rule addresses.
+
+### Subscriptions and interface
+
+- Administrators can filter active subscriptions by exhausted account quota. My Subscriptions offers configured traffic add-ons when the quota runs out. Monthly plans can be assigned manually for one year.
+- When removing or replacing plan resources, review the impact on existing rules before saving. Apply changes only to new subscriptions to preserve existing routes. Syncing subscribers does not migrate their rules automatically.
+- Choose off, standard (default) or enhanced animations. Improved globe and flat maps and view selectors. The topology view remains hidden.
+
+- Versions are panel `2.3.310`, Android / iOS `2.4.27`, Agent `2.2.220`, and ForwardX FXP runtime `2.2.125`.
+
 ## [2.3.309] - 2026-12-11
 
 - Redesigned the globe views for hosts, links, and forwarding rules, with improved filtering, positioning, and route display. Speed-test charts update as measurements arrive.

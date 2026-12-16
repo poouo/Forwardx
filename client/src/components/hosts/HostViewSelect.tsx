@@ -14,7 +14,7 @@ export default function HostViewSelect({ value, onChange }: {
   value: typeof views[number]["value"];
   onChange: (value: typeof views[number]["value"]) => void;
 }) {
-  return <div role="group" aria-label={t("视图")} className="flex shrink-0 items-center overflow-hidden rounded-md border border-border/40">
+  return <div role="group" aria-label={t("视图")} className="panel-view-switch flex shrink-0 items-center overflow-hidden rounded-md border border-border/40">
     {views.map(view => <Button
       key={view.value}
       type="button"

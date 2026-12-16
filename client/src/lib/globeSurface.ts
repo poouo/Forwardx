@@ -87,9 +87,9 @@ export function drawGlobeSurface(countries: readonly GlobeCountry[], highlighted
   if (!context) return null;
 
   const water = context.createLinearGradient(0, 0, 0, height);
-  water.addColorStop(0, dark ? "#153249" : "#dae8f5");
-  water.addColorStop(0.53, dark ? "#12273d" : "#edf5fb");
-  water.addColorStop(1, dark ? "#172b42" : "#d2e1ef");
+  water.addColorStop(0, dark ? "#112f50" : "#11395e");
+  water.addColorStop(0.53, dark ? "#08192f" : "#0b213a");
+  water.addColorStop(1, dark ? "#0a2244" : "#102f52");
   context.fillStyle = water;
   context.fillRect(0, 0, width, height);
 
@@ -108,11 +108,11 @@ export function drawGlobeSurface(countries: readonly GlobeCountry[], highlighted
         context.closePath();
       }
     }
-    context.fillStyle = dark ? "#294760" : "#bdcfdf";
+    context.fillStyle = dark ? "#164568" : "#195276";
     context.fill("evenodd");
     if (emphasis) {
-      context.fillStyle = primary;
-      context.globalAlpha = dark ? 0.5 : 0.32;
+      context.fillStyle = "#16b9ec";
+      context.globalAlpha = dark ? 0.61 : 0.56;
       context.fill("evenodd");
       context.globalAlpha = 1;
     }
@@ -129,7 +129,7 @@ export function drawGlobeSurface(countries: readonly GlobeCountry[], highlighted
     context.moveTo(0, y);
     context.lineTo(width, y);
   }
-  context.strokeStyle = dark ? "rgba(156,190,220,.13)" : "rgba(61,94,122,.12)";
+  context.strokeStyle = "rgba(105,218,255,.23)";
   context.lineWidth = strokeScale;
   context.stroke();
 

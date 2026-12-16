@@ -1,3 +1,5 @@
+import {ForwardFamilyFields,supportsFamilies} from "@/components/ForwardFamilyFields";
+import { MapPagination } from "@/components/MapPagination";
 import { getFormatLocale } from "@/i18n";
 import { t as translateText } from "@/i18n";
 import { HintSwitch } from "@/components/ui/hint-switch";
@@ -17,7 +19,7 @@ import type { RuleTableColumnId } from "@shared/ruleTableLayout";
 import { NyanpassImportPreview } from "@/components/rules/NyanpassImportPreview";
 import { isAdminManagedRule } from "../../../shared/ruleLimits";
 import { matchesPersonalRuleGroup } from "../../../shared/ruleGroups";
-import { forwardGroupRouteMembers, forwardGroupSelfTestSource } from "../../../shared/forwardGroup";
+import { forwardGroupRouteMembers } from "../../../shared/forwardGroup";
 import AutoAnimateContainer from "@/components/AutoAnimateContainer";
 import DashboardLayout from "@/components/DashboardLayout";
 import UserSelect from "@/components/UserSelect";
@@ -25,10 +27,10 @@ import { MobileFilterToggle, mobileFilterPanelClass } from "@/components/MobileF
 import { SummaryToggle, useSummaryCollapsed } from "@/components/SummaryToggle";
 import { ruleOwnerOptionIds } from "@/lib/userSelection";
 import { formatUserDisplayLabel } from "@shared/userDisplay";
-import { isCompleteRuleSortScope } from "@/lib/ruleSortScope";
+import { ruleSortAvailability } from "@/lib/ruleSortScope";
 import { portEntryProbeHosts } from "@/lib/portEntryProbePlan";
 import { LatencyRating } from "@/components/LatencyRating";
-import { LinkTestProbeView, parseLinkTestMessage, type LinkTestPlannedSegment } from "@/components/LinkTestLatencySummary";
+import { type LinkTestPlannedSegment } from "@/components/LinkTestLatencySummary";
 import { PersistentPagination, usePersistentPageRequest, useServerPagination } from "@/components/PersistentPagination";
 import { SortableDragHandle, SortableItem, SortableReorderContext, useOptimisticSortableOrder, useSortableReorder } from "@/components/SortableDragHandle";
 import { Badge } from "@/components/ui/badge";
@@ -76,7 +78,6 @@ import { trpc } from "@/lib/trpc";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { pollingInterval } from "@/lib/polling";
 import { adaptivePollingInterval } from "@/lib/queryPolicy";
-import { handoffManualTestResult } from "@/lib/manualTestCache";
 import {
   buildStableRuleProbeMap,
   clearRuleProbeCache,
@@ -89,22 +90,10 @@ import {
   writeRuleStatusSnapshots,
   type RuleVisualStatusSnapshot,
 } from "@/lib/ruleStatusCache";
-import { batchOperationErrorMessage, chunkBatchItems, type BatchOperationResult } from "@/lib/batchOperations";
+import { batchOperationErrorMessage, type BatchOperationResult } from "@/lib/batchOperations";
 import { submitRuleTask } from "@/lib/ruleTaskTracker";
 import type { RuleTaskAction, RuleTaskResult } from "@shared/ruleTaskQueue";
-import {
-  RULE_TRANSFER_FILE_KIND,
-  RULE_TRANSFER_FILE_VERSION,
-  RULE_TRANSFER_MAX_FILE_SIZE,
-  RULE_TRANSFER_MAX_IMPORT_COUNT,
-  RULE_IMPORT_PORT_TEXT_MAX_LENGTH,
-  parseRuleImportPorts,
-  assignRuleImportPorts,
-  parseManualRuleImportLine,
-  findRuleTransferPortConflict,
-  serializeRuleTransferText,
-  type RuleTransferFileRule,
-} from "@/lib/ruleTransfer";
+import { RULE_TRANSFER_MAX_FILE_SIZE, RULE_TRANSFER_MAX_IMPORT_COUNT, RULE_IMPORT_PORT_TEXT_MAX_LENGTH, parseRuleImportPorts, assignRuleImportPorts, parseManualRuleImportLine, importRulePolicy, findRuleTransferPortConflict, type RuleTransferFileRule } from "@/lib/ruleTransfer";
 import { parseCompatibleRuleTransferText, reconcileNyanpassImportPorts, validateNyanpassImportTarget, type CompatibleRuleFile } from "@/lib/nyanpassImport";
 import {
   appendRuleEntryIpv6Addresses,
@@ -151,8 +140,7 @@ import {
   Play,
   Pause,
 } from "lucide-react";
-import { RuleGlobeSidebar } from "@/components/rules/RuleGlobeSidebar";
-import { GlobeEditor, GlobeWorkspace, globeTooltip, useGlobeCountries, useGlobeScene } from "@/components/GlobeWorkspace";
+import { GlobeEditor } from "@/components/GlobeWorkspace";
 import {
   FORWARD_TYPES,
   FORWARD_TYPE_LABELS,
@@ -171,8 +159,6 @@ import { useMotionEnabled } from "@/components/MotionPolicy";
 import { toast } from "@/lib/localizedToast";
 import { useLocation, useSearch } from "wouter";
 import { TcpingDetailDialog } from "@/components/rules/TcpingDetailDialog";
-import { RuleTopologyView } from "@/components/topology/RuleTopologyView";
-import { normalizeCountryCode } from "@/lib/countryFeatures";
 import {
   addHostNodeMeta,
   addTunnelHostNodeMeta,
@@ -190,20 +176,11 @@ import {
 import { buildLinkAvailabilityIndex } from "@/lib/linkAvailability";
 import { useUrlTab } from "@/hooks/useUrlTab";
 import { useIsMobile } from "@/hooks/useMobile";
+import { formatBytes, formatAddressWithPort, normalizeForwardGroupModeForRule, isForwardChainGroup, type RuleTargetGeo, normalizeAddressKey, ruleGlobeRouteHostIds } from "@/lib/ruleDisplay";
+import { type RuleProtocol, type ProxyProtocolVersion, type FailoverStrategy, normalizeFailoverStrategy, isValidPort, isValidTargetHost, normalizeRuleProtocol, normalizeRuleForwardType, getForwardGroupRuleForwardType, normalizePositiveRuleNumber, sanitizeRuleTransferFilePart, parseRuleFailoverTargets, normalizeProxyProtocolVersion, formatFailoverTargetsText, downloadRuleTransferFiles, normalizeFailoverTargetsForSubmit } from "./ruleTransferActions";
 
-const ThreeGlobe = lazy(() => import("@/components/ThreeGlobe"));
-
-function formatBytes(n: number): string {
-  if (!n || n <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  let v = n;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i += 1;
-  }
-  return `${v.toFixed(v >= 100 || i === 0 ? 0 : 2)} ${units[i]}`;
-}
+const RuleTrafficGlobe = lazy(() => import("./RuleTrafficGlobe").then(m => ({ default: m.RuleTrafficGlobe })));
+const SelfTestDialog = lazy(() => import("./RuleSelfTest").then(m => ({ default: m.SelfTestDialog })));
 
 function clearRuleTrafficStatCaches() {
   if (typeof window === "undefined") return;
@@ -215,8 +192,6 @@ function clearRuleTrafficStatCaches() {
     // Local UI cache only; ignore storage failures.
   }
 }
-
-type RuleProtocol = "tcp" | "udp" | "both";
 type RuleRouteMode = "local" | "tunnel" | "chain" | "group";
 
 
@@ -237,6 +212,8 @@ type RuleFormData = {
   tunnelId: number | null;
   forwardGroupId: number | null;
   sourcePort: number;
+  listenFamily:"ipv4"|"ipv6"|null;
+  targetFamily:"ipv4"|"ipv6"|null;
   targetIp: string;
   targetPort: number;
   telegramErrorNotifyEnabled: boolean;
@@ -249,7 +226,6 @@ type RuleFormData = {
   proxyProtocolExitSend: boolean;
   proxyProtocolVersion: ProxyProtocolVersion;
   tcpFastOpen: boolean;
-  zeroCopy: boolean;
   udpOverTcp: boolean;
   udpOverTcpPort: number;
   failoverEnabled: boolean;
@@ -259,10 +235,6 @@ type RuleFormData = {
   recoverSeconds: number;
   autoFailback: boolean;
 };
-
-type ProxyProtocolVersion = 1 | 2;
-
-type FailoverStrategy = "fallback" | "round_robin" | "random" | "ip_hash";
 type FailoverMode = "disabled" | FailoverStrategy;
 
 const failoverModeOptions: Array<{ value: FailoverMode; label: string }> = [
@@ -278,11 +250,6 @@ const failoverStrategyLabels: Record<FailoverStrategy, string> = {
   random: translateText("随机"),
   ip_hash: translateText("IP哈希"),
 };
-const normalizeFailoverStrategy = (value: unknown): FailoverStrategy => {
-  return value === "round_robin" || value === "random" || value === "ip_hash" || value === "fallback"
-    ? value
-    : "fallback";
-};
 
 const defaultForm: RuleFormData = {
   limits: newRuleLimitsForm(),
@@ -297,6 +264,7 @@ const defaultForm: RuleFormData = {
   tunnelId: null,
   forwardGroupId: null,
   sourcePort: 0,
+  listenFamily:null,targetFamily:null,
   targetIp: "",
   targetPort: 0,
   telegramErrorNotifyEnabled: false,
@@ -309,7 +277,6 @@ const defaultForm: RuleFormData = {
   proxyProtocolExitSend: false,
   proxyProtocolVersion: 1,
   tcpFastOpen: false,
-  zeroCopy: false,
   udpOverTcp: false,
   udpOverTcpPort: 0,
   failoverEnabled: false,
@@ -385,7 +352,11 @@ function normalizeRuleResourceFilter(value: unknown): RuleResourceFilter {
   return parsed.id ? `${parsed.type}:${parsed.id}` : parsed.type;
 }
 
+// Keep the topology preview out of both the dev panel and release builds.
 const RULE_TOPOLOGY_ENABLED = false;
+const RuleTopologyView = RULE_TOPOLOGY_ENABLED
+  ? lazy(() => import("@/components/topology/RuleTopologyView").then(m => ({ default: m.RuleTopologyView })))
+  : null;
 const RULE_VIEW_MODE_STORAGE_KEY = "forwardx.rules.viewMode";
 const RULE_CARD_SIZE_STORAGE_KEY = "forwardx.rules.cardSize";
 const RULE_PAGE_SIZE_STORAGE_KEY = "forwardx.rules.pageSize";
@@ -399,13 +370,6 @@ const RULE_SORT_CATEGORY_RANK = new Map<RuleTransferScopeType, number>(
 const RULE_PAGE_SIZE_OPTIONS: RulePageSize[] = [12, 24, 36, 48];
 const EMPTY_RULE_CATEGORY_COUNTS: RuleCategoryCounts = { all: 0, local: 0, tunnel: 0, chain: 0, group: 0 };
 const RULE_CATEGORY_COUNTS_CACHE_PREFIX = "forwardx.rules.categoryCounts.v2.";
-const RULE_GLOBE_PATH_SURFACE_ALTITUDE = 0.028;
-const RULE_GLOBE_PATH_MIN_ALTITUDE = 0.04;
-const RULE_GLOBE_PATH_MAX_ALTITUDE = 0.11;
-const RULE_GLOBE_PATH_LAYER_ALTITUDE_STEP = 0.006;
-const RULE_GLOBE_PATH_LAYER_ALTITUDE_MAX = 0.018;
-const RULE_GLOBE_TARGET_OFFSET_DEGREES = 5.8;
-const RULE_GLOBE_COLORS = ["#334155", "#4ade80", "#f59e0b", "#fb7185", "#2dd4bf", "#f97316", "#84cc16", "#64748b", "#f472b6", "#14b8a6"];
 
 function normalizeRuleCategoryCounts(value: unknown): RuleCategoryCounts {
   const source = value && typeof value === "object" ? value as Record<string, unknown> : {};
@@ -954,24 +918,6 @@ function getHostEntryAddress(host: any | null | undefined): string {
   return getHostEntryAddresses(host)[0]?.value || "";
 }
 
-function formatAddressWithPort(address: string, port: number | string): string {
-  const value = String(address || "").trim();
-  if (!value) return "";
-  if (value.includes(":") && !value.startsWith("[") && !value.endsWith("]")) {
-    return `[${value}]:${port}`;
-  }
-  return `${value}:${port}`;
-}
-
-function normalizeForwardGroupModeForRule(group: any | null | undefined) {
-  const mode = String(group?.groupMode || "failover");
-  return mode === "port" || mode === "chain" || mode === "entry" || mode === "exit" ? mode : "failover";
-}
-
-function isForwardChainGroup(group: any | null | undefined) {
-  return normalizeForwardGroupModeForRule(group) === "chain";
-}
-
 function getForwardGroupRouteLabel(group: any | null | undefined) {
   const mode = normalizeForwardGroupModeForRule(group);
   if (mode === "port") return translateText("端口转发");
@@ -1199,788 +1145,8 @@ function getForwardGroupKindLabel(group: any | null | undefined) {
   return group?.groupType === "tunnel" ? translateText("隧道组") : translateText("主机组");
 }
 
-type RuleTrafficSummary = {
-  bytesIn: number;
-  bytesOut: number;
-  connections: number;
-  latestLatencyMs?: number | null;
-  latestLatencyIsTimeout?: boolean;
-  latestLatencyAt?: Date | string | null;
-};
-
-type RuleTargetGeo = {
-  address: string;
-  resolvedAddress: string;
-  geoCountryCode: string;
-  geoCountryName: string | null;
-  geoRegion: string | null;
-  geoEmoji: string | null;
-  geoLatitudeMicro: number | null;
-  geoLongitudeMicro: number | null;
-};
-
-type RuleGlobePoint = {
-  id: string;
-  kind: "host" | "target";
-  name: string;
-  lat: number;
-  lng: number;
-  color: string;
-  regionText: string;
-  addressText: string;
-  countryCode: string;
-  targetText?: string;
-  note?: string;
-  rule?: any;
-};
-
-type RuleGlobePath = {
-  id: string;
-  variant: "track" | "flow";
-  rule: any;
-  color: string;
-  routeText: string;
-  finalHopText: string;
-  targetText: string;
-  bytesIn: number;
-  bytesOut: number;
-  connections: number;
-  totalBytes: number;
-  stroke: number;
-  dashInitialGap: number;
-  dashAnimateTime: number;
-  coords: Array<{ lat: number; lng: number; alt: number }>;
-};
-
-function escapeTooltipHtml(value: unknown) {
-  return String(value ?? "").replace(/[&<>"']/g, (char) => {
-    switch (char) {
-      case "&":
-        return "&amp;";
-      case "<":
-        return "&lt;";
-      case ">":
-        return "&gt;";
-      case '"':
-        return "&quot;";
-      case "'":
-        return "&#39;";
-      default:
-        return char;
-    }
-  });
-}
-
-function hashText(value: unknown) {
-  const text = String(value ?? "");
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0;
-}
-
-function ruleGlobeColor(rule: any) {
-  return RULE_GLOBE_COLORS[hashText(`${rule?.id}:${rule?.name}`) % RULE_GLOBE_COLORS.length];
-}
-
-function normalizeAddressKey(value: unknown) {
-  return String(value || "")
-    .trim()
-    .replace(/^\[/, "")
-    .replace(/\]$/, "")
-    .toLowerCase();
-}
-
-function hostAddressCandidates(host: any | null | undefined) {
-  return [host?.entryIp, host?.ipv4, host?.ipv6, host?.ip, host?.tunnelEntryIp]
-    .map((value) => String(value || "").trim())
-    .filter(Boolean);
-}
-
-function hostGeoCoordinate(host: any | null | undefined) {
-  if (host?.geoLatitudeMicro == null || host?.geoLongitudeMicro == null) return null;
-  const lat = Number(host.geoLatitudeMicro) / 1_000_000;
-  const lng = Number(host.geoLongitudeMicro) / 1_000_000;
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
-  return { lat, lng };
-}
-
-function microGeoCoordinate(geo: Pick<RuleTargetGeo, "geoLatitudeMicro" | "geoLongitudeMicro"> | null | undefined) {
-  if (geo?.geoLatitudeMicro == null || geo?.geoLongitudeMicro == null) return null;
-  const lat = Number(geo.geoLatitudeMicro) / 1_000_000;
-  const lng = Number(geo.geoLongitudeMicro) / 1_000_000;
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
-  return { lat, lng };
-}
-
-function hostRegionText(host: any | null | undefined) {
-  return [host?.geoCountryName || host?.geoCountryCode, host?.geoRegion]
-    .map((value) => String(value || "").trim())
-    .filter(Boolean)
-    .join(" / ");
-}
-
-function hostCountryCode(host: any | null | undefined) {
-  return normalizeCountryCode(host?.geoCountryCode);
-}
-
-function targetGeoRegionText(geo: RuleTargetGeo | null | undefined) {
-  return [geo?.geoCountryName || geo?.geoCountryCode, geo?.geoRegion]
-    .map((value) => String(value || "").trim())
-    .filter(Boolean)
-    .join(" / ");
-}
-
-function targetGeoCountryCode(geo: RuleTargetGeo | null | undefined) {
-  return normalizeCountryCode(geo?.geoCountryCode);
-}
-
-function normalizeLongitude(lng: number) {
-  if (lng < -180) return lng + 360;
-  if (lng > 180) return lng - 360;
-  return lng;
-}
-
-function longitudeDeltaDegrees(from: number, to: number) {
-  let delta = to - from;
-  if (delta > 180) delta -= 360;
-  if (delta < -180) delta += 360;
-  return delta;
-}
-
-function globeDistanceDegrees(start: Pick<RuleGlobePoint, "lat" | "lng">, end: Pick<RuleGlobePoint, "lat" | "lng">) {
-  const toRad = (value: number) => (value * Math.PI) / 180;
-  const lat1 = toRad(start.lat);
-  const lat2 = toRad(end.lat);
-  const lng1 = toRad(start.lng);
-  const lng2 = toRad(end.lng);
-  const angle = Math.acos(Math.min(1, Math.max(-1, Math.sin(lat1) * Math.sin(lat2) + Math.cos(lat1) * Math.cos(lat2) * Math.cos(lng2 - lng1))));
-  return (angle * 180) / Math.PI;
-}
-
-function createRuleGlobeSegmentCoords(
-  start: Pick<RuleGlobePoint, "lat" | "lng">,
-  end: Pick<RuleGlobePoint, "lat" | "lng">,
-  altitude: number,
-  layerIndex: number,
-  layerCount: number,
-) {
-  const dLat = end.lat - start.lat;
-  const dLng = longitudeDeltaDegrees(start.lng, end.lng);
-  const midLat = (start.lat + end.lat) / 2;
-  const lngScale = Math.max(0.35, Math.cos((midLat * Math.PI) / 180));
-  const projectedLng = dLng * lngScale;
-  const distance = Math.sqrt(dLat * dLat + projectedLng * projectedLng);
-  const greatCircleDistance = globeDistanceDegrees(start, end);
-  const layerOffset = layerIndex - (layerCount - 1) / 2;
-  const sideSpacing = layerCount > 1 ? Math.min(8, Math.max(1.8, greatCircleDistance / 24)) : 0;
-  const offset = layerOffset * sideSpacing;
-  const offsetLat = distance > 0 ? (projectedLng / distance) * offset : 0;
-  const offsetLng = distance > 0 ? (-dLat / (distance * lngScale)) * offset : 0;
-  const controlLat = Math.max(-85, Math.min(85, midLat + offsetLat));
-  const controlLng = start.lng + dLng / 2 + offsetLng;
-  const shortHopLift = greatCircleDistance < 18 ? (1 - greatCircleDistance / 18) * 0.026 : 0;
-  const controlAlt = Math.min(0.16, altitude + shortHopLift);
-  const steps = Math.max(12, Math.min(32, Math.ceil(greatCircleDistance / 3.2)));
-  const coords: Array<{ lat: number; lng: number; alt: number }> = [];
-  for (let step = 0; step <= steps; step += 1) {
-    const t = step / steps;
-    const inv = 1 - t;
-    const lat = inv * inv * start.lat + 2 * inv * t * controlLat + t * t * end.lat;
-    const lng = inv * inv * start.lng + 2 * inv * t * controlLng + t * t * (start.lng + dLng);
-    const alt = inv * inv * RULE_GLOBE_PATH_SURFACE_ALTITUDE + 2 * inv * t * controlAlt + t * t * RULE_GLOBE_PATH_SURFACE_ALTITUDE;
-    coords.push({ lat: Math.max(-85, Math.min(85, lat)), lng: normalizeLongitude(lng), alt });
-  }
-  return coords;
-}
-
-function createRuleGlobeRouteCoords(routePoints: RuleGlobePoint[], layerIndex: number, layerCount: number, totalBytes: number) {
-  const maxDistance = Math.max(0, ...routePoints.slice(0, -1).map((point, index) => globeDistanceDegrees(point, routePoints[index + 1])));
-  const trafficLift = totalBytes > 0 ? Math.min(0.018, Math.log10(totalBytes + 1) / 420) : 0;
-  const baseAltitude = Math.max(RULE_GLOBE_PATH_MIN_ALTITUDE, Math.min(RULE_GLOBE_PATH_MAX_ALTITUDE, 0.034 + maxDistance / 2100 + trafficLift));
-  const altitude = baseAltitude + Math.min(RULE_GLOBE_PATH_LAYER_ALTITUDE_MAX, Math.abs(layerIndex - (layerCount - 1) / 2) * RULE_GLOBE_PATH_LAYER_ALTITUDE_STEP);
-  const coords: Array<{ lat: number; lng: number; alt: number }> = [];
-  routePoints.slice(0, -1).forEach((point, index) => {
-    const segment = createRuleGlobeSegmentCoords(point, routePoints[index + 1], altitude, layerIndex, layerCount);
-    if (coords.length > 0) segment.shift();
-    coords.push(...segment);
-  });
-  return coords;
-}
-
-function ruleGlobeTargetOffset(anchor: RuleGlobePoint, rule: any, targetText: string) {
-  const hash = hashText(`${rule?.id}:${targetText}`);
-  const angle = ((hash % 360) * Math.PI) / 180;
-  const ring = Math.floor((hash / 360) % 3);
-  const distance = RULE_GLOBE_TARGET_OFFSET_DEGREES + ring * 1.6;
-  const lat = Math.max(-82, Math.min(82, anchor.lat + Math.sin(angle) * distance));
-  const lngScale = Math.max(0.45, Math.cos((anchor.lat * Math.PI) / 180));
-  const lng = normalizeLongitude(anchor.lng + (Math.cos(angle) * distance) / lngScale);
-  return { lat, lng };
-}
-
-function renderRuleGlobePointTooltip(point: RuleGlobePoint) {
-  return globeTooltip({
-    title: point.name,
-    color: point.color,
-    rows: [
-      { label: translateText("类型"), value: point.kind === "target" ? translateText("目标端口") : translateText("转发节点") },
-      { label: translateText("地址"), value: point.addressText || "-" },
-      { label: translateText("地区"), value: point.regionText || translateText("未定位") },
-      ...(point.targetText ? [{ label: translateText("目标"), value: point.targetText }] : []),
-      ...(point.note ? [{ label: translateText("说明"), value: point.note }] : []),
-    ],
-  });
-}
-
-function renderRuleGlobePathTooltip(path: RuleGlobePath) {
-  return globeTooltip({
-    title: path.rule?.name || translateText("规则 #{0}", [path.rule?.id]),
-    color: path.color,
-    status: formatBytes(path.totalBytes),
-    rows: [
-      { label: translateText("入口"), value: `:${path.rule?.sourcePort || "-"}` },
-      { label: translateText("目标"), value: path.targetText },
-      { label: translateText("路径"), value: path.routeText },
-      { label: translateText("末跳"), value: path.finalHopText },
-      { label: translateText("入向"), value: formatBytes(path.bytesIn) },
-      { label: translateText("出向"), value: formatBytes(path.bytesOut) },
-      { label: translateText("连接"), value: String(path.connections || 0) },
-    ],
-    action: translateText("点击编辑规则"),
-  });
-}
-
-function ruleGlobeRouteHostIds(rule: any, tunnelById: Map<number, any>, forwardGroupById: Map<number, any>) {
-  const group = rule.forwardGroupId ? forwardGroupById.get(Number(rule.forwardGroupId)) : null;
-  if (group && isForwardChainGroup(group)) {
-    return [...(group.members || [])]
-      .filter((member: any) => member.memberType !== "tunnel" && member.isEnabled !== false)
-      .sort((a: any, b: any) => Number(a.priority) - Number(b.priority))
-      .map((member: any) => Number(member.hostId || 0))
-      .filter((id: number) => Number.isFinite(id) && id > 0);
-  }
-  if (rule.forwardType === "gost" && rule.tunnelId) {
-    return getTunnelHopIds(tunnelById.get(Number(rule.tunnelId)));
-  }
-  if (group && group.groupType === "tunnel") {
-    const member = forwardGroupRouteMembers(group)
-      .find((item: any) => Number(item.tunnelId || 0) > 0);
-    const tunnel = member ? tunnelById.get(Number(member.tunnelId)) : null;
-    const hopIds = getTunnelHopIds(tunnel);
-    if (hopIds.length > 0) return hopIds;
-  }
-  if (group && group.groupType !== "tunnel") {
-    const member = forwardGroupRouteMembers(group)
-      .find((item: any) => item.memberType !== "tunnel" && Number(item.hostId || 0) > 0);
-    if (member) return [Number(member.hostId)];
-  }
-  return [Number(rule.hostId || 0)].filter((id) => id > 0);
-}
-
-function buildRuleGlobeData(
-  rules: any[],
-  hosts: any[],
-  tunnels: any[],
-  forwardGroups: any[],
-  trafficByRule: Map<number, RuleTrafficSummary>,
-  targetGeoByAddress: Map<string, RuleTargetGeo>,
-  targetGeoLookupReady: boolean,
-) {
-  const hostById = new Map<number, any>((hosts || []).map((host: any) => [Number(host.id), host]));
-  const tunnelById = new Map<number, any>((tunnels || []).map((tunnel: any) => [Number(tunnel.id), tunnel]));
-  const forwardGroupById = new Map<number, any>((forwardGroups || []).map((group: any) => [Number(group.id), group]));
-  (forwardGroups || []).forEach((group: any) => {
-    const entryGroup = group?.entryGroup;
-    const entryGroupId = Number(entryGroup?.id || group?.entryGroupId || 0);
-    if (entryGroupId > 0 && entryGroup && !forwardGroupById.has(entryGroupId)) {
-      forwardGroupById.set(entryGroupId, entryGroup);
-    }
-  });
-  const hostPointById = new Map<number, RuleGlobePoint>();
-  const hostByAddress = new Map<string, RuleGlobePoint>();
-
-  const pointForHostId = (hostId: number) => {
-    if (hostPointById.has(hostId)) return hostPointById.get(hostId) || null;
-    const host = hostById.get(hostId);
-    const coord = hostGeoCoordinate(host);
-    if (!host || !coord) return null;
-    const point: RuleGlobePoint = {
-      id: `host:${hostId}`,
-      kind: "host",
-      name: String(host.name || `主机 #${hostId}`),
-      lat: coord.lat,
-      lng: coord.lng,
-      color: "#e0f2fe",
-      regionText: hostRegionText(host),
-      addressText: hostAddressCandidates(host).join(" / "),
-      countryCode: hostCountryCode(host),
-    };
-    hostPointById.set(hostId, point);
-    hostAddressCandidates(host).forEach((address) => {
-      hostByAddress.set(normalizeAddressKey(address), point);
-    });
-    return point;
-  };
-
-  (hosts || []).forEach((host: any) => {
-    const point = pointForHostId(Number(host.id));
-    if (!point) return;
-  });
-
-  const rawRoutes: Array<{
-    rule: any;
-    color: string;
-    routePoints: RuleGlobePoint[];
-    targetPoint: RuleGlobePoint;
-    targetText: string;
-    routeText: string;
-    finalHopText: string;
-    bytesIn: number;
-    bytesOut: number;
-    connections: number;
-    totalBytes: number;
-  }> = [];
-  let skipped = 0;
-
-  (rules || []).forEach((rule: any) => {
-    const chainGroup = rule.forwardGroupId ? forwardGroupById.get(Number(rule.forwardGroupId)) : null;
-    const routeHostIds = ruleGlobeRouteHostIds(rule, tunnelById, forwardGroupById);
-    const routePoints = routeHostIds.map((hostId: number) => pointForHostId(hostId)).filter(Boolean) as RuleGlobePoint[];
-    if (routePoints.length === 0) {
-      skipped += 1;
-      return;
-    }
-    const targetText = formatAddressWithPort(String(rule.targetIp || "-"), Number(rule.targetPort || 0) || "-");
-    const color = ruleGlobeColor(rule);
-    const targetHostPoint = hostByAddress.get(normalizeAddressKey(rule.targetIp));
-    const lastRoutePoint = routePoints[routePoints.length - 1];
-    const targetGeo = targetGeoByAddress.get(normalizeAddressKey(rule.targetIp));
-    const targetGeoCoord = microGeoCoordinate(targetGeo);
-    const shouldOffsetTargetHost = !!targetHostPoint && targetHostPoint.id === lastRoutePoint.id;
-    if (!targetHostPoint && !targetGeoCoord && !targetGeoLookupReady) {
-      skipped += 1;
-      return;
-    }
-    const targetCoord = shouldOffsetTargetHost
-      ? ruleGlobeTargetOffset(lastRoutePoint, rule, targetText)
-      : targetHostPoint
-      ? { lat: targetHostPoint.lat, lng: targetHostPoint.lng }
-      : targetGeoCoord
-      ? targetGeoCoord
-      : ruleGlobeTargetOffset(lastRoutePoint, rule, targetText);
-    const targetRegionText = shouldOffsetTargetHost
-      ? lastRoutePoint.regionText
-      : targetHostPoint
-      ? targetHostPoint.regionText
-      : targetGeoCoord
-      ? targetGeoRegionText(targetGeo)
-      : "";
-    const targetCountryCode = shouldOffsetTargetHost
-      ? lastRoutePoint.countryCode
-      : targetHostPoint
-      ? targetHostPoint.countryCode
-      : targetGeoCoord
-      ? targetGeoCountryCode(targetGeo)
-      : "";
-    const targetNote = shouldOffsetTargetHost
-      ? translateText("目标端口位于出口节点，已偏移显示末跳")
-      : targetHostPoint
-      ? translateText("目标地址匹配已登记主机")
-      : targetGeoCoord
-      ? translateText("目标地址已定位{0}", [targetGeo?.resolvedAddress && normalizeAddressKey(targetGeo.resolvedAddress) !== normalizeAddressKey(rule.targetIp) ? translateText("，解析到 {0}", [targetGeo.resolvedAddress]) : ""])
-      : translateText("目标地址未定位，临时放置在出口附近");
-    const targetPoint: RuleGlobePoint = {
-      id: `target:${rule.id}`,
-      kind: "target",
-      name: translateText("目标 {0}", [targetText]),
-      lat: targetCoord.lat,
-      lng: targetCoord.lng,
-      color,
-      regionText: targetRegionText,
-      addressText: targetText,
-      countryCode: targetCountryCode,
-      targetText,
-      note: targetNote,
-      rule,
-    };
-    const traffic = trafficByRule.get(Number(rule.id));
-    const bytesIn = Number(traffic?.bytesIn || 0);
-    const bytesOut = Number(traffic?.bytesOut || 0);
-    const routeWithTarget = [...routePoints, targetPoint];
-    const exitPoint = routePoints[routePoints.length - 1];
-    const finalHopText = `${exitPoint.name} -> ${targetText}`;
-    rawRoutes.push({
-      rule,
-      color,
-      routePoints: routeWithTarget,
-      targetPoint,
-      targetText,
-      routeText: routeWithTarget.map((point) => point.kind === "target" ? targetText : point.name).join(" -> "),
-      finalHopText,
-      bytesIn,
-      bytesOut,
-      connections: Number(traffic?.connections || 0),
-      totalBytes: bytesIn + bytesOut,
-    });
-  });
-
-  const layerCounts = new Map<string, number>();
-  rawRoutes.forEach((route) => {
-    const start = route.routePoints[0];
-    const end = route.routePoints[route.routePoints.length - 1];
-    const key = `${start.lat.toFixed(2)}:${start.lng.toFixed(2)}|${end.lat.toFixed(2)}:${end.lng.toFixed(2)}`;
-    layerCounts.set(key, (layerCounts.get(key) || 0) + 1);
-  });
-  const usedLayers = new Map<string, number>();
-  const paths: RuleGlobePath[] = [];
-  rawRoutes.forEach((route) => {
-    const start = route.routePoints[0];
-    const end = route.routePoints[route.routePoints.length - 1];
-    const layerKey = `${start.lat.toFixed(2)}:${start.lng.toFixed(2)}|${end.lat.toFixed(2)}:${end.lng.toFixed(2)}`;
-    const layerIndex = usedLayers.get(layerKey) || 0;
-    usedLayers.set(layerKey, layerIndex + 1);
-    const layerCount = layerCounts.get(layerKey) || 1;
-    const coords = createRuleGlobeRouteCoords(route.routePoints, layerIndex, layerCount, route.totalBytes);
-    const trafficScale = route.totalBytes > 0 ? Math.log10(route.totalBytes + 1) : 0;
-    const stroke = 1.25 + Math.min(2.3, trafficScale / 2.4);
-    const dashAnimateTime = Math.max(900, 3200 - Math.min(1900, trafficScale * 190));
-    const base: Omit<RuleGlobePath, "id" | "variant" | "dashAnimateTime"> = {
-      rule: route.rule,
-      color: route.color,
-      routeText: route.routeText,
-      finalHopText: route.finalHopText,
-      targetText: route.targetText,
-      bytesIn: route.bytesIn,
-      bytesOut: route.bytesOut,
-      connections: route.connections,
-      totalBytes: route.totalBytes,
-      stroke,
-      dashInitialGap: (hashText(route.rule.id) % 100) / 100,
-      coords,
-    };
-    paths.push({
-      ...base,
-      id: `track:${route.rule.id}`,
-      variant: "track",
-      dashAnimateTime: 0,
-    });
-    if (route.totalBytes > 0) {
-      paths.push({
-        ...base,
-        id: `flow:${route.rule.id}`,
-        variant: "flow",
-        dashAnimateTime,
-      });
-    }
-  });
-
-  const sortedRoutes = rawRoutes
-    .slice()
-    .sort((a, b) => b.totalBytes - a.totalBytes || Number(a.rule.id || 0) - Number(b.rule.id || 0));
-
-  return {
-    paths,
-    points: [
-      ...Array.from(hostPointById.values()),
-      ...rawRoutes.map((route) => route.targetPoint),
-    ],
-    summaries: sortedRoutes,
-    skipped,
-  };
-}
-
-function RuleTrafficGlobe({
-  rules,
-  hosts,
-  tunnels,
-  forwardGroups,
-  trafficByRule,
-  trafficRangeLabel = "24h",
-  targetGeoByAddress,
-  targetGeoLookupReady,
-  onEditRule,
-  editor,
-  editorRuleId,
-}: {
-  rules: any[];
-  hosts: any[];
-  tunnels: any[];
-  forwardGroups: any[];
-  trafficByRule: Map<number, RuleTrafficSummary>;
-  trafficRangeLabel?: string;
-  targetGeoByAddress: Map<string, RuleTargetGeo>;
-  targetGeoLookupReady: boolean;
-  onEditRule: (rule: any) => void;
-  editor?: (summary: ReactNode) => ReactNode;
-  editorRuleId?: number | null;
-}) {
-  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
-  const scene = useGlobeScene(hoveredKey !== null, !!editor);
-  const editRule = useRef(onEditRule);
-  useEffect(() => { editRule.current = onEditRule; }, [onEditRule]);
-  const countries = useGlobeCountries();
-  const globeData = useMemo(
-    () => buildRuleGlobeData(rules, hosts, tunnels, forwardGroups, trafficByRule, targetGeoByAddress, targetGeoLookupReady),
-    [forwardGroups, hosts, rules, targetGeoByAddress, targetGeoLookupReady, trafficByRule, tunnels],
-  );
-  const countryCodes = useMemo(() => [...new Set(globeData.points.map(point => normalizeCountryCode(point.countryCode)).filter(Boolean))].sort().join(","), [globeData.points]);
-  const markers = useMemo(() => globeData.points.map(point => ({
-    key: point.rule ? `rule:${point.rule.id}` : point.id,
-    lat: point.lat, lng: point.lng, color: point.color,
-    alt: point.kind === "target" ? 0.046 : 0.034,
-    size: point.kind === "target" ? 0.011 : 0.008,
-    tooltip: () => renderRuleGlobePointTooltip(point),
-    onClick: point.rule ? () => editRule.current(point.rule) : undefined,
-  })), [globeData.points]);
-  const paths = useMemo(() => globeData.paths.map(path => ({
-    key: `rule:${path.rule.id}`, coords: path.coords, color: path.color,
-    opacity: path.variant === "track" ? (path.totalBytes > 0 ? 0.36 : 0.58) : 0.88,
-    width: path.variant === "track" ? Math.max(1.1, path.stroke - 0.45) : path.stroke,
-    flowMs: path.dashAnimateTime, phase: path.dashInitialGap,
-    tooltip: path.variant === "track" ? () => renderRuleGlobePathTooltip(path) : undefined,
-    onClick: () => editRule.current(path.rule),
-  })), [globeData.paths]);
-  const selectedRoute = editor ? globeData.summaries.find(item => Number(item.rule.id) === Number(editorRuleId)) : undefined;
-  const activeKey = editorRuleId && editor ? `rule:${editorRuleId}` : hoveredKey?.startsWith("rule:") ? hoveredKey : null;
-  const totalTraffic = globeData.summaries.reduce((sum, item) => sum + item.totalBytes, 0);
-  const focusPath = globeData.paths.find(path => path.variant === "track" && Number(path.rule.id) === editorRuleId)?.coords;
-  const focusPoint = focusPath?.[Math.floor(focusPath.length / 2)] ?? selectedRoute?.routePoints[0];
-  const lat = focusPoint?.lat;
-  const lng = focusPoint?.lng;
-  const { focus, ready } = scene;
-  useEffect(() => {
-    if (editorRuleId && ready && lat !== undefined && lng !== undefined) focus({ lat, lng });
-  }, [editorRuleId, focus, ready, lat, lng]);
-  const openRoute = (ruleId: number | string) => {
-    const route = globeData.summaries.find(item => item.rule.id === ruleId);
-    if (route) onEditRule(route.rule);
-  };
-
-  return (
-    <>
-      <GlobeWorkspace scene={scene} title={translateText("流量转发图")} subtitle={translateText("全球链路 · 流量与节点分布")}
-        stats={[{ label: translateText("已定位"), value: `${globeData.summaries.length} / ${rules.length}` }, { label: trafficRangeLabel, value: formatBytes(totalTraffic) }, { label: translateText("待定位"), value: globeData.skipped, tone: globeData.skipped ? "warning" : undefined }]}
-        empty={globeData.summaries.length === 0 ? translateText("暂无可定位转发路径") : undefined}
-        legend={<><span className="flex items-center gap-1.5"><span className="h-1.5 w-4 rounded-full bg-primary" />{translateText("流量路径")}</span><span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-sky-400" />{translateText("转发节点")}</span></>}
-        sidebar={<RuleGlobeSidebar routes={globeData.summaries} highlightedKey={activeKey} trafficRangeLabel={trafficRangeLabel}
-          formatBytes={formatBytes} onPreview={setHoveredKey} onSelect={openRoute} />}
-        editor={editor?.(selectedRoute && <div className="mt-2 space-y-1.5 text-xs text-muted-foreground">
-          <div className="flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
-            <span>{trafficRangeLabel}</span>
-            <span>{translateText("入向")} {formatBytes(selectedRoute.bytesIn)}</span>
-            <span>{translateText("出向")} {formatBytes(selectedRoute.bytesOut)}</span>
-          </div>
-          <div className="flex max-h-14 flex-wrap items-center gap-1 overflow-y-auto">
-            {selectedRoute.routePoints.map((point, index) => <Fragment key={`${point.id}:${index}`}>
-              {index > 0 && <span aria-hidden>→</span>}
-              <button type="button" className="min-w-0 max-w-full break-all rounded bg-muted/50 px-1.5 py-0.5 text-left text-foreground hover:bg-accent" onClick={() => scene.focus(point)}>
-                {point.kind === "target" ? selectedRoute.targetText : point.name}
-              </button>
-            </Fragment>)}
-          </div>
-        </div>)}
-      >
-          <Suspense
-            fallback={
-              <div className="absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />{translateText("正在加载流量转发图")}</div>
-            }
-          >
-            <ThreeGlobe
-              viewRef={scene.globeRef}
-              size={scene.size}
-              countries={countries}
-              countryCodes={countryCodes}
-              primary={scene.primary}
-              dark={scene.dark}
-              markers={markers}
-              paths={paths}
-              activeKey={activeKey}
-              animated={scene.motionEnabled}
-              autoRotate={scene.autoRotate}
-              onHover={setHoveredKey}
-              onReady={scene.setReady}
-            />
-          </Suspense>
-
-      </GlobeWorkspace>
-      <Card className="border-border/40 bg-card/60 md:hidden">
-        <CardContent className="p-6 text-center text-sm text-muted-foreground">{translateText("3D 流量转发图仅在 PC 端显示。")}</CardContent>
-      </Card>
-    </>
-  );
-}
-
 function routeModeOptionClass(active: boolean, disabled = false) {
   return segmentedOptionClassName(active, disabled, "gap-1.5 px-3");
-}
-
-function isValidPort(port: number, allowZero = false) {
-  return Number.isInteger(port) && port >= (allowZero ? 0 : 1) && port <= 65535;
-}
-
-function isValidTargetHost(value: string) {
-  return /^[a-zA-Z0-9]([a-zA-Z0-9\-_.]*[a-zA-Z0-9])?$|^[a-fA-F0-9:.]+$/.test(value.trim());
-}
-
-function normalizeRuleProtocol(value: unknown): RuleProtocol {
-  return value === "tcp" || value === "udp" || value === "both" ? value : "both";
-}
-
-function normalizeRuleForwardType(value: unknown): ForwardType {
-  return FORWARD_TYPES.includes(value as ForwardType) ? (value as ForwardType) : "iptables";
-}
-
-function getForwardGroupRuleForwardType(group: any | null | undefined, fallback: ForwardType | undefined = "iptables"): ForwardType {
-  if (!group) return fallback || "iptables";
-  if (!isForwardChainGroup(group) && String(group?.groupType || "") === "tunnel") return "gost";
-  return normalizeRuleForwardType(group?.forwardType || fallback);
-}
-
-function normalizePositiveRuleNumber(value: unknown, fallback: number) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-function normalizeRuleTransferSeconds(value: unknown, fallback: number) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? Math.min(3600, Math.max(10, Math.round(parsed))) : fallback;
-}
-
-function sanitizeRuleTransferFilePart(value: string) {
-  return value
-    .trim()
-    .replace(/[\\/:*?"<>|]+/g, "-")
-    .replace(/\s+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 48) || "rules";
-}
-
-function splitFailoverTargetLine(line: string) {
-  const value = line.trim();
-  if (!value) return null;
-  if (value.startsWith("[")) {
-    const end = value.indexOf("]");
-    if (end > 1 && value[end + 1] === ":") {
-      return { targetIp: value.slice(1, end).trim(), targetPort: Number(value.slice(end + 2).trim()) };
-    }
-    return { error: translateText("IPv6 地址请使用 [地址]:端口 格式") };
-  }
-  const index = value.lastIndexOf(":");
-  if (index <= 0 || index === value.length - 1) return { error: translateText("请按 地址:端口 格式填写") };
-  return { targetIp: value.slice(0, index).trim(), targetPort: Number(value.slice(index + 1).trim()) };
-}
-
-function parseRuleFailoverTargets(raw: unknown) {
-  if (!raw) return [];
-  try {
-    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map((target: any) => ({
-        targetIp: String(target?.targetIp || "").trim(),
-        targetPort: Number(target?.targetPort || 0),
-      }))
-      .filter((target) => target.targetIp && isValidPort(target.targetPort))
-      .slice(0, 10);
-  } catch {
-    return [];
-  }
-}
-
-function normalizeProxyProtocolVersion(value: unknown): ProxyProtocolVersion {
-  return Number(value) === 2 ? 2 : 1;
-}
-
-function formatFailoverTargetsText(raw: unknown) {
-  return parseRuleFailoverTargets(raw)
-    .map((target) => `${target.targetIp.includes(":") ? `[${target.targetIp}]` : target.targetIp}:${target.targetPort}`)
-    .join("\n");
-}
-
-function exportRuleForTransfer(rule: any): RuleTransferFileRule {
-  return {
-    name: String(rule?.name || "导入规则"),
-    forwardType: normalizeRuleForwardType(rule?.forwardType),
-    protocol: normalizeRuleProtocol(rule?.protocol),
-    sourcePort: Number(rule?.sourcePort || 0),
-    targetIp: String(rule?.targetIp || ""),
-    targetPort: Number(rule?.targetPort || 0),
-    isEnabled: rule?.isEnabled !== false,
-    telegramErrorNotifyEnabled: Boolean(rule?.telegramErrorNotifyEnabled),
-    proxyProtocolReceive: Boolean(rule?.proxyProtocolReceive),
-    proxyProtocolSend: Boolean(rule?.proxyProtocolSend),
-    proxyProtocolExitReceive: Boolean(rule?.proxyProtocolExitReceive),
-    proxyProtocolExitSend: Boolean(rule?.proxyProtocolExitSend),
-    proxyProtocolVersion: normalizeProxyProtocolVersion(rule?.proxyProtocolVersion),
-    tcpFastOpen: Boolean(rule?.tcpFastOpen),
-    zeroCopy: Boolean(rule?.zeroCopy),
-    udpOverTcp: Boolean(rule?.udpOverTcp),
-    udpOverTcpPort: Number(rule?.udpOverTcpPort || 0),
-    failoverEnabled: Boolean(rule?.failoverEnabled),
-    failoverStrategy: normalizeFailoverStrategy(rule?.failoverStrategy),
-    failoverTargets: parseRuleFailoverTargets(rule?.failoverTargets),
-    failoverSeconds: normalizeRuleTransferSeconds(rule?.failoverSeconds, 60),
-    recoverSeconds: normalizeRuleTransferSeconds(rule?.recoverSeconds, 120),
-    autoFailback: rule?.autoFailback !== false,
-  };
-}
-
-function downloadRuleTransferFiles(
-  rules: readonly any[],
-  scope: Record<string, unknown>,
-  fileNameBase: string,
-  format: "json" | "text" = "json",
-) {
-  const chunks = chunkBatchItems(rules, RULE_TRANSFER_MAX_IMPORT_COUNT);
-  chunks.forEach((chunk, index) => {
-    const payload = {
-      kind: RULE_TRANSFER_FILE_KIND,
-      version: RULE_TRANSFER_FILE_VERSION,
-      exportedAt: new Date().toISOString(),
-      scope,
-      rules: chunk.map(exportRuleForTransfer),
-    };
-    const content = format === "text" ? serializeRuleTransferText(payload.rules) : JSON.stringify(payload, null, 2);
-    const blob = new Blob([content], { type: format === "text" ? "text/plain;charset=utf-8" : "application/json;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    const partSuffix = chunks.length > 1 ? `-part-${index + 1}-of-${chunks.length}` : "";
-    anchor.href = url;
-    anchor.download = `${fileNameBase}${partSuffix}.${format === "text" ? "txt" : "json"}`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    globalThis.setTimeout(() => URL.revokeObjectURL(url), 0);
-  });
-  return chunks.length;
-}
-
-function normalizeFailoverTargetsForSubmit(text: string) {
-  const targets: Array<{ targetIp: string; targetPort: number }> = [];
-  const lines = String(text || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  if (lines.length > 10) return { error: translateText("备用出站最多支持 10 个") };
-  for (let index = 0; index < lines.length; index += 1) {
-    const parsed = splitFailoverTargetLine(lines[index]);
-    if (!parsed) continue;
-    if ("error" in parsed) return { error: translateText("第 {0} 行：{1}", [index + 1, parsed.error]) };
-    const targetIp = parsed.targetIp;
-    const targetPort = parsed.targetPort;
-    if (!isValidTargetHost(targetIp)) {
-      return { error: translateText("第 {0} 行：地址格式不正确", [index + 1]) };
-    }
-    if (!isValidPort(targetPort)) {
-      return { error: translateText("第 {0} 行：端口必须在 1-65535 之间", [index + 1]) };
-    }
-    targets.push({ targetIp, targetPort });
-  }
-  return { targets };
 }
 
 function RulesContent() {
@@ -1991,6 +1157,10 @@ function RulesContent() {
   const search = useSearch();
   const isMobile = useIsMobile();
   const utils = trpc.useUtils();
+  const invalidateRuleViews = () => Promise.all([
+    utils.rules.list.invalidate(), utils.rules.listPage.invalidate(),
+    utils.rules.mapItems.invalidate(), utils.rules.listSummary.invalidate(),
+  ]);
   const [ruleProbeCacheRevision, setRuleProbeCacheRevision] = useState(0);
   const invalidatedRuleProbeIdsRef = useRef(new Set<number>());
   const invalidateRuleProbeStatuses = useCallback((ruleIds: Iterable<number> | undefined) => {
@@ -2229,7 +1399,7 @@ function RulesContent() {
     category: ruleCategory,
     search: ruleSearchQuery,
   }, {
-    enabled: isRuleGlobeView,
+    enabled: isRuleGlobeView || isRuleTopologyView,
     initialCursor: 0,
     getNextPageParam: (lastPage) => lastPage.nextCursor,
     staleTime: 10_000,
@@ -2237,24 +1407,9 @@ function RulesContent() {
     placeholderData: (previousData) => previousData,
   });
   const mapRules = useMemo<any[]>(
-    () => ruleMapQuery.data?.pages.flatMap((page) => page.items as any[]) || [],
+    () => Array.from(new Map(ruleMapQuery.data?.pages.flatMap(page => page.items.map((rule: any) => [Number(rule.id), rule] as const))).values()),
     [ruleMapQuery.data?.pages],
   );
-  useEffect(() => {
-    if (!isRuleGlobeView || !ruleMapQuery.hasNextPage || ruleMapQuery.isFetchingNextPage) return;
-    const loadNextPage = () => void ruleMapQuery.fetchNextPage();
-    let idleHandle: number | undefined;
-    let timeoutHandle: ReturnType<typeof globalThis.setTimeout> | undefined;
-    if ("requestIdleCallback" in window) {
-      idleHandle = window.requestIdleCallback(loadNextPage, { timeout: 1_500 });
-    } else {
-      timeoutHandle = globalThis.setTimeout(loadNextPage, 120);
-    }
-    return () => {
-      if (idleHandle !== undefined && "cancelIdleCallback" in window) window.cancelIdleCallback(idleHandle);
-      if (timeoutHandle !== undefined) globalThis.clearTimeout(timeoutHandle);
-    };
-  }, [isRuleGlobeView, ruleMapQuery.fetchNextPage, ruleMapQuery.hasNextPage, ruleMapQuery.isFetchingNextPage]);
   const needsFullRuleList = (showCopyDialog && copyManageMode !== "groups")
     || showExportDialog
     || showImportDialog;
@@ -2320,10 +1475,7 @@ function RulesContent() {
   const createMutation = trpc.rules.create.useMutation({
     onSuccess: (data) => {
       utils.rules.personalGroups.invalidate();
-      utils.rules.list.invalidate();
-      utils.rules.listPage.invalidate();
-      utils.rules.mapItems.invalidate();
-      utils.rules.listSummary.invalidate();
+      void invalidateRuleViews();
       setShowDialog(false);
       resetForm();
       const msg = data.sourcePort ? translateText("规则创建成功，源端口: {0}", [data.sourcePort]) : translateText("规则创建成功");
@@ -2336,10 +1488,7 @@ function RulesContent() {
     onSuccess: (_data, variables) => {
       utils.rules.personalGroups.invalidate();
       invalidateRuleProbeStatuses([Number(variables.id)]);
-      utils.rules.list.invalidate();
-      utils.rules.listPage.invalidate();
-      utils.rules.mapItems.invalidate();
-      utils.rules.listSummary.invalidate();
+      void invalidateRuleViews();
       setShowDialog(false);
       setGlobeRuleName(null);
       resetForm();
@@ -2352,10 +1501,7 @@ function RulesContent() {
     onSuccess: (_data, variables) => {
       utils.rules.personalGroups.invalidate();
       invalidateRuleProbeStatuses([Number(variables.id)]);
-      utils.rules.list.invalidate();
-      utils.rules.listPage.invalidate();
-      utils.rules.mapItems.invalidate();
-      utils.rules.listSummary.invalidate();
+      void invalidateRuleViews();
       toast.success(translateText("规则已删除"));
     },
     onError: (err) => toast.error(err.message || translateText("删除失败")),
@@ -2446,10 +1592,7 @@ function RulesContent() {
     onSuccess: async (_data, variables) => {
       invalidateRuleProbeStatuses([Number(variables.id)]);
       await Promise.all([
-        utils.rules.list.invalidate(),
-        utils.rules.listPage.invalidate(),
-        utils.rules.mapItems.invalidate(),
-        utils.rules.listSummary.invalidate(),
+        invalidateRuleViews(),
         utils.auth.me.invalidate(),
         utils.billing.me.invalidate(),
       ]);
@@ -2623,6 +1766,7 @@ function RulesContent() {
     setImportScopeType(preferredImportType);
     setImportResourceId("");
     setImportResourceSearch("");
+    setBatchReport([]); setTrialFirst(false);
     setShowCopyDialog(true);
   };
 
@@ -2648,6 +1792,7 @@ function RulesContent() {
       tunnelId: rule.tunnelId || null,
       forwardGroupId: rule.forwardGroupId || null,
       sourcePort: rule.sourcePort,
+      listenFamily:rule.listenFamily||null,targetFamily:rule.targetFamily||null,
       targetIp: rule.targetIp,
       targetPort: rule.targetPort,
       telegramErrorNotifyEnabled: !!rule.telegramErrorNotifyEnabled,
@@ -2660,7 +1805,6 @@ function RulesContent() {
       proxyProtocolExitSend: !!rule.proxyProtocolExitSend,
       proxyProtocolVersion: normalizeProxyProtocolVersion(rule.proxyProtocolVersion),
       tcpFastOpen: !!rule.tcpFastOpen,
-      zeroCopy: !!rule.zeroCopy,
       udpOverTcp: !!rule.udpOverTcp,
       udpOverTcpPort: Number(rule.udpOverTcpPort || 0),
       failoverEnabled: !!rule.failoverEnabled,
@@ -3255,7 +2399,6 @@ function RulesContent() {
       proxyProtocolExitSend: !!rule.proxyProtocolExitSend,
       proxyProtocolVersion: normalizeProxyProtocolVersion(rule.proxyProtocolVersion),
       tcpFastOpen: !!rule.tcpFastOpen,
-      zeroCopy: !!rule.zeroCopy,
       udpOverTcp: !!rule.udpOverTcp,
       udpOverTcpPort: Number(rule.udpOverTcpPort || 0),
       failoverEnabled: keepFailover,
@@ -3330,10 +2473,7 @@ function RulesContent() {
         if (result.value.copied) copied += 1;
       }
       await Promise.all([
-        utils.rules.list.invalidate(),
-        utils.rules.listPage.invalidate(),
-        utils.rules.mapItems.invalidate(),
-        utils.rules.listSummary.invalidate(),
+        invalidateRuleViews(),
         utils.rules.trafficSummary.invalidate(),
         utils.rules.personalGroups.invalidate(),
       ]);
@@ -3347,6 +2487,53 @@ function RulesContent() {
     }
   };
 
+  const [trialFirst,setTrialFirst]=useState(false);
+  const [batchReport,setBatchReport]=useState<string[]>([]);
+  const [previewing,setPreviewing]=useState(false);
+  const previewBatchPorts=async()=>{
+    setPreviewing(true);
+    const report:string[]=[];
+    try{
+      for(const rule of copySelectedRules){
+        const next=buildBatchEditRulePayload(rule,rule.sourcePort);
+        const groupId=next.forwardGroupId===undefined?rule.forwardGroupId:next.forwardGroupId;
+        const result=await utils.client.rules.checkPort.query({
+          ...(groupId?{forwardGroupId:groupId}:{hostId:next.hostId||rule.hostId,tunnelId:next.tunnelId??rule.tunnelId}),
+          sourcePort:rule.sourcePort,protocol:rule.protocol,excludeRuleId:rule.id,
+        });
+        const outcome=result.configurationError || result.reason || (result.used?translateText("端口冲突"):translateText("可用"));
+        const entries=result.entries?.map(e=>"#"+e.hostId+" "+(e.conflict?translateText("端口冲突"):translateText("可用"))).join(" · ");
+        const change=result.used && hasBatchEditRouteSelection && copyConflictStrategy==="auto" ? translateText("可能自动换端口"):"";
+        report.push("#"+rule.id+" :"+rule.sourcePort+" · "+(entries||outcome)+" "+change);
+      }
+      setBatchReport(report);
+    }catch(error:any){toast.error(error.message)}
+    finally{setPreviewing(false)}
+  };
+  const verifyEntryTrial=async(rule:any,port:number)=>{
+    const ruleId=Number(rule.id);
+    const expected=buildBatchEditRulePayload(rule,port);
+    let batchId:string|undefined;
+    for (const stage of ["confirm","test"]){
+      const deadline=Date.now()+90000;
+      for(;;){
+        const state=await utils.client.rules.entryTrial.query({ruleId,batchId});
+        if(state.sourcePort!==port || state.targetIp!==(expected.targetIp??rule.targetIp) || state.targetPort!==(expected.targetPort??rule.targetPort))
+          throw Error(translateText("规则已变化，请重新核对"));
+        const pending=state.entries.filter((e:any)=>!e.ready);
+        if(!pending.length)break;
+        const message=pending.map((e:any)=>"#"+e.hostId+" "+e.reason).join(" · ");
+        if(Date.now()>=deadline || pending.some((e:any)=>e.failed)) throw Error(message);
+        setBatchReport(["#"+ruleId+" :"+port+" · "+message]);
+        await new Promise(resolve=>setTimeout(resolve,2000));
+      }
+      if(stage==="confirm"){
+        const test=await utils.client.rules.startSelfTest.mutate({ruleId});
+        if(!("batchId" in test) || !test.batchId) throw Error(translateText("未收到入口自测批次"));
+        batchId=String(test.batchId);
+      }
+    }
+  };
   const handleBatchEditRules = async () => {
     if (copySelectedRules.length === 0) {
       toast.error(translateText("请选择要批量编辑的规则"));
@@ -3373,33 +2560,55 @@ function RulesContent() {
       return;
     }
     setCopyWorking(true);
-    let updated = 0;
-    try {
-      const results = await runQueuedRules(copySelectedRules, "批量编辑", (rule: any) => ({ operation: "update",
-        input: buildBatchEditRulePayload(rule, Number(rule.sourcePort || 0)), conflictStrategy: hasBatchEditRouteSelection ? copyConflictStrategy : "error",
-      }), result => ({ updated: result.status === "succeeded", skipped: result.status === "skipped" }));
-      for (const result of results) {
-        if (result.status === "rejected") continue;
-        if (result.value.updated) updated += 1;
+    const remaining=[...copySelectedRules];
+    const report:string[]=[];
+    const trial=trialFirst && remaining.length>1 && !hasBatchEditRouteSelection && (hasBatchEditTargetIpChange || hasBatchEditTargetPortChange);
+    const submit=async(rows:any[])=>runQueuedRules(rows, "批量编辑", (rule:any) => ({operation:"update",
+        input:buildBatchEditRulePayload(rule,Number(rule.sourcePort||0)),conflictStrategy:hasBatchEditRouteSelection?copyConflictStrategy:"error",
+      }),result=>({updated:result.status==="succeeded",port:result.value?.sourcePort}));
+    let uncertain:any[]=[];
+    try{
+      if(trial){
+        const first = remaining[0];
+        if (getRuleForwardGroupKind(first, forwardGroupById) !== "local" ||
+          remaining.some(rule => !rule.isEnabled || !rule.isForwardGroupTemplate ||
+            Number(rule.forwardGroupId) !== Number(first.forwardGroupId))) {
+          throw new Error(translateText("先试一条时，请只选择同一端口资源下已启用的规则"));
+        }
+        await utils.client.rules.entryTrial.query({ruleId:first.id});
+        remaining.shift();
+        uncertain=[first];
+        const [result]=await submit([first]);
+        if(result?.status!=="fulfilled" || !result.value.updated) throw Error(result?.status==="rejected"?String(result.reason):translateText("首条未执行"));
+        const port=result.value.port || first.sourcePort;
+        uncertain = [{ ...first, sourcePort: port }];
+        await verifyEntryTrial(first,port);
+        uncertain=[];
+        report.push("#"+first.id+" :"+port+" · "+translateText("全部入口自测通过"));
       }
-      invalidateRuleProbeStatuses(results
-        .filter((result) => result.status === "fulfilled" && result.value.updated)
-        .map((result) => Number(result.item.id)));
-      await Promise.all([
-        utils.rules.list.invalidate(),
-        utils.rules.listPage.invalidate(),
-        utils.rules.mapItems.invalidate(),
-        utils.rules.listSummary.invalidate(),
-        utils.rules.trafficSummary.invalidate(),
-        utils.rules.personalGroups.invalidate(),
-      ]);
-      if (showCopyDialog) await fullRulesQuery.refetch();
-      const failures = results.filter((result) => result.status === "rejected");
-      if (!failures.length && updated > 0) setShowCopyDialog(false);
-    } catch (error: any) {
-      toast.error(translateText("批量编辑处理失败：") + (error?.message || translateText("请检查目标配置")));
-    } finally {
+      uncertain=remaining.splice(0);
+      const results=await submit(uncertain);
+      const retry:number[]=[];
+      for(const item of results){
+        const id=Number(item.item.id);
+        if(item.status==="fulfilled" && item.value.updated){
+          report.push("#"+id+" :"+(item.value.port ?? "?")+" · "+translateText("已提交"));
+        }else{
+          retry.push(id);
+          report.push("#"+id+" · "+(item.status==="rejected"?String(item.reason):translateText("已跳过")));
+        }
+      }
+      setCopyRuleIds(retry);
+      setBatchReport(report);
+    }catch(error:any){
+      setCopyRuleIds(remaining.map(r=>Number(r.id)));
+      setBatchReport([...report,...uncertain.map(r=>"#"+r.id+" :"+r.sourcePort+" · "+translateText("结果待核对")+" · "+error.message),
+        ...remaining.map(r=>"#"+r.id+" · "+translateText("未执行"))]);
+      toast.warning(translateText("已暂停批量编辑，剩余 {0} 条未执行",[remaining.length]));
+    }finally{
+      setTrialFirst(false);
       setCopyWorking(false);
+      await refreshBatchRuleState();
     }
   };
 
@@ -3421,8 +2630,7 @@ function RulesContent() {
   const refreshBatchRuleState = async () => {
     invalidateRuleProbeStatuses(copySelectedRules.map((rule: any) => Number(rule.id)));
     await Promise.all([
-      utils.rules.list.invalidate(), utils.rules.listPage.invalidate(),
-      utils.rules.mapItems.invalidate(), utils.rules.listSummary.invalidate(),
+      invalidateRuleViews(),
       utils.rules.trafficSummary.invalidate(), utils.rules.personalGroups.invalidate(),
       utils.auth.me.invalidate(), utils.billing.me.invalidate(),
     ]);
@@ -3482,10 +2690,7 @@ function RulesContent() {
       invalidateRuleProbeStatuses(deletedIdList);
       setCopyRuleIds((prev) => prev.filter((id) => !deletedIds.has(Number(id))));
       await Promise.all([
-        utils.rules.list.invalidate(),
-        utils.rules.listPage.invalidate(),
-        utils.rules.mapItems.invalidate(),
-        utils.rules.listSummary.invalidate(),
+        invalidateRuleViews(),
         utils.rules.trafficSummary.invalidate(),
         utils.rules.personalGroups.invalidate(),
       ]);
@@ -3647,6 +2852,7 @@ function RulesContent() {
         forwardGroupId: isForwardGroupRouteMode ? form.forwardGroupId : null,
         sourcePort: form.sourcePort,
         isEnabled: portStatus === "available" ? true : undefined,
+        listenFamily:supportsFamilies(submitForwardType)?form.listenFamily:null,targetFamily:supportsFamilies(submitForwardType)?form.targetFamily:null,
         targetIp: form.targetIp,
         targetPort: form.targetPort,
         telegramErrorNotifyEnabled: form.telegramErrorNotifyEnabled,
@@ -3667,6 +2873,7 @@ function RulesContent() {
         tunnelId: form.routeMode === "tunnel" ? form.tunnelId : null,
         forwardGroupId: isForwardGroupRouteMode ? form.forwardGroupId : null,
         sourcePort: form.sourcePort,
+        listenFamily:supportsFamilies(submitForwardType)?form.listenFamily:null,targetFamily:supportsFamilies(submitForwardType)?form.targetFamily:null,
         targetIp: form.targetIp,
         targetPort: form.targetPort,
         telegramErrorNotifyEnabled: form.telegramErrorNotifyEnabled,
@@ -4328,13 +3535,11 @@ function RulesContent() {
     isReady: !isLoading && !!rulePageQuery.data,
   });
   const pagedRules = rulePagination.items;
-  const ruleSortingEnabled = isCompleteRuleSortScope(ruleCategory, filterResource)
-    && activePersonalGroupId === null
-    && (user?.role === "admin" || !pagedRules.some(isAdminManagedRule))
-    && (effectiveViewMode === "card" || effectiveViewMode === "table")
-    && ruleSearchQuery.trim().length === 0
-    && (user?.role !== "admin" || filterUser !== "all");
-  const ruleSortingReady = ruleSortingEnabled && !rulePageQuery.isPlaceholderData;
+  const { enabled: ruleSortingEnabled, ready: ruleSortingReady } = ruleSortAvailability({
+    category: ruleCategory, resource: filterResource, personalGroupId: activePersonalGroupId,
+    admin: user?.role === "admin", hasManagedRows: pagedRules.some(isAdminManagedRule),
+    view: effectiveViewMode, search: ruleSearchQuery, filterUser, placeholder: rulePageQuery.isPlaceholderData,
+  });
   const ruleSortableItems = useMemo(() => {
     if (!ruleSortingEnabled) return [];
     return pagedRules.filter((rule: any) => !rule.forwardGroupRuleId && !rule.forwardGroupMemberId);
@@ -4353,10 +3558,7 @@ function RulesContent() {
       }, {
         onError: () => ruleOrder.release(requestId),
         onSettled: () => ruleOrder.resync(requestId, () => Promise.all([
-          utils.rules.list.invalidate(),
-          utils.rules.listPage.invalidate(),
-          utils.rules.mapItems.invalidate(),
-          utils.rules.listSummary.invalidate(),
+          invalidateRuleViews(),
         ])),
       });
     },
@@ -5227,7 +4429,6 @@ function RulesContent() {
         proxyProtocolExitSend: false,
         proxyProtocolVersion: 1,
         tcpFastOpen: false,
-        zeroCopy: false,
         udpOverTcp: false,
         udpOverTcpPort: 0,
         failoverEnabled: false,
@@ -5265,6 +4466,9 @@ function RulesContent() {
     }
     if (importFileError) return { ok: false, message: importFileError, rules: [] };
     if (!importFile) return { ok: false, message: translateText("请选择导入文件"), rules: [] };
+    if (user?.role !== "admin" && importFile.rules.some(rule => Object.keys(importRulePolicy(rule)).length)) {
+      return { ok: false, message: translateText("仅管理员可修改单条规则的限额和有效期"), rules: [] };
+    }
     return { ok: true, message: translateText("已识别 {0} 条{1}规则", [importFile.rules.length, ruleTransferScopeLabels[importScopeType]]), rules: importFile.rules };
   }, [importFile, importFileError, importResourceId, importScopeType, importSourceMode, manualImportValidation,isNyanpassImport,nyanpassPaste,nyanpassFile,importNyanpassProtocol,importNyanpassAcknowledged,selectedImportResource,user?.role]);
 
@@ -5399,7 +4603,7 @@ function RulesContent() {
       targetIp: rule.targetIp,
       targetPort: rule.targetPort,
       isEnabled: rule.isEnabled,
-      ...(isNyanpassImport && rule.rateLimitMbps ? {rateLimitMbps:rule.rateLimitMbps} : {}),
+      ...importRulePolicy(rule),
       telegramErrorNotifyEnabled: telegramBotReady && !!rule.telegramErrorNotifyEnabled,
       proxyProtocolReceive: rule.proxyProtocolReceive,
       proxyProtocolSend: rule.proxyProtocolSend,
@@ -5407,7 +4611,6 @@ function RulesContent() {
       proxyProtocolExitSend: rule.proxyProtocolExitSend,
       proxyProtocolVersion: rule.proxyProtocolVersion,
       tcpFastOpen: rule.tcpFastOpen,
-      zeroCopy: rule.zeroCopy,
       udpOverTcp: rule.udpOverTcp,
       udpOverTcpPort: rule.udpOverTcpPort || null,
       failoverEnabled: importScopeType === "chain" ? false : rule.failoverEnabled,
@@ -5434,10 +4637,7 @@ function RulesContent() {
       }), result => result.value);
       const failures = results.filter((result) => result.status === "rejected");
       await Promise.all([
-        utils.rules.list.invalidate(),
-        utils.rules.listPage.invalidate(),
-        utils.rules.mapItems.invalidate(),
-        utils.rules.listSummary.invalidate(),
+        invalidateRuleViews(),
         utils.rules.trafficSummary.invalidate(),
       ]);
       if (showCopyDialog) await fullRulesQuery.refetch();
@@ -6597,7 +5797,7 @@ function RulesContent() {
               fallbackValue={translateText("0 / 0 已启用")}
             />
           </Badge>
-          <div role="group" aria-label={translateText("视图")} className="inline-flex items-center justify-self-end overflow-hidden rounded-md border border-border/40">
+          <div role="group" aria-label={translateText("视图")} className="panel-view-switch inline-flex items-center justify-self-end overflow-hidden rounded-md border border-border/40">
             <Button
               variant={displayMode === "compact" ? "secondary" : "ghost"}
               size="icon"
@@ -6954,43 +6154,56 @@ function RulesContent() {
       </div>}
 
       {isOwnRuleScope && <RuleGroupBar value={activePersonalGroupId} onChange={setPersonalGroupFilter} category={ruleCategory} />}
+      {(isRuleGlobeView || isRuleTopologyView) && <MapPagination query={ruleMapQuery} />}
       <RuleContentTransition transitionKey={ruleContentTransitionKey}>
-      {!showGlobeRuleEditor && (isLoading || (isRuleTopologyView ? rulePageQuery.isPlaceholderData : !ruleStatusSnapshotReady && !hasCachedRuleStatus)) ? (
+      {!showGlobeRuleEditor && (isLoading || (isRuleTopologyView ? ruleMapQuery.isLoading || ruleMapQuery.isPlaceholderData : !ruleStatusSnapshotReady && !hasCachedRuleStatus)) ? (
         <DataSectionLoading label={isLoading || isRuleTopologyView ? translateText("正在加载转发规则") : translateText("正在加载规则状态")} />
-      ) : filteredRules.length > 0 || showGlobeRuleEditor ? (
+      ) : (isRuleTopologyView ? mapRules.length > 0 : filteredRules.length > 0 || showGlobeRuleEditor) ? (
         <>
-          {isRuleTopologyView ? (
+          {isRuleTopologyView && RuleTopologyView ? (
             <div ref={topologyViewRef} className="scroll-mt-16">
-              <RuleTopologyView
-                rules={pagedRules}
-                selectedId={topologyRuleId}
-                onSelect={setTopologyRuleId}
-              />
+              <Suspense fallback={<DataSectionLoading label={translateText("正在加载转发规则")} />}>
+                <RuleTopologyView
+                  rules={mapRules}
+                  total={Number(ruleMapQuery.data?.pages[0]?.totalItems ?? filteredRuleTotal)}
+                  resources={{ hosts: hostById, tunnels: tunnelById, groups: forwardGroupById }}
+                  refreshing={ruleMapQuery.isFetching}
+                  onRefresh={() => void ruleMapQuery.refetch()}
+                  selectedId={topologyRuleId}
+                  onSelect={setTopologyRuleId}
+                  onEditRule={rule => {
+                    if (user?.role !== "admin" && isAdminManagedRule(rule)) return;
+                    openEdit(rule);
+                  }}
+                />
+              </Suspense>
             </div>
           ) : effectiveViewMode === "globe" ? (
             (!hosts || !tunnels || !forwardGroups) && !showGlobeRuleEditor ? (
               <DataSectionLoading label={translateText("正在加载转发流量地图")} />
             ) : (
-              <RuleTrafficGlobe
-                rules={filteredRules}
-                hosts={hosts || []}
-                tunnels={tunnels || []}
-                forwardGroups={forwardGroups || []}
-                trafficByRule={trafficByRule}
-                trafficRangeLabel={trafficRangeLabel}
-                targetGeoByAddress={targetGeoByAddress}
-                targetGeoLookupReady={targetGeoLookupReady}
-                onEditRule={rule => {
-                  if (showDialog) return;
-                  openEdit(rule);
-                  setGlobeRuleName(rule.name || translateText("规则 #{0}", [rule.id]));
-                }}
-                editorRuleId={showGlobeRuleEditor ? editingId : null}
-                editor={showGlobeRuleEditor ? summary => <GlobeEditor title={translateText("编辑规则")} name={globeRuleName!}
-                  pending={isPending} onClose={closeRuleEditor} actions={renderRuleFormActions()} summary={summary}>
-                  {renderRuleFormBody()}
-                </GlobeEditor> : undefined}
-              />
+              <Suspense fallback={<DataSectionLoading label={translateText("正在加载转发流量地图")} />}>
+                <RuleTrafficGlobe
+                  rules={filteredRules}
+                  hosts={hosts || []}
+                  tunnels={tunnels || []}
+                  forwardGroups={forwardGroups || []}
+                  trafficByRule={trafficByRule}
+                  trafficRangeLabel={trafficRangeLabel}
+                  targetGeoByAddress={targetGeoByAddress}
+                  targetGeoLookupReady={targetGeoLookupReady}
+                  onEditRule={rule => {
+                    if (showDialog) return;
+                    openEdit(rule);
+                    setGlobeRuleName(rule.name || translateText("规则 #{0}", [rule.id]));
+                  }}
+                  editorRuleId={showGlobeRuleEditor ? editingId : null}
+                  editor={showGlobeRuleEditor ? summary => <GlobeEditor title={translateText("编辑规则")} name={globeRuleName!}
+                    pending={isPending} onClose={closeRuleEditor} actions={renderRuleFormActions()} summary={summary}>
+                    {renderRuleFormBody()}
+                  </GlobeEditor> : undefined}
+                />
+              </Suspense>
             )
           ) : effectiveViewMode === "card" ? (
             <RuleCardModeTransition mode={effectiveRuleCardSize}>
@@ -7108,7 +6321,7 @@ function RulesContent() {
               </Card>
             </>
           )}
-          <PersistentPagination pagination={rulePagination} itemName={translateText("条规则")} className="mt-5" />
+          {!isRuleTopologyView && !isRuleGlobeView && <PersistentPagination pagination={rulePagination} itemName={translateText("条规则")} className="mt-5" />}
         </>
       ) : (
         <Card className="border-border/40 bg-card/60 backdrop-blur-md">
@@ -7159,17 +6372,19 @@ function RulesContent() {
       )}
 
       {selfTestRule && (
-        <SelfTestDialog
-          ruleId={selfTestRule.id}
-          ruleName={selfTestRule.name}
-          probeMethod={ruleLatencyProbeMethodForRule(selfTestRuleDetail || selfTestRule)}
-          sourceLabel={selfTestLinkTestNodeData.sourceLabel}
-          targetLabel={selfTestLinkTestNodeData.targetLabel}
-          nodeMeta={selfTestLinkTestNodeData.nodeMeta}
-          plannedSegments={selfTestLinkTestNodeData.plannedSegments}
-          open={!!selfTestRule}
-          onOpenChange={(v) => { if (!v) setSelfTestRule(null); }}
-        />
+        <Suspense fallback={null}>
+          <SelfTestDialog
+            ruleId={selfTestRule.id}
+            ruleName={selfTestRule.name}
+            probeMethod={ruleLatencyProbeMethodForRule(selfTestRuleDetail || selfTestRule)}
+            sourceLabel={selfTestLinkTestNodeData.sourceLabel}
+            targetLabel={selfTestLinkTestNodeData.targetLabel}
+            nodeMeta={selfTestLinkTestNodeData.nodeMeta}
+            plannedSegments={selfTestLinkTestNodeData.plannedSegments}
+            open={!!selfTestRule}
+            onOpenChange={(v) => { if (!v) setSelfTestRule(null); }}
+          />
+        </Suspense>
       )}
 
       <Dialog
@@ -7762,6 +6977,12 @@ function RulesContent() {
                       </SelectContent>
                     </Select>
                     <p className="text-xs text-muted-foreground">{translateText("仅在替换入口资源且原源端口冲突时生效。")}</p>
+                    <Button type="button" variant="outline" size="sm" disabled={previewing||copyActionPending||!copySelectedRules.length} onClick={previewBatchPorts}>{previewing?translateText("检查中"):translateText("按入口预览端口")}</Button>
+                    {!hasBatchEditRouteSelection && copySelectedRules.length>1 && <label className="flex items-center gap-2 text-xs">
+                      <input type="checkbox" checked={trialFirst} disabled={copyActionPending} onChange={e=>setTrialFirst(e.target.checked)}/>
+                      {translateText("先试第 1 条端口资源规则，全部入口确认并自测通过后继续")}
+                    </label>}
+                    {!!batchReport.length && <div role="status" className="max-h-44 overflow-auto rounded-md border p-2 font-mono text-xs">{batchReport.map((line,i)=><p key={i} className="break-words py-0.5">{line}</p>)}</div>}
                   </div>
                 </div>
                 ) : (
@@ -7958,7 +7179,7 @@ function RulesContent() {
                     type="button"
                     variant={isBatchEditMode ? "default" : "outline"}
                     onClick={isBatchEditMode ? handleBatchEditRules : handleCopyRules}
-                    disabled={isBatchEditMode ? batchEditDisabled : batchCopyDisabled}
+                    disabled={isBatchEditMode ? (batchEditDisabled || previewing) : batchCopyDisabled}
                   >
                     {copyActionPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : isBatchEditMode ? <Pencil className="mr-2 h-4 w-4" /> : <ClipboardCopy className="mr-2 h-4 w-4" />}
                     {isBatchEditMode ? translateText("应用批量编辑") : translateText("复制所选规则")}
@@ -8309,6 +7530,7 @@ function RulesContent() {
                   </p>
                 )}
               </div>
+              {(isForwardGroupRouteMode ? selectedForwardGroupIsPort : form.routeMode==="local") && supportsFamilies(effectiveRouteForwardType) && <ForwardFamilyFields value={form} resource={isForwardGroupRouteMode?selectedForwardGroup:undefined} onChange={patch=>setForm(prev=>({...prev,...patch}))}/>}
               <div className="space-y-2">
                 <Label>{translateText("目标地址")}</Label>
                 <Input
@@ -8455,176 +7677,6 @@ function RulesContent() {
     );
   }
 
-}
-
-function SelfTestDialog({
-  ruleId,
-  ruleName,
-  probeMethod,
-  sourceLabel,
-  targetLabel,
-  nodeMeta,
-  plannedSegments,
-  open,
-  onOpenChange,
-}: {
-  ruleId: number;
-  ruleName: string;
-  probeMethod?: "tcping" | "ping";
-  sourceLabel?: string;
-  targetLabel?: string;
-  nodeMeta?: Record<string, any>;
-  plannedSegments?: LinkTestPlannedSegment[];
-  open: boolean;
-  onOpenChange: (v: boolean) => void;
-}) {
-  const utils = trpc.useUtils();
-  const [optimisticTesting, setOptimisticTesting] = useState(false);
-  const [activeTestId, setActiveTestId] = useState<number | null>(null);
-  const manualTestRef = useRef(false);
-  const { data: latest } = trpc.rules.latestTest.useQuery(
-    { ruleId, includeActive: optimisticTesting },
-    {
-      enabled: open,
-      refetchInterval: adaptivePollingInterval(pollingInterval("interactive", open)),
-      refetchOnWindowFocus: false,
-    }
-  );
-  const startMutation = trpc.rules.startSelfTest.useMutation({
-    onSuccess: (data) => {
-      const nextTestId = Number(data?.id) || 0;
-      if (nextTestId > 0) {
-        setActiveTestId(nextTestId);
-      } else {
-        setOptimisticTesting(false);
-        setActiveTestId(null);
-        manualTestRef.current = false;
-      }
-      utils.rules.latestTest.invalidate({ ruleId });
-    },
-    onError: (e) => {
-      setOptimisticTesting(false);
-      setActiveTestId(null);
-      manualTestRef.current = false;
-      toast.error(e?.message || translateText("下发失败"));
-    },
-  });
-
-  const status = latest?.status as string | undefined;
-  const isServerTesting = status === "pending" || status === "running";
-  const isTerminalStatus = !!status && !isServerTesting;
-  const latestTestId = Number((latest as any)?.id) || 0;
-  useEffect(() => {
-    if (!open) {
-      setOptimisticTesting(false);
-      setActiveTestId(null);
-      manualTestRef.current = false;
-    }
-  }, [open]);
-  useEffect(() => {
-    if (!optimisticTesting || !activeTestId || !isTerminalStatus) return;
-    if (latestTestId >= activeTestId) {
-      handoffManualTestResult(
-        latest,
-        (result) => utils.rules.latestTest.setData(
-          { ruleId, includeActive: false },
-          result,
-        ),
-        () => setOptimisticTesting(false),
-      );
-      void Promise.all([
-        utils.rules.trafficSummary.invalidate(),
-        utils.rules.tcpingSeries.invalidate({ ruleId, hours: 24 }),
-      ]);
-      setActiveTestId(null);
-      if (status === "success") manualTestRef.current = false;
-    }
-  }, [activeTestId, isTerminalStatus, latest, latestTestId, optimisticTesting, ruleId, status, utils]);
-  useEffect(() => {
-    if (!startMutation.isError) return;
-    setOptimisticTesting(false);
-    setActiveTestId(null);
-  }, [startMutation.isError]);
-  const isTesting = startMutation.isPending || optimisticTesting || isServerTesting;
-  const isSuccess = status === "success";
-  const isTimeout = status === "timeout";
-  const awaitingNewTest = optimisticTesting && (!activeTestId || latestTestId < activeTestId);
-  const displayedMessage = awaitingNewTest ? null : latest?.message;
-  const parsedMessage = useMemo(() => parseLinkTestMessage(displayedMessage), [displayedMessage]);
-  const testSource = forwardGroupSelfTestSource(latest);
-  const testSegments: LinkTestPlannedSegment[] | undefined = parsedMessage.kind === "port-entry-summary" ? undefined : testSource ? [{
-    from: testSource.label,
-    to: testSource.targetLabel || targetLabel || ruleName,
-    fromHostId: testSource.hostId,
-    toHostId: null,
-    fromMeta: nodeMeta?.[String(testSource.hostId)],
-    toMeta: nodeMeta?.[testSource.targetLabel || targetLabel || ruleName],
-  }] : plannedSegments;
-  const plannedSegmentCount = testSegments?.length || parsedMessage.details.length || 0;
-  const probeDialogSizeClass = plannedSegmentCount >= 3 ? "sm:max-w-4xl" : plannedSegmentCount >= 2 ? "sm:max-w-3xl" : "sm:max-w-xl";
-  const lastFailureToastKey = useRef("");
-  useEffect(() => {
-    if (!open) {
-      lastFailureToastKey.current = "";
-      return;
-    }
-    const message = parsedMessage.message.trim();
-    if (!isTesting && manualTestRef.current && latest && !isSuccess && isTerminalStatus) {
-      const key = `${ruleId}:${status}:${latest?.updatedAt || ""}:${message}`;
-      if (lastFailureToastKey.current !== key) {
-        lastFailureToastKey.current = key;
-        manualTestRef.current = false;
-        toast.error(isTimeout ? translateText("转发链路自测超时") : translateText("转发链路自测失败"), { duration: 5000 });
-      }
-    }
-  }, [open, isTesting, isSuccess, isTerminalStatus, isTimeout, latest, latest?.updatedAt, parsedMessage.message, ruleId, status]);
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={`${probeDialogSizeClass} min-w-0`}>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Activity className="h-5 w-5" />{translateText("延迟探测")}</DialogTitle>
-          <DialogDescription>{ruleName}</DialogDescription>
-        </DialogHeader>
-
-        {probeMethod === "ping" && <p className="text-xs leading-5 text-muted-foreground">{translateText("UDP 延迟仅供参考，不代表实际延迟。")}</p>}
-
-        <LinkTestProbeView
-          parsed={parsedMessage}
-          fallbackLatencyMs={!awaitingNewTest && typeof latest?.latencyMs === "number" && latest.latencyMs > 0 ? latest.latencyMs : null}
-          isSuccess={isSuccess}
-          isTesting={isTesting}
-          sourceLabel={testSource?.label || sourceLabel}
-          targetLabel={targetLabel}
-          nodeMeta={nodeMeta}
-          plannedSegments={testSegments}
-          ignorePlannedResultsWhenDetailsPresent
-          compactFrom={3}
-          roomyNodes
-          mobileStacked
-          wrapDesktopRows
-        />
-
-        <DialogFooter className="gap-2">
-          <Button
-            className="w-full min-w-0 gap-2 sm:w-auto sm:min-w-[112px]"
-            disabled={isTesting}
-            onClick={() => {
-              manualTestRef.current = true;
-              setOptimisticTesting(true);
-              setActiveTestId(null);
-              startMutation.mutate({ ruleId });
-            }}
-          >
-            <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
-              {isTesting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Activity className="h-4 w-4" />}
-            </span>
-            {isTesting ? translateText("探测中...") : translateText("链路测试")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
 }
 export default function RulesPage() {
   return (

@@ -352,6 +352,7 @@ async function clearExistingPanelData() {
   await ensureDatabaseSchema();
   await withDatabaseTransaction(async () => {
     const settings = await getAllSettings();
+    await executeRaw("DELETE FROM rule_task_receipts");
     for (const table of [...MIGRATION_TABLES].reverse()) {
       await executeRaw(`DELETE FROM ${quoteIdentifier(table)}`);
     }

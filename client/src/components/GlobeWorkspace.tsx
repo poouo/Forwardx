@@ -193,8 +193,8 @@ export function GlobeWorkspace({ title, subtitle, stats, scene, sidebar, editor,
           <div className="absolute inset-0"><GlobeSceneBoundary>{scene.size.width > 1 && children}</GlobeSceneBoundary></div>
           {empty && <div className="pointer-events-none absolute inset-0 z-[2] grid place-items-center px-8"><div className="rounded-xl border border-border/60 bg-card/90 px-5 py-3 text-center text-sm text-muted-foreground shadow-sm">{empty}</div></div>}
           <div className="pointer-events-none absolute inset-x-4 bottom-4 z-[3] flex items-end justify-between gap-3">
-            <div className="space-y-2 text-[11px] text-muted-foreground"><div className="flex flex-wrap items-center gap-3">{legend}</div><p className="flex items-center gap-1.5"><ScanLine className="h-3.5 w-3.5" />{t(flat ? "拖动平移 · 滚轮缩放" : "拖动旋转 · 滚轮缩放")}</p></div>
-            <div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-xl border border-border/70 bg-card/95 p-1 shadow-sm">
+            <div className="globe-legend space-y-1.5 text-[11px]"><div className="flex flex-wrap items-center gap-3">{legend}</div><p className="flex items-center gap-1.5"><ScanLine className="h-3.5 w-3.5" />{t(flat ? "拖动平移 · 滚轮缩放" : "拖动旋转 · 滚轮缩放")}</p></div>
+            <div className="globe-controls pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-xl border p-1">
               {!flat && <><Button variant="ghost" size="icon" className="h-8 w-8" disabled={!scene.ready || !scene.motionEnabled} aria-label={t(scene.rotating ? "暂停旋转" : "自动旋转")} title={t(scene.rotating ? "暂停旋转" : "自动旋转")} aria-pressed={scene.rotating && scene.motionEnabled} onClick={() => scene.setRotating(!scene.rotating)}>{scene.rotating && scene.motionEnabled ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}</Button>
               <span className="mx-0.5 h-4 w-px bg-border" /></>}
               <Button variant="ghost" size="icon" className="h-8 w-8" disabled={!scene.ready} aria-label={t("放大")} title={t("放大")} onClick={() => scene.zoom(1)}><Plus className="h-3.5 w-3.5" /></Button>

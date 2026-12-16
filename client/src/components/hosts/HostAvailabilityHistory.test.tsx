@@ -3,9 +3,33 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { initializeLanguage, setLanguagePreference } from "@/i18n";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { latencyHistoryDays } from "@/components/LatencyHistoryDays";
+import { historyPage, latencyHistoryDays } from "@/components/LatencyHistoryDays";
 import { HostAvailabilityHistory, availabilityHealth, availabilityDuration } from "./HostAvailabilityHistory";
 import type { AvailabilityDay } from "@shared/hostAvailability";
+
+test("host history pages cover each retained calendar date once, including partial pages", () => {
+  for (const retentionDays of [3, 29, 30, 31, 60, 61, 90]) {
+    const today = "2027-01-02";
+    const pages = Math.ceil(retentionDays / 30);
+    const dates: ReturnType<typeof latencyHistoryDays> = [];
+    for (let i = pages - 1; i >= 0; i--) {
+      const page = historyPage(today, retentionDays, i);
+      assert.equal(page.pageCount, pages);
+      assert.equal(page.days.length, 30);
+      dates.push(...page.days.slice(page.firstAvailable));
+      const html = renderToStaticMarkup(<TooltipProvider><HostAvailabilityHistory days={page.days}
+        pager={{ ...page, goToPage() {} }} selectedDay={page.days[29].date} onSelect={() => {}} /></TooltipProvider>);
+      assert.equal((html.match(/data-history-day="/g) || []).length, 30);
+      assert.equal((html.match(/aria-disabled="true"/g) || []).length, page.firstAvailable);
+      assert.equal(html.includes("aria-live=\"polite\""), pages > 1);
+      assert.match(html, /data-history-day-mobile="true"/);
+    }
+    assert.equal(dates.length, retentionDays);
+    assert.equal(dates[dates.length - 1].date, today);
+    dates.slice(1).forEach((date, index) => assert.equal(date.startAt.getTime(), dates[index].endAt.getTime()));
+    assert.equal(historyPage(today, retentionDays, 5).page, pages - 1);
+  }
+});
 
 test("host availability colors use uptime, not probe loss, and support no/partial coverage", async () => {
   const days = latencyHistoryDays(new Date(2026, 9, 12, 12));

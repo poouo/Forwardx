@@ -92,7 +92,7 @@ export const portsRulesRouter = router({
       (input) => !!input.hostId !== !!input.forwardGroupId,
       { message: "请选择一个主机、隧道或转发组" },
     ))
-    .query(async ({ input, ctx }): Promise<{ used: boolean; reason?: string; configurationError?: string }> => {
+    .query(async ({ input, ctx }): Promise<{ used: boolean; reason?: string; configurationError?: string;entries?:Array<{hostId:number;conflict:boolean}> }> => {
       ctx = { ...ctx, user: await resolveRuleOperationOwner(ctx.user, input.userId) };
       if (input.excludeRuleId) {
         await requireRuleAccess(ctx, input.excludeRuleId);
@@ -107,12 +107,15 @@ export const portsRulesRouter = router({
           }
         }
         try {
+          const entries:Array<{hostId:number;conflict:boolean}>=[];
           await db.validateForwardGroupRuleConfig(input.forwardGroupId, {
+            preview:entries,
             sourcePort: input.sourcePort,
             protocol: input.protocol,
             excludeTemplateRuleId: input.excludeRuleId,
           });
-          return { used: false };
+          const used=entries.some(entry=>entry.conflict);
+          return { used,entries,...(used?{reason:"入口端口已占用"}:{}) };
         } catch (error) {
           if (error instanceof MissingPortForwardToolError) {
             return { used: false, configurationError: error.message };

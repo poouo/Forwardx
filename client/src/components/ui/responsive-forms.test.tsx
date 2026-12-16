@@ -126,7 +126,7 @@ test("long dialogs keep their actions visible and give their form body a shrinka
   assert.match(shared, /overflow-x-hidden overflow-y-auto overscroll-contain/);
   for (const [path, start, end] of [
     ["pages/Plugins.tsx", '{actionInputDialog?.description && (', '<DialogFooter className="gap-2 border-t'],
-    ["pages/Settings.tsx", 'open={customSidebarDialogOpen}', 'htmlFor="custom-sidebar-name"'],
+    ["pages/SettingsPersonalization.tsx", 'open={customSidebarDialogOpen}', 'htmlFor="custom-sidebar-name"'],
   ]) {
     const body = section(path, start, end);
     assert.match(body, /min-h-0 flex-1[^\"]*overflow-y-auto overscroll-contain/);
@@ -168,7 +168,7 @@ test("latency headings and controls occupy separate rows in narrow panels", () =
   assert.match(html, /@container\/latency-header/);
   assert.match(html, /@min-\[40rem\]\/latency-header:grid-cols-\[minmax\(0,1fr\)_auto\]/);
   assert.match(html, /data-latency-controls="true"[^>]*flex-wrap/);
-  for (const path of ["components/hosts/HostProbeServiceLatencyDialog.tsx", "components/rules/TcpingDetailDialog.tsx", "pages/ForwardGroups.tsx", "pages/Tunnels.tsx"]) {
+  for (const path of ["components/hosts/HostProbeServiceLatencyDialog.tsx", "components/rules/TcpingDetailDialog.tsx", "pages/ForwardGroups.tsx", "pages/TunnelDiagnostics.tsx"]) {
     assert.match(source(path), /<LatencyChartDialogHeader/);
     assert.doesNotMatch(source(path), /flex flex-col gap-2 pr-9 sm:flex-row/);
   }

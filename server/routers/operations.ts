@@ -14,6 +14,7 @@ import { monitorOverview } from "../operationsMonitor";
 import { operationsSummaries } from "../backgroundSummaryCache";
 
 const cache = createQueryCache(30);
+const sourceFilters={ hostId:z.number().int().positive().optional(),ruleId:z.number().int().positive().optional(),family:z.enum(["ipv4","ipv6"]).optional() };
 const dates = z.object({ from: z.string().length(10), to: z.string().length(10), userId: z.union([z.literal("self"), z.literal("all"), z.number().int().positive()]).default("self") });
 function scopedUserId(input: z.infer<typeof dates>, currentUserId: number) {
   return input.userId === "all" ? undefined : input.userId === "self" ? currentUserId : input.userId;
@@ -52,18 +53,18 @@ export const operationsRouter = router({
     const userId = scopedUserId(input, ctx.user.id);
     return operationsSummaries.get(`${ctx.user.id}:overview:${start}:${end}:${userId ?? "all"}`, () => getOperationsOverview(start, end, userId));
   }),
-  sources: adminProcedure.input(dates.extend({ page: z.number().int().min(0).max(10000).default(0), search: z.string().max(64).default(""), sort: z.enum(OPERATIONS_SOURCE_SORTS).default("traffic") })).query(({ input, ctx }) => {
+  sources: adminProcedure.input(dates.extend({ ...sourceFilters, page: z.number().int().min(0).max(10000).default(0), search: z.string().max(64).default(""), sort: z.enum(OPERATIONS_SOURCE_SORTS).default("traffic") })).query(({ input, ctx }) => {
     const { start, end } = range(input);
     const userId = scopedUserId(input, ctx.user.id);
-    return cache.get(`sources:${start}:${end}:${userId ?? "all"}:${input.page}:${input.search}:${input.sort}`, { ttlMs: 15000, staleMs: 0 }, () => getOperationsSources(start, end, input.page, input.search, userId, input.sort));
+    return cache.get(`sources:${input.hostId??""}:${input.ruleId??""}:${input.family??""}:${start}:${end}:${userId ?? "all"}:${input.page}:${input.search}:${input.sort}`, { ttlMs: 15000, staleMs: 0 }, () => getOperationsSources(start, end, input.page, input.search, userId, input.sort,input));
   }),
-  sourceDetails: adminProcedure.input(dates.extend({ ip: z.string().ip() })).query(({ input, ctx }) => {
+  sourceDetails: adminProcedure.input(dates.extend({ ...sourceFilters, ip: z.string().ip() })).query(({ input, ctx }) => {
     const { start, end } = range(input);
-    return getOperationsSourceDetails(start, end, input.ip, scopedUserId(input, ctx.user.id));
+    return getOperationsSourceDetails(start, end, input.ip, scopedUserId(input, ctx.user.id),input);
   }),
-  provinceDetails: adminProcedure.input(dates.extend({ province:z.string().refine(value=>CHINA_PROVINCES.includes(value)),search:z.string().max(64).default("") })).query(({input,ctx})=> {
+  provinceDetails: adminProcedure.input(dates.extend({ ...sourceFilters, province:z.string().refine(value=>CHINA_PROVINCES.includes(value)),search:z.string().max(64).default("") })).query(({input,ctx})=> {
     const {start,end} = range(input), userId = scopedUserId(input,ctx.user.id);
-    return cache.get(`province:${start}:${end}:${userId ?? "all"}:${input.province}:${input.search}`,{ttlMs:15000,staleMs:0},()=>getOperationsProvinceDetails(start,end,input.province,userId,input.search));
+    return cache.get(`province:${input.hostId??""}:${input.ruleId??""}:${input.family??""}:${start}:${end}:${userId ?? "all"}:${input.province}:${input.search}`,{ttlMs:15000,staleMs:0},()=>getOperationsProvinceDetails(start,end,input.province,userId,input.search,input));
   }),
   setSourceCollection: adminProcedure.input(z.object({ enabled: z.boolean() })).mutation(async ({ input, ctx }) => {
     await setSetting("operationsSourceAnalytics", String(input.enabled));

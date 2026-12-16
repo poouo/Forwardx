@@ -1,3 +1,4 @@
+import {ForwardFamilyFields,supportsFamilies} from "@/components/ForwardFamilyFields";
 import { t as translateText } from "@/i18n";
 import { LinkSpeedTestButton } from "@/components/LinkSpeedTest";
 import { useMotionEnabled } from "@/components/MotionPolicy";
@@ -136,13 +137,11 @@ type GroupForm = {
   groupType: GroupType;
   protocol: ForwardRuleProtocol;
   forwardType: ForwardType;
+  listenFamily:"ipv4"|"ipv6"|null;
+  targetFamily:"ipv4"|"ipv6"|null;
   proxyProtocolReceive: boolean;
   proxyProtocolSend: boolean;
   proxyProtocolVersion: 1 | 2;
-  tcpFastOpen: boolean;
-  zeroCopy: boolean;
-  udpOverTcp: boolean;
-  udpOverTcpPort: number;
   failoverEnabled: boolean;
   failoverStrategy: FailoverStrategy;
   failoverTargetsText: string;
@@ -169,13 +168,10 @@ const makeDefaultForm = (): GroupForm => ({
   groupType: "host",
   protocol: "both",
   forwardType: "iptables",
+  listenFamily:null,targetFamily:null,
   proxyProtocolReceive: false,
   proxyProtocolSend: false,
   proxyProtocolVersion: 1,
-  tcpFastOpen: false,
-  zeroCopy: false,
-  udpOverTcp: false,
-  udpOverTcpPort: 0,
   failoverEnabled: false,
   failoverStrategy: "fallback",
   failoverTargetsText: "",
@@ -1041,15 +1037,10 @@ export function ForwardGroupsContent({
       groupType: "host",
       protocol: normalizeForwardRuleProtocol(group.protocol, "both"),
       forwardType: FORWARD_TYPES.includes(group.forwardType as ForwardType) ? group.forwardType : "iptables",
+      listenFamily:group.listenFamily||null,targetFamily:group.targetFamily||null,
       proxyProtocolReceive: !!group.proxyProtocolReceive,
       proxyProtocolSend: !!group.proxyProtocolSend,
       proxyProtocolVersion: Number(group.proxyProtocolVersion) === 2 ? 2 : 1,
-      // Realm 2.9.x no longer supports its legacy fast_open/zero_copy keys.
-      // Keep old fields readable but never expose stale enabled state.
-      tcpFastOpen: false,
-      zeroCopy: false,
-      udpOverTcp: !!group.udpOverTcp,
-      udpOverTcpPort: Number(group.udpOverTcpPort || 0),
       failoverEnabled: false,
       failoverStrategy: "fallback" as const,
       failoverTargetsText: "",
@@ -1466,15 +1457,12 @@ export function ForwardGroupsContent({
       trafficMultiplier: runtimeConfigSupported ? trafficMultiplier : 100,
       protocol: runtimeConfigSupported ? form.protocol : "both",
       forwardType: form.forwardType,
+      listenFamily:supportsFamilies(form.forwardType)?form.listenFamily:null,targetFamily:supportsFamilies(form.forwardType)?form.targetFamily:null,
       proxyProtocolReceive: runtimeTcpOptionsSupported && (form.forwardType === "gost" || form.forwardType === "realm") && form.proxyProtocolReceive,
       proxyProtocolSend: runtimeTcpOptionsSupported && (form.forwardType === "gost" || form.forwardType === "realm") && form.proxyProtocolSend,
       proxyProtocolExitReceive: false,
       proxyProtocolExitSend: false,
       proxyProtocolVersion: runtimeConfigSupported && Number(form.proxyProtocolVersion) === 2 ? 2 : 1,
-      tcpFastOpen: false,
-      zeroCopy: false,
-      udpOverTcp: false,
-      udpOverTcpPort: null,
       failoverEnabled: false,
       failoverStrategy: "fallback" as const,
       failoverTargets: [],
@@ -2023,8 +2011,6 @@ export function ForwardGroupsContent({
                     forwardType,
                     proxyProtocolReceive: tcpSupported && (forwardType === "gost" || forwardType === "realm") && form.proxyProtocolReceive,
                     proxyProtocolSend: tcpSupported && (forwardType === "gost" || forwardType === "realm") && form.proxyProtocolSend,
-                    tcpFastOpen: false,
-                    zeroCopy: false,
                   });
                 }}
               >
@@ -2038,6 +2024,7 @@ export function ForwardGroupsContent({
                 </SelectContent>
               </Select>
             </div>
+            {isPortMode && supportsFamilies(form.forwardType) && <ForwardFamilyFields value={form} onChange={patch=>setForm(prev=>({...prev,...patch}))} />}
             <div className="space-y-2">
               <Label htmlFor="forward-group-rate-limit">{translateText("资源限速")}</Label>
               <div className="flex h-10 min-w-0 overflow-hidden rounded-md border border-input bg-background focus-within:border-ring focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">

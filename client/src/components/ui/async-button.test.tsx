@@ -100,7 +100,7 @@ test("pending buttons immediately block repeat submissions without replacing or 
 });
 
 test("personalization save buttons keep their labels and block duplicate section submissions", () => {
-  const settings = readFileSync("client/src/pages/Settings.tsx", "utf8");
+  const settings = readFileSync("client/src/pages/SettingsPersonalization.tsx", "utf8");
   const backgroundButton = settings.match(/<Button\s+type="button"\s+onClick=\{handleSaveBackground\}[\s\S]*?<\/Button>/)?.[0] || "";
   assert.match(backgroundButton, /disabled=\{compressingBackground \|\| isSavingPersonalization\("background"\)\}/);
   assert.match(backgroundButton, /translateText\("保存背景"\)/);

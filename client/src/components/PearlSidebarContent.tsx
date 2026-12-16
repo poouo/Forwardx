@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, type ComponentProps } from "react";
 import { SidebarContent, useSidebar } from "@/components/ui/sidebar";
 import { cn } from "@/lib/utils";
 import { rememberSidebarScroll } from "@/lib/sidebarScroll";
-import { useMotionEnabled } from "./MotionPolicy";
+import { useMotionEnabled, useMotionLevel } from "./MotionPolicy";
 
 type Marker = { left: number; top: number; width: number; height: number; viewport: number; rail: number; mode: string };
 // The existing page architecture remounts the shell on navigation. Remember only
@@ -14,6 +14,7 @@ export default function PearlSidebarContent({ activeKey, scrollKey, className, c
   const markerRef = useRef<HTMLSpanElement>(null);
   const { state, isMobile } = useSidebar();
   const motionEnabled = useMotionEnabled();
+  const motionLevel = useMotionLevel();
 
   useLayoutEffect(() => {
     const content = contentRef.current;
@@ -84,7 +85,7 @@ export default function PearlSidebarContent({ activeKey, scrollKey, className, c
       animation?.cancel();
       if (first && previous && previous.mode === next.mode && previous.viewport === next.viewport && previous.rail === next.rail
         && (previous.left !== next.left || previous.top !== next.top)
-        && motionEnabled && !document.hidden && !reducedMotion.matches
+        && motionEnabled && motionLevel === "enhanced" && !document.hidden && !reducedMotion.matches
         && typeof marker.animate === "function") {
         animation = marker.animate([
           { transform: `translate(${previous.left - next.left}px, ${previous.top - next.top}px)` },
@@ -140,7 +141,7 @@ export default function PearlSidebarContent({ activeKey, scrollKey, className, c
       document.removeEventListener("visibilitychange", settle);
       reducedMotion.removeEventListener("change", settle);
     };
-  }, [activeKey, scrollKey, state, isMobile, motionEnabled]);
+  }, [activeKey, scrollKey, state, isMobile, motionEnabled, motionLevel]);
 
   return <SidebarContent ref={contentRef} className={cn("pearl-nav-content", className)} {...props}>
     <span ref={markerRef} className="pearl-nav-indicator" aria-hidden="true" hidden />

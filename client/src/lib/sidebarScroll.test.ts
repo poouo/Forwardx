@@ -77,7 +77,7 @@ test("async menus retry a clamped restore without losing the saved position", ()
   assert.equal(next.scrollTop, 420);
   next.scrollTop = 250;
   retry.save();
-  retry.restore(); // Later marker/resize measurements must not undo user scrolling.
+  retry.restore(); // Later menu or resize events must not undo user scrolling.
   assert.equal(next.scrollTop, 250);
 });
 
@@ -102,14 +102,16 @@ test("user scrolling cancels a pending restoration", () => {
   assert.equal(later.scrollTop, 30);
 });
 
-test("sidebar connects scroll memory to layout measurement and cleans up listeners", () => {
+test("sidebar restores scroll for async menus and cleans up listeners", () => {
   const source = readFileSync("client/src/components/PearlSidebarContent.tsx", "utf8");
   const layout = readFileSync("client/src/components/DashboardLayout.tsx", "utf8");
   assert.match(layout, /scrollKey=\{`\$\{user\?\.id\}:\$\{user\?\.role\}`\}/);
   assert.match(source, /useLayoutEffect\([\s\S]*rememberSidebarScroll/);
-  assert.match(source, /scroll\.restore\(\);[\s\S]*const active = content\.querySelector/);
+  assert.ok(source.includes("new MutationObserver(schedule)"));
+  assert.match(source, /const measure = [\s\S]*scroll\.restore\(\)/);
+  assert.ok(source.includes("requestAnimationFrame(measure)"));
+  assert.ok(source.includes("mutations.disconnect()"));
   assert.match(source, /addEventListener\("scroll", scroll\.save, \{ passive: true \}\)/);
   assert.match(source, /return \(\) => \{\s*scroll\.save\(\);\s*content\.removeEventListener\("scroll", scroll\.save\)/);
-  assert.match(source, /\[activeKey, scrollKey, state, isMobile, motionEnabled\]/);
-  assert.match(source, /&& motionEnabled && !document.hidden/);
+  assert.match(source, /\[activeKey, scrollKey, state, isMobile, motionEnabled, motionLevel\]/);
 });

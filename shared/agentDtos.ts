@@ -144,6 +144,7 @@ export type SelfTestMeta =
       forwardType: string;
       sourcePort: number;
       targetIp: string;
+      resolvedTargetIp?: string;
       targetPort: number;
       method: "tcp" | "ping";
       sourceLabel?: string;

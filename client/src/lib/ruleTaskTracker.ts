@@ -50,7 +50,8 @@ export function updateRuleTasks(userId: number, instanceId: string, ids: string[
     const index = ids.indexOf(row.task.id);
     if (index < 0 || row.scope !== expectedScope || row.task.finishedAt || row.lost) return row;
     const task = snapshots[index];
-    return row.instanceId !== instanceId || !task ? { ...row, lost: true } : { ...row, task };
+    const recovered = task?.recovered && task.finishedAt && task.id === row.task.id && task.requestId === row.task.requestId;
+    return !task || (row.instanceId !== instanceId && !recovered) ? { ...row, lost: true } : { ...row, task, instanceId };
   });
   publish();
 }

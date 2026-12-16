@@ -918,8 +918,8 @@ export async function getForwardRuleMapBatch(
   return {
     items,
     totalItems,
-    nextCursor: normalizedCursor + items.length < totalItems
-      ? normalizedCursor + items.length
+    nextCursor: idRows.length > 0 && normalizedCursor + idRows.length < totalItems
+      ? normalizedCursor + idRows.length
       : undefined,
   };
 }

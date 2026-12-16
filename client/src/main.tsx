@@ -107,6 +107,9 @@ const criticalQueryPaths = new Set([
   "auth.me",
   "setup.status",
   "system.publicInfo",
+  // Let host rows render independently of slower summaries and settings.
+  "hosts.listPage",
+  "hosts.mapPoints",
   "dashboard.stats",
   "dashboard.trafficTotals",
   "dashboard.trafficSeries",

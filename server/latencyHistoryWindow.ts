@@ -10,7 +10,7 @@ export const latencyHistoryWindowInput = {
   includeTrend: z.boolean().optional(),
 };
 
-export function resolveLatencyHistoryWindow(input: { hours?: number; startAt?: Date; endAt?: Date; dayBoundaries?: Date[]; includeTrend?: boolean }, now = Date.now()) {
+export function resolveLatencyHistoryWindow(input: { hours?: number; startAt?: Date; endAt?: Date; dayBoundaries?: Date[]; includeTrend?: boolean }, now = Date.now(), retainHours = LATENCY_HISTORY_HOURS) {
   const hours = input.hours || 24;
   if (!!input.startAt !== !!input.endAt || (input.startAt && input.endAt && (
     input.startAt >= input.endAt || input.endAt.getTime() - input.startAt.getTime() > (LATENCY_HISTORY_HOURS + 2) * 3600_000
@@ -25,14 +25,14 @@ export function resolveLatencyHistoryWindow(input: { hours?: number; startAt?: D
   )) throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid latency history dates" });
   const since = new Date(Math.max(
     input.startAt?.getTime() ?? now - hours * 3600_000,
-    now - LATENCY_HISTORY_HOURS * 3600_000,
+    now - retainHours * 3600_000,
   ));
   const until = input.endAt || new Date(now + 1000);
   const historical = until.getTime() <= now;
   return {
     since, until,
     hours: input.startAt ? Math.max(0.5, (until.getTime() - since.getTime()) / 3600_000) : hours,
-    cacheKey: `${hours}:${input.startAt?.getTime() || "rolling"}:${input.endAt?.getTime() || "now"}:${input.dayBoundaries?.map((day) => day.getTime()).join(",") || "chart"}:${input.includeTrend ? "trend" : "summary"}`,
+    cacheKey: `${retainHours}:${hours}:${input.startAt?.getTime() || "rolling"}:${input.endAt?.getTime() || "now"}:${input.dayBoundaries?.map((day) => day.getTime()).join(",") || "chart"}:${input.includeTrend ? "trend" : "summary"}`,
     cacheOptions: latencyHistoryCacheOptions(historical || input.dayBoundaries ? 48 : hours),
     longHistory: historical || hours > 24 || !!input.dayBoundaries,
     dayBoundaries: input.dayBoundaries,

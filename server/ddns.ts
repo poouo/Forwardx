@@ -666,23 +666,24 @@ function uniqueDdnsValues(values: string[]) {
   return out;
 }
 
-function planDdnsValueChanges<T>(records: T[], desiredValues: string[], valueOf: (record: T) => unknown) {
+function planDdnsValueChanges<T>(records: T[], desiredValues: string[], valueOf: (record: T) => unknown, ttlChanged: (record: T) => boolean) {
   const desired = uniqueDdnsValues(desiredValues);
   const desiredSet = new Set(desired);
   const covered = new Set<string>();
   const reusable: T[] = [];
 
+  const updates: Array<{ record: T; value: string }> = [];
   for (const record of records) {
     const value = String(valueOf(record) || "").trim();
     if (desiredSet.has(value) && !covered.has(value)) {
       covered.add(value);
+      if (ttlChanged(record)) updates.push({ record, value });
     } else {
       reusable.push(record);
     }
   }
 
   const missing = desired.filter((value) => !covered.has(value));
-  const updates: Array<{ record: T; value: string }> = [];
   while (missing.length > 0 && reusable.length > 0) {
     updates.push({ record: reusable.shift()!, value: missing.shift()! });
   }
@@ -730,13 +731,15 @@ async function updateCloudflareValues(input: {
   const desired = uniqueDdnsValues(input.values);
   const managedRecords = records.filter((record: any) => String(record?.id || ""));
   const template = managedRecords[0] || records[0] || null;
-  const plan = planDdnsValueChanges(managedRecords, desired, (record: any) => record?.content);
+  const ttl = parseTtl(input.ttl, 60);
+  const plan = planDdnsValueChanges(managedRecords, desired, (record: any) => record.content,
+    record => !record.proxied && Number(record.ttl) > 0 && Number(record.ttl) !== ttl);
   const payloadFor = (value: string, record: any = template) => {
     const payload: Record<string, unknown> = {
       type: recordType,
       name: recordName,
       content: value,
-      ttl: parseTtl(input.ttl, 60),
+      ttl: record?.proxied ? 1 : ttl,
       proxied: !!record?.proxied,
     };
     if (typeof record?.comment === "string" && record.comment) payload.comment = record.comment;
@@ -824,6 +827,8 @@ async function updateHuaweiCloudValues(settings: DdnsSettings, input: DdnsRecord
     }
     return;
   }
+  if (record?.id && Number(record.ttl) === ttl && Array.isArray(record.records)
+    && JSON.stringify([...record.records].sort()) === JSON.stringify([...values].sort())) return;
   const payload = { name, type: recordType, ttl, records: values };
   if (record?.id) {
     await huaweicloudRequest(settings, "PUT", `${basePath}/${encodeURIComponent(String(record.id))}`, {}, payload);
@@ -856,7 +861,8 @@ async function updateAliyunValues(settings: DdnsSettings, input: DdnsRecordValue
     (!line || String(item?.Line || "") === line)
   ));
   const managedRecords = candidates.filter((record: any) => String(record?.RecordId || ""));
-  const plan = planDdnsValueChanges(managedRecords, values, (record: any) => record?.Value);
+  const plan = planDdnsValueChanges(managedRecords, values, (record: any) => record.Value,
+    record => Number(record.TTL) > 0 && Number(record.TTL) !== ttl);
   const payloadFor = (value: string) => ({ RR: rr, Type: recordType, Value: value, Line: line, TTL: ttl });
   for (const change of plan.updates) {
     await aliyunRequest(settings, "UpdateDomainRecord", {
@@ -897,7 +903,8 @@ async function updateTencentCloudValues(settings: DdnsSettings, input: DdnsRecor
     (recordLineId ? String(item?.LineId || "") === recordLineId : String(item?.Line || "") === recordLine)
   ));
   const managedRecords = candidates.filter((record: any) => String(record?.RecordId || ""));
-  const plan = planDdnsValueChanges(managedRecords, values, (record: any) => record?.Value);
+  const plan = planDdnsValueChanges(managedRecords, values, (record: any) => record.Value,
+    record => Number(record.TTL) > 0 && Number(record.TTL) !== ttl);
   const payloadFor = (value: string) => {
     const payload: Record<string, any> = {
       Domain: root,

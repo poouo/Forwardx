@@ -1,8 +1,10 @@
+import {isIP} from "node:net";
+import {agentLocalRuntimeStateCache} from "./agentRuntimePolicy";
 import { hostTrafficExcluded, hostPolicyBool as enabled } from "../shared/hostTrafficPolicy";
 import { parsePortEntrySyncDiagnostic, parseRuleRuntimeDiagnostic } from "../shared/portEntryDiagnostics";
 import type { PortEntryNodeRuntime, PortEntryRuntimeSummary } from "../shared/portEntryDiagnostics";
 
-export function summarizePortEntryRuntime(input: {group: any; members: any[]; templates: any[]; children: any[]; dependencyEnabled?: boolean}): PortEntryRuntimeSummary {
+export function summarizePortEntryRuntime(input: {group: any; recordType?:string; members: any[]; templates: any[]; children: any[]; dependencyEnabled?: boolean}): PortEntryRuntimeSummary {
   const disabled = !enabled(input.group?.isEnabled) || input.dependencyEnabled === false;
   const templates = input.templates.filter((rule) => enabled(rule.isEnabled) && !enabled(rule.pendingDelete));
   const templateIds = new Set(templates.map((rule) => Number(rule.id)));
@@ -36,7 +38,12 @@ export function summarizePortEntryRuntime(input: {group: any; members: any[]; te
     const status: PortEntryNodeRuntime["status"] = nodeDisabled ? "disabled" : expectedRuleCount === 0 ? "idle"
       : excluded ? "excluded" : !online ? "offline" : runningRuleCount === expectedRuleCount && !syncDiagnostic ? "running"
         : runningRuleCount > 0 ? "degraded" : "pending";
-    return {memberId:Number(member.id),hostId,hostName:String(member.host?.name || ""),status,online,
+    const observed=online?agentLocalRuntimeStateCache.get(hostId):undefined;
+    const ports=new Map(children.filter(c=>enabled(c.isRunning)).map(c=>[Number(c.id),Number(c.sourcePort)]));
+    const samples=observed?.state.rules.filter(r=>r.ready && ports.get(r.ruleId)===r.port) || [];
+    const listeners=Array.from(new Set(samples.flatMap(r=>r.listenFamily?[r.listenFamily]:[])));
+    const targets=Array.from(new Set(samples.flatMap(r=>isIP(r.targetIp||"")===4?["IPv4"]:isIP(r.targetIp||"")===6?["IPv6"]:[])));
+    return {recordType:input.recordType,listeners,targets,sampleAt:observed?.updatedAt,memberId:Number(member.id),hostId,hostName:String(member.host?.name || ""),status,online,
       expectedRuleCount,runningRuleCount,configuredRuleCount:configured.size,
       syncDiagnostic,runtimeErrors,unconfirmedRules};
   });

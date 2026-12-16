@@ -218,7 +218,7 @@ export const plansRouter = router({
   subscriptionsPage: adminProcedure
     .input(z.object({
       userId: z.number().optional(),
-      status: z.enum(["active", "expired"]).optional(),
+      status: z.enum(["active", "expired", "exhausted"]).optional(),
       page: z.number().int().positive().default(1),
       pageSize: z.number().int().min(1).max(100).default(12),
     }))
@@ -271,7 +271,7 @@ export const plansRouter = router({
     .input(z.object({
       userId: z.number().int().positive(),
       planId: z.number().int().positive(),
-      durationDays: z.union([z.literal(0), z.literal(30), z.literal(90), z.literal(180)]).optional(),
+      durationDays: z.union([z.literal(0), z.literal(30), z.literal(90), z.literal(180), z.literal(365)]).optional(),
       allowSelfRenew: z.boolean().default(false),
     }))
     .mutation(async ({ input }) => {

@@ -85,12 +85,12 @@ export function TopologyGraph({
     const roles = [...new Set(nodes.map((node) => node.role).filter(Boolean))];
     return { number, x: nodes[0].x, label: roles.length === 1 ? roles[0] : null, tone: nodeTone(nodes[0]) };
   });
-  const inset = vertical ? 24 : 48;
+  const inset = vertical ? 20 : 38;
   const fit = viewportWidth > 0
     ? Math.min(1.12, Math.max(vertical ? 0.66 : 0.56, (viewportWidth - inset * 2) / Math.max(graph.width, 1)))
     : 1;
   const scale = fit * zoom;
-  const minCanvasHeight = vertical ? 260 : 330;
+  const minCanvasHeight = vertical ? 260 : 345;
   const canvasWidth = Math.max(viewportWidth, Math.ceil(graph.width * scale + inset * 2));
   const canvasHeight = Math.max(minCanvasHeight, Math.ceil(graph.height * scale + inset * 2));
   const adjustZoom = (factor: number) => setZoom((value) => Math.max(0.02, Math.min(2.1, value * factor)));
@@ -123,7 +123,7 @@ export function TopologyGraph({
           </div>
         </header>
         {overview}
-        <div className="topo-viewport" ref={viewport}>
+        <div className="topo-viewport" ref={viewport} data-vertical={vertical} tabIndex={0} aria-label={t("拓扑图")}>
           <div className="topo-plane" style={{ width: canvasWidth, height: canvasHeight }}>
             <div
               className="topo-artwork"
@@ -142,8 +142,8 @@ export function TopologyGraph({
               ))}
               <svg width={graph.width} height={graph.height} className="topo-wires" aria-hidden="true">
                 <defs>
-                  <marker id={arrowId} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                    <path d="M1 1L7 4L1 7" fill="none" stroke="context-stroke" strokeWidth="1.15" />
+                  <marker id={arrowId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+                    <path d="M0 1L10 5L0 9L2.5 5Z" fill="context-stroke" />
                   </marker>
                 </defs>
                 {graph.edges.map((edge, index) => {
@@ -151,22 +151,23 @@ export function TopologyGraph({
                   const to = nodeById.get(edge.to);
                   const source = from?.kind === "source";
                   const active = selectedEdge?.id === edge.id || selectedNodeId === edge.from || selectedNodeId === edge.to;
-                  const tag = edge.latencyMs != null ? formatLatencyMs(edge.latencyMs) : edge.label;
+                  const tag = edge.latencyMs != null ? formatLatencyMs(edge.latencyMs) : edge.label || statusLabel(edge.status);
                   const tagWidth = tag ? Math.max(42, Math.min(170, Array.from(tag).reduce((width, character) => width + (character.charCodeAt(0) > 127 ? 10 : 6), 17))) : 0;
                   return (
                     <g key={edge.id} className="topo-wire" data-status={edge.status} data-active={active}
                       data-muted={!!(selectedEdge || selectedNode) && !active}
                       data-tone={source ? "source" : to ? nodeTone(to) : undefined}>
                       <path className="topo-wire-hit" d={edge.path} onClick={() => toggleEdge(edge.id)} />
+                      <path className="topo-wire-halo" d={edge.path} fill="none" />
                       <path className="topo-wire-line" d={edge.path} fill="none" markerEnd={"url(#" + arrowId + ")"}
                         strokeDasharray={edge.dashed || source ? "6 4" : undefined} />
                       {animate && edge.status === "ok" && !edge.dashed && index < 20 && (
-                        <circle className="topo-wire-pulse" r="2">
+                        <circle className="topo-wire-pulse" r="2.75">
                           <animateMotion path={edge.path} dur={(3.4 + index % 4 * 0.45) + "s"} repeatCount="indefinite" />
                         </circle>
                       )}
                       {tag && (
-                        <g className="topo-wire-tag" transform={"translate(" + edge.labelX + " " + edge.labelY + ")"}>
+                        <g className="topo-wire-tag" transform={"translate(" + (edge.labelX + (vertical ? 34 : 0)) + " " + (edge.labelY - (vertical ? 0 : 16)) + ")"}>
                           <rect x={-tagWidth / 2} y={-10} width={tagWidth} height="20" rx="8" />
                           <text textAnchor="middle" dominantBaseline="central">{tag}</text>
                         </g>
@@ -185,13 +186,12 @@ export function TopologyGraph({
                     onClick={() => { setSelectedEdgeId(null); onSelectNode?.(node); }}
                     style={{ left: node.x, top: node.y, width: TOPO_NODE_WIDTH, height: TOPO_NODE_HEIGHT }}
                     title={t(node.label)}>
-                    <span className="topo-node-icon"><Icon size={15} aria-hidden="true" /></span>
+                    <span className="topo-node-icon"><Icon size={20} aria-hidden="true" /></span>
                     <span className="topo-node-body">
                       <span className="topo-node-title">{t(node.label)}</span>
-                      <span className="topo-node-description">
-                        {t(node.sublabel || node.role || statusLabel(node.status))}
-                      </span>
+                      <span className="topo-node-description">{t(node.sublabel || node.role || statusLabel(node.status))}</span>
                     </span>
+                    <span className="sr-only">{statusLabel(node.status)}</span>
                     <i className="topo-node-state" aria-hidden="true" />
                     {metric && <span className="topo-node-metric">{metric}</span>}
                   </button>

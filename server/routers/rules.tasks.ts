@@ -1,11 +1,15 @@
+import { withKeyedTaskLock } from "../keyedTaskLock";
+import { recordAdmission, recordResult, recordCancellation, recoverTask } from "../ruleTaskReceipts";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { protectedProcedure, router } from "../_core/trpc";
 import type { TrpcContext } from "../_core/context";
-import { enqueueRuleTaskSchema, isRuleTaskPortConflict } from "../../shared/ruleTaskQueue";
-import { RuleTaskQueue, RuleTaskAuthorizationError, RuleTaskStopError, RULE_TASK_INSTANCE_ID, type RuleTaskActor } from "../ruleTaskQueue";
+import { isRuleTaskPortConflict } from "../rulePortError";
+import { enqueueRuleTaskSchema } from "../../shared/ruleTaskQueue";
+import { QueueCapacityError, RuleTaskConflictError, RuleTaskQueue, RuleTaskAuthorizationError, RuleTaskStopError, RULE_TASK_INSTANCE_ID, type RuleTaskActor } from "../ruleTaskQueue";
 import { crudRulesRouter } from "./rules.crud";
 import { getAuthSessionIdentity } from "../repositories/sessionRepository";
+import { getForwardRuleById } from "../repositories/forwardRuleRepository";
 import { getUserById } from "../repositories/userRepository";
 import { getSetting } from "../repositories/settingsRepository";
 import { getSessionKindField, isSessionLeaseOwnedByAnother, parseSessionLease } from "../session";
@@ -67,25 +71,44 @@ export const queuedRuleTasks = new RuleTaskQueue(async (actor, action) => {
     if (action.conflictStrategy === "skip") return { skipped: true };
     value = await invoke({ ...action.input, sourcePort: 0 });
   }
+  if(action.operation==="update" && !value?.skipped){
+    const saved=await getForwardRuleById(Number(action.input.id));
+    value={...value,sourcePort:saved?.sourcePort};
+  }
   return { ...(Number(value?.id) > 0 ? { id: Number(value.id) } : {}),
     ...(Number(value?.sourcePort) > 0 ? { sourcePort: Number(value.sourcePort) } : {}), ...(value?.skipped ? { skipped: true } : {}) };
-});
+}, { onResult: recordResult, onCancelled: recordCancellation });
 
 export const ruleTasksRouter = router({
-  enqueueTask: protectedProcedure.input(enqueueRuleTaskSchema).mutation(({ ctx, input }) => {
+  enqueueTask: protectedProcedure.input(enqueueRuleTaskSchema).mutation(async ({ ctx, input }) => {
     const sid = ctx.authSession?.sid || null;
     const dev = !sid && isDevPanelMode() && ctx.user.username === DEV_ADMIN_USERNAME;
     if (!sid && !dev && !ctx.impersonation) throw new TRPCError({ code: "UNAUTHORIZED", message: "请重新登录后提交任务" });
+    const userId = ctx.user.id;
     try {
-      return { instanceId: RULE_TASK_INSTANCE_ID, task: queuedRuleTasks.enqueue({ userId: ctx.user.id, sid,
-        kind: ctx.authSession?.kind || "browser", dev, requestId: input.requestId, impersonation: ctx.impersonation }, input) };
-    } catch (cause) { throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: (cause as Error).message, cause }); }
+      const task = await withKeyedTaskLock(`rule-request:${userId}:${input.requestId}`, async () => {
+        if (!queuedRuleTasks.lookup(userId, input.requestId)) {
+          const recovered = await recoverTask(userId, input, input);
+          if (recovered) return recovered;
+        }
+        return queuedRuleTasks.admit({ userId, sid,
+          kind: ctx.authSession?.kind || "browser", dev, requestId: input.requestId, impersonation: ctx.impersonation }, input,
+          snapshot => recordAdmission(snapshot, userId, input, queuedRuleTasks.pendingIds()));
+      });
+      return { instanceId: RULE_TASK_INSTANCE_ID, task };
+    } catch (cause) {
+      if (cause instanceof QueueCapacityError || cause instanceof RuleTaskConflictError || cause instanceof RangeError) {
+        throw new TRPCError({ code: cause instanceof QueueCapacityError ? "TOO_MANY_REQUESTS" : "BAD_REQUEST", message: cause.message, cause });
+      }
+      throw cause;
+    }
   }),
-  taskStatus: protectedProcedure.input(z.object({ ids: z.array(z.string().uuid()).max(20) })).query(({ ctx, input }) => ({
-    instanceId: RULE_TASK_INSTANCE_ID, tasks: input.ids.map(id => queuedRuleTasks.get(ctx.user.id, id)),
+  taskStatus: protectedProcedure.input(z.object({ ids: z.array(z.string().uuid()).max(20) })).query(async ({ ctx, input }) => ({
+    instanceId: RULE_TASK_INSTANCE_ID, tasks: await Promise.all(input.ids.map(id => queuedRuleTasks.get(ctx.user.id, id) ?? recoverTask(ctx.user.id, { id }))),
   })),
-  taskLookup: protectedProcedure.input(z.object({ requestId: z.string().min(8).max(80) })).query(({ ctx, input }) => ({
-    instanceId: RULE_TASK_INSTANCE_ID, task: queuedRuleTasks.lookup(ctx.user.id, input.requestId),
+  taskLookup: protectedProcedure.input(z.object({ requestId: z.string().min(8).max(80) })).query(async ({ ctx, input }) => ({
+    instanceId: RULE_TASK_INSTANCE_ID, task: await withKeyedTaskLock(`rule-request:${ctx.user.id}:${input.requestId}`, async () =>
+      queuedRuleTasks.lookup(ctx.user.id, input.requestId) ?? recoverTask(ctx.user.id, input)),
   })),
   cancelTask: protectedProcedure.input(z.object({ id: z.string().uuid() })).mutation(({ ctx, input }) => {
     const task = queuedRuleTasks.cancel(ctx.user.id, input.id);

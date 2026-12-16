@@ -20,6 +20,7 @@ export function PortEntryRuntimeDetails({ summary }: { summary: Summary }) {
               <span className={node.status === "running" ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"}>{node.status === "pending" && (node.runtimeErrors.length > 0 || node.syncDiagnostic) ? t("执行失败") : labels[node.status]}</span>
             </div>
             <p className="text-muted-foreground">{t("运行规则 {0}/{1}",[node.runningRuleCount,node.expectedRuleCount])}</p>
+            <p className="text-muted-foreground">DDNS {node.recordType||"—"} · {t("实测监听")} {node.listeners?.map(f=>f==="dual"?t("双栈"):f==="ipv4"?"IPv4":"IPv6").join(" / ")||t("暂无数据")} · {t("运行目标")} {node.targets?.join(" / ")||t("暂无数据")}{node.sampleAt?" · "+time(node.sampleAt):""}</p>
             {node.unconfirmedRules?.map(rule => <p key={rule.ruleId} className="text-muted-foreground">
               {rule.name || t("规则 #{0}",[rule.ruleId])}{rule.sourcePort > 0 ? ` · :${rule.sourcePort}` : ""} · {rule.state === "not-synced"
                 ? t("规则尚未同步") : rule.state === "disabled" ? t("节点规则已停用") : t("等待 Agent 确认运行状态")}
@@ -44,11 +45,15 @@ export function PortEntryRuntimeDetails({ summary }: { summary: Summary }) {
 
 export function PortEntryRuntimeSummary({ summary, resourceName }: { summary?: Summary; resourceName?: string }) {
   if (!summary) return null;
+  const online = summary.nodes.filter(node => node.status!=="disabled" && node.online).length;
+  const expected = summary.nodes.reduce((n,node) => n+node.expectedRuleCount,0);
+  const ready = summary.nodes.reduce((n,node) => n+node.runningRuleCount,0);
+  const progress = t("在线 {0}/{1} · 已确认 {2}/{3} · 待确认 {4}", [online,summary.expectedHostCount,ready,expected,Math.max(0,expected-ready)]);
   return (
     <Dialog>
       <DialogTrigger asChild>
         <Button variant="outline" size="sm" className="h-auto w-full min-w-0 justify-between gap-2 bg-background/35 px-2.5 py-2 text-xs font-normal">
-          <span className="min-w-0 truncate text-muted-foreground">{t("入口节点 {0}/{1}", [summary.runningHostCount, summary.expectedHostCount])}</span>
+          <span className="min-w-0 whitespace-normal text-left text-muted-foreground">{progress}</span>
           <span className="inline-flex shrink-0 items-center gap-1">{t("节点详情")}<ChevronRight className="h-3.5 w-3.5" /></span>
         </Button>
       </DialogTrigger>
@@ -57,7 +62,7 @@ export function PortEntryRuntimeSummary({ summary, resourceName }: { summary?: S
           <DialogTitle>{t("节点详情")}</DialogTitle>
           <DialogDescription className="break-words [overflow-wrap:anywhere]">
             {resourceName && <span>{resourceName} · </span>}
-            {t("入口节点 {0}/{1}", [summary.runningHostCount, summary.expectedHostCount])}
+            {progress}
           </DialogDescription>
         </DialogHeader>
         <PortEntryRuntimeDetails summary={summary} />

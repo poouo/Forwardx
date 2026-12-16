@@ -21,7 +21,7 @@ export function normalizeSiteBranding(input: { siteTitle?: unknown; siteLogoData
 }
 
 /** Public display fields only. This cache must never become an auth or permission snapshot. */
-export function readSiteBranding(scope = siteBrandingScope(), allowLegacy = !mobileAuth.isNative): SiteBranding {
+export function readSiteBranding(scope = siteBrandingScope()): SiteBranding {
   if (!scope) return defaultSiteBranding;
   try {
     const raw = window.localStorage.getItem(PREFIX + scope);
@@ -29,12 +29,6 @@ export function readSiteBranding(scope = siteBrandingScope(), allowLegacy = !mob
       const value = JSON.parse(raw);
       if (value?.version === 1 && value.scope === scope) return normalizeSiteBranding(value);
     }
-    // Existing browser installations already have these public fields. Native
-    // apps must not inherit unscoped branding from another configured panel.
-    if (allowLegacy) return normalizeSiteBranding({
-      siteTitle: window.localStorage.getItem("forwardx.siteTitle"),
-      siteLogoDataUrl: window.localStorage.getItem("forwardx.siteLogoDataUrl"),
-    });
   } catch { /* Storage denial or malformed values must not block startup. */ }
   return defaultSiteBranding;
 }

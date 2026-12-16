@@ -25,6 +25,7 @@ type managedConfigBackup struct {
 	spec         managedConfigSpec
 	previous     []byte
 	hadPrevious  bool
+	unchanged    bool
 	previousMode os.FileMode
 	generation   uint64
 	// Incremental runtimes restore only the listeners added by this transaction,
@@ -112,6 +113,31 @@ func applyManagedConfigs(specs []managedConfigSpec) (*managedConfigTransaction, 
 			tx.rollbackLocked()
 			return nil, err
 		}
+		previous, readErr := os.ReadFile(spec.Path)
+		backup := managedConfigBackup{spec: spec, previous: previous, hadPrevious: readErr == nil, previousMode: mode, generation: generation}
+		if readErr != nil && !os.IsNotExist(readErr) {
+			tx.rollbackLocked()
+			return nil, readErr
+		}
+		if backup.hadPrevious {
+			info, err := os.Lstat(spec.Path)
+			if err != nil {
+				tx.rollbackLocked()
+				return nil, err
+			}
+			backup.previousMode = info.Mode().Perm()
+			if info.Mode() == mode && bytes.Equal(previous, data) {
+				// Keep validation, generation ownership and runtime rollback even on a no-op.
+				if err := validateManagedConfigSpec(spec, data, spec.Path); err != nil {
+					tx.rollbackLocked()
+					return nil, err
+				}
+				backup.unchanged = true
+				tx.backups = append(tx.backups, backup)
+				managedConfigCurrentGeneration[spec.Path] = generation
+				continue
+			}
+		}
 		staged, err := os.CreateTemp(filepath.Dir(spec.Path), ".forwardx-config-*")
 		if err != nil {
 			tx.rollbackLocked()
@@ -133,29 +159,14 @@ func applyManagedConfigs(specs []managedConfigSpec) (*managedConfigTransaction, 
 			tx.rollbackLocked()
 			return nil, err
 		}
-		previous, readErr := os.ReadFile(spec.Path)
-		hadPrevious := readErr == nil
-		previousMode := mode
-		if readErr != nil && !os.IsNotExist(readErr) {
-			cleanup()
-			tx.rollbackLocked()
-			return nil, readErr
-		}
-		if hadPrevious {
-			info, statErr := os.Stat(spec.Path)
-			if statErr != nil {
-				cleanup()
-				tx.rollbackLocked()
-				return nil, statErr
-			}
-			previousMode = info.Mode().Perm()
-			if err := writeManagedConfigAtomic(spec.Path+".forwardx-last-good", previous, previousMode); err != nil {
+		if backup.hadPrevious {
+			if err := writeManagedConfigAtomic(spec.Path+".forwardx-last-good", previous, backup.previousMode); err != nil {
 				cleanup()
 				tx.rollbackLocked()
 				return nil, err
 			}
 		}
-		tx.backups = append(tx.backups, managedConfigBackup{spec: spec, previous: previous, hadPrevious: hadPrevious, previousMode: previousMode, generation: generation})
+		tx.backups = append(tx.backups, backup)
 		if err := os.Rename(stagedPath, spec.Path); err != nil {
 			cleanup()
 			tx.rollbackLocked()
@@ -212,7 +223,9 @@ func (tx *managedConfigTransaction) rollbackLocked() bool {
 			continue
 		}
 		var err error
-		if backup.hadPrevious {
+		if backup.unchanged {
+			// No file mutation to undo.
+		} else if backup.hadPrevious {
 			err = writeManagedConfigAtomic(backup.spec.Path, backup.previous, backup.previousMode)
 		} else {
 			err = os.Remove(backup.spec.Path)

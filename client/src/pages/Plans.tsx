@@ -77,7 +77,7 @@ type TrafficAddonForm = {
 };
 
 type PlanDurationDays = 30 | 90 | 180 | 365 | 730;
-type AssignDurationDays = 0 | 30 | 90 | 180;
+type AssignDurationDays = 0 | 30 | 90 | 180 | 365;
 type PlanManageTab = "plans" | "billing";
 type PlanDialogTab = "settings" | "resources";
 type PlanResourceKey = "hostIds" | "tunnelIds" | "forwardGroupIds";
@@ -160,6 +160,7 @@ const assignMonthlyDurationOptions = [
   { value: "30", label: translateText("一个月") },
   { value: "90", label: translateText("三个月") },
   { value: "180", label: translateText("半年") },
+  { value: "365", label: translateText("一年") },
   { value: "0", label: translateText("永久") },
 ];
 
@@ -670,6 +671,10 @@ export default function Plans() {
   const utils = trpc.useUtils();
   const [form, setForm] = useState<PlanForm>(emptyForm);
   const [editing, setEditing] = useState(false);
+  const [originalBindings, setOriginalBindings] = useState<Pick<PlanForm, "hostIds" | "tunnelIds" | "forwardGroupIds"> | null>(null);
+  const [reviewResourceChange, setReviewResourceChange] = useState(false);
+  const removesResource = originalBindings && (["hostIds", "tunnelIds", "forwardGroupIds"] as const)
+    .some(key => originalBindings[key].some(id => !form[key].includes(id)));
   const [planDialogTab, setPlanDialogTab] = useState<PlanDialogTab>("settings");
   const [cyclePricingOpen, setCyclePricingOpen] = useState(false);
   const [assignOpen, setAssignOpen] = useState(false);
@@ -957,6 +962,7 @@ export default function Plans() {
   );
 
   const openPlanCreate = () => {
+    setOriginalBindings(null);
     setForm({ ...emptyForm, description: planDescriptionTemplate() });
     setCyclePricingOpen(false);
     setPlanDialogTab("settings");
@@ -964,7 +970,9 @@ export default function Plans() {
   };
 
   const openPlanEdit = (plan: any) => {
-    setForm(toForm(plan));
+    const next = toForm(plan);
+    setOriginalBindings({ hostIds: next.hostIds, tunnelIds: next.tunnelIds, forwardGroupIds: next.forwardGroupIds });
+    setForm(next);
     setCyclePricingOpen(false);
     setPlanDialogTab("settings");
     setEditing(true);
@@ -1002,8 +1010,17 @@ export default function Plans() {
       setCyclePricingOpen(true);
       return toast.error(translateText("请填写有效的周期价格或原价百分比（1%–100%）"));
     }
+    if (form.id && removesResource && form.syncExistingSubscribers) {
+      setReviewResourceChange(true);
+      return;
+    }
     if (form.id) updatePlan.mutate({ id: form.id, syncExistingSubscribers: form.syncExistingSubscribers, ...data });
     else createPlan.mutate(data);
+  };
+  const saveResourceChange = (syncExistingSubscribers: boolean) => {
+    if (!form.id || updatePlan.isPending) return;
+    setReviewResourceChange(false);
+    updatePlan.mutate({ id: form.id, ...payload(form), syncExistingSubscribers });
   };
   const togglePlanActive = (plan: any) => {
     const isActive = !plan.isActive;
@@ -1372,6 +1389,9 @@ export default function Plans() {
               </TabsContent>
 
               <TabsContent value="resources" className="m-0 space-y-3 !animate-none">
+                {removesResource && <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs leading-5 text-amber-700 dark:text-amber-400">
+                  {form.syncExistingSubscribers ? translateText("同步后，依赖已移除资源的规则可能停止转发。旧规则不会自动迁移到新资源。") : translateText("本次修改仅对新订阅生效，现有订阅保留原权益。")}
+                </p>}
                 <div className="space-y-3">
                   {true ? (
                     <>
@@ -1601,6 +1621,21 @@ export default function Plans() {
             <Button variant="outline" onClick={() => setEditing(false)}>{translateText("取消")}</Button>
             <Button onClick={save} disabled={createPlan.isPending || updatePlan.isPending}>
               {(createPlan.isPending || updatePlan.isPending) ? <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}{translateText("保存")}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={reviewResourceChange} onOpenChange={setReviewResourceChange}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{translateText("移除资源后，是否同步现有订阅？")}</DialogTitle>
+            <DialogDescription>{translateText("同步后，依赖已移除资源的规则可能停止转发。旧规则不会自动迁移到新资源。")}</DialogDescription>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">{translateText("选择仅新订阅生效，可让老用户继续使用原线路。本次价格、额度等其他修改也不会同步。")}</p>
+          <DialogFooter className="flex-wrap gap-2">
+            <Button variant="outline" onClick={() => setReviewResourceChange(false)}>{translateText("取消")}</Button>
+            <Button variant="destructive" onClick={() => saveResourceChange(true)}>{translateText("仍同步现有订阅")}</Button>
+            <Button onClick={() => saveResourceChange(false)}>{translateText("仅新订阅生效")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

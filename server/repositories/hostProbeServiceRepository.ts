@@ -2,6 +2,7 @@ import { asc, desc, eq } from "drizzle-orm";
 import {
   hostProbeServices,
   hostProbeServiceStats,
+  hostProbeServiceBlocks,
   type InsertHostProbeService,
   type InsertHostProbeServiceStat,
 } from "../../drizzle/schema";
@@ -13,6 +14,7 @@ import { LATENCY_HISTORY_HOURS } from "../../shared/latencyHistory";
 import { deleteExpiredHistoryRows } from "./historyRetention";
 import { latencyDayBucketExpression, queryLatestHistoryRows } from "./latencyHistoryRepository";
 import { normalizeHostProbeMethod, type HostProbeMethod } from "../../shared/urlProbe";
+import { MAX_BLOCK_SECONDS, mergeProbeBuckets, type ProbeBucket } from "./probeHistoryBlocks";
 import { urlProbeKey } from "../urlProbe";
 
 export type { HostProbeMethod } from "../../shared/urlProbe";
@@ -146,6 +148,7 @@ export async function deleteHostProbeService(id: number) {
   if (!db) return;
   await executeRaw(`DELETE FROM ${quoteIdentifier("host_probe_health")} WHERE ${quoteIdentifier("serviceId")} = ?`, [id]);
   await db.delete(hostProbeServiceStats).where(eq(hostProbeServiceStats.serviceId, id));
+  await db.delete(hostProbeServiceBlocks).where(eq(hostProbeServiceBlocks.serviceId, id));
   await db.delete(hostProbeServices).where(eq(hostProbeServices.id, id));
 }
 
@@ -272,6 +275,9 @@ export async function getHostProbeServiceSeries(opts: { serviceIds?: number[]; h
     conditions.push(`s.${q("hostId")} = ?`);
     params.push(hostId);
   }
+  // Bound the index scan by the longest supported block, even after switching modes.
+  const blockConditions = [`s.${q("endAt")} >= ?`, `s.${q("endAt")} < ?`, `s.${q("recordedAt")} < ?`, ...conditions.slice(2)];
+  const blockParams = (start: number, end: number) => [start, end + MAX_BLOCK_SECONDS - 1, end, ...params.slice(2)];
   // The client already renders one point per minute.  Coarser buckets for
   // longer ranges keep a busy panel from returning millions of raw probes,
   // while retaining the complete requested time window.
@@ -296,19 +302,21 @@ export async function getHostProbeServiceSeries(opts: { serviceIds?: number[]; h
            SELECT s.${q("serviceId")}, s.${q("hostId")}
              FROM ${q("host_probe_service_stats")} s
             WHERE ${conditions.join(" AND ")}
-            GROUP BY s.${q("serviceId")}, s.${q("hostId")}
+            UNION
+           SELECT s.${q("serviceId")}, s.${q("hostId")}
+             FROM ${q("host_probe_service_blocks")} s
+            WHERE ${blockConditions.join(" AND ")}
          ) series_scope`,
-      params,
+      [...params, ...blockParams(params[0], params[1])],
     );
     seriesCount = Math.max(1, Number(countRows[0]?.count) || 1);
   }
   const maxBucketsPerSeries = Math.max(1, Math.floor(limit / seriesCount));
   const durationSeconds = hours * 3600;
   const bucketForLimit = Math.ceil(durationSeconds / Math.max(1, maxBucketsPerSeries - 1));
-  const bucketSeconds = Math.max(
-    baseBucketSeconds,
-    Math.max(1, Math.ceil(bucketForLimit / 60) * 60),
-  );
+  // Longer chart bins must never split stable five-minute summaries.
+  const quantum = baseBucketSeconds >= 300 ? 300 : 60;
+  const bucketSeconds = Math.max(baseBucketSeconds, Math.ceil(bucketForLimit / quantum) * quantum);
   const bucketExpr = opts.dayBoundaries ? latencyDayBucketExpression(opts.dayBoundaries, `s.${q("recordedAt")}`) : bucketExpression("s", "recordedAt", bucketSeconds);
   const timedOut = boolLiteral(true);
   const effectiveProbeCount = `CASE WHEN s.${q("probeCount")} BETWEEN 1 AND 1024 THEN s.${q("probeCount")} ELSE 1 END`;
@@ -324,16 +332,14 @@ export async function getHostProbeServiceSeries(opts: { serviceIds?: number[]; h
               -- read-side normalizer does.
               ELSE (${effectiveProbeCount})
             END`;
-  const rows = await queryRaw<any>(
-    `SELECT s.${q("serviceId")},
+  // A single statement sees either side of an archive commit, never both.
+  // Bound the number of compressed blocks in memory on wide queries.
+  const sql = `SELECT s.${q("serviceId")},
             s.${q("hostId")},
             ${bucketExpr} AS ${q("bucketStart")},
             SUM(CASE WHEN (${effectiveProbeSuccesses}) > 0
                           AND s.${q("latencyMs")} IS NOT NULL
-                     THEN s.${q("latencyMs")} * (${effectiveProbeSuccesses}) ELSE 0 END) * 1.0
-              / NULLIF(SUM(CASE WHEN (${effectiveProbeSuccesses}) > 0
-                                  AND s.${q("latencyMs")} IS NOT NULL
-                             THEN (${effectiveProbeSuccesses}) ELSE 0 END), 0) AS ${q("avgLatency")},
+                     THEN s.${q("latencyMs")} * (${effectiveProbeSuccesses}) ELSE 0 END) AS ${q("latencySum")},
             SUM(CASE WHEN (${effectiveProbeSuccesses}) > 0
                           AND s.${q("latencyMs")} IS NOT NULL
                      THEN (${effectiveProbeSuccesses}) ELSE 0 END) AS ${q("sampleCount")},
@@ -341,23 +347,31 @@ export async function getHostProbeServiceSeries(opts: { serviceIds?: number[]; h
             ,SUM(${effectiveProbeCount}) AS ${q("probeCount")}
             ,SUM(${effectiveProbeSuccesses}) AS ${q("probeSuccesses")}
             ,MIN(CASE WHEN (${effectiveProbeSuccesses}) > 0 THEN s.${q("latencyMs")} END) AS ${q("minLatencyMs")}
-            ,MAX(CASE WHEN (${effectiveProbeSuccesses}) > 0 THEN s.${q("latencyMs")} END) AS ${q("maxLatencyMs")}
+            ,MAX(CASE WHEN (${effectiveProbeSuccesses}) > 0 THEN s.${q("latencyMs")} END) AS ${q("maxLatencyMs")}, NULL AS ${q("payload")}
        FROM ${q("host_probe_service_stats")} s
       WHERE ${conditions.join(" AND ")}
       GROUP BY s.${q("serviceId")}, s.${q("hostId")}, ${bucketExpr}
-      ORDER BY ${q("bucketStart")} ASC, s.${q("serviceId")} ASC, s.${q("hostId")} ASC`,
-    params,
-  );
-  return rows.map((row) => {
+      UNION ALL
+      SELECT s.${q("serviceId")}, s.${q("hostId")}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, s.${q("payload")}
+        FROM ${q("host_probe_service_blocks")} s WHERE ${blockConditions.join(" AND ")}`;
+  const buckets = new Map<string, ProbeBucket>();
+  const days = opts.dayBoundaries?.map(epochSeconds);
+  const step = Math.max(3600, Math.floor(4096 / seriesCount) * 3600);
+  for (let start = params[0]; start < params[1]; start += step) {
+    const end = Math.min(params[1], start + step);
+    const rows = await queryRaw(sql, [start, end, ...params.slice(2), ...blockParams(start, end)]);
+    await mergeProbeBuckets(buckets, rows, start, end, bucketSeconds, days);
+  }
+  return Array.from(buckets.values()).sort((a, b) => a.bucketStart - b.bucketStart || a.serviceId - b.serviceId || a.hostId - b.hostId).map((row) => {
     const sampleCount = Number(row.sampleCount) || 0;
     const timeoutCount = Number(row.timeoutCount) || 0;
     const probeCount = Math.max(1, Number(row.probeCount) || sampleCount + timeoutCount || 1);
     const probeSuccesses = Math.max(0, Math.min(probeCount, Number(row.probeSuccesses) || 0));
-    const hasLatency = sampleCount > 0 && row.avgLatency != null;
+    const hasLatency = sampleCount > 0;
     return {
       serviceId: Number(row.serviceId),
       hostId: Number(row.hostId),
-      latencyMs: hasLatency ? Math.round(Number(row.avgLatency)) : null,
+      latencyMs: hasLatency ? Math.round(row.latencySum / sampleCount) : null,
       // A bucket is a timeout only when it has no successful latency sample.
       // This keeps a single transient timeout from hiding otherwise good data.
       isTimeout: !hasLatency && timeoutCount > 0,
@@ -373,4 +387,5 @@ export async function getHostProbeServiceSeries(opts: { serviceIds?: number[]; h
 export async function cleanOldHostProbeServiceStats(retainHours = LATENCY_HISTORY_HOURS) {
   const cutoff = Math.floor((Date.now() - retainHours * 3600 * 1000) / 1000);
   await deleteExpiredHistoryRows("host_probe_service_stats", "recordedAt", cutoff);
+  await deleteExpiredHistoryRows("host_probe_service_blocks", "endAt", cutoff);
 }

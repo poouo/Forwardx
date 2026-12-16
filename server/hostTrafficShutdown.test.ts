@@ -130,7 +130,7 @@ test("both heartbeat lanes advertise and handle the shutdown check before early 
     const lane = agent.slice(agent.indexOf(start), agent.indexOf(end));
     assert.match(lane, /handleTrafficShutdownCheck\(cfg, resp.TrafficShutdownCheck\)/);
   }
-  assert.match(agent, /fields\["trafficShutdownSupported"\] = trafficShutdownSupported\(\)/);
+  assert.match(fs.readFileSync("agent/panel_transport.go", "utf8"), /fields\["trafficShutdownSupported"\] = trafficShutdownSupported\(\)/);
   const routes = fs.readFileSync("server/agentRoutes.ts", "utf8");
   assert.match(routes, /registerAgentTrafficShutdownRoutes\(agentApiRouter\)/);
   const source = fs.readFileSync("server/agentHeartbeatRoute.ts", "utf8");

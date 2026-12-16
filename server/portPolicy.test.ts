@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { parseHostPortAllowlist } from "../shared/hostPortAllowlist";
+import { flushJsonLogWrites } from "./logFileStore";
 import {
   combineHostPortPolicyWithRange,
   combinePortPolicies,
@@ -63,6 +64,7 @@ test("host create and update save mixed custom ports and reject invalid changes"
     assert.equal((await admin.getById({ id }))?.portAllowlist, null);
   } finally {
     await runtime.closeDatabase();
+    await flushJsonLogWrites();
     await fs.rm(directory, { recursive: true, force: true });
   }
 });

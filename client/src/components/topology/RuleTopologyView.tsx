@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
-import { Activity, RefreshCw } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import "@/styles/topology.css";
+import { Activity, Pencil } from "lucide-react";
 import { formatBytes } from "@/components/hosts/hostDisplay";
+import { useMotionEnabled } from "@/components/MotionPolicy";
 import { useIsMobile } from "@/hooks/useMobile";
 import { t } from "@/i18n";
 import { trpc } from "@/lib/trpc";
@@ -16,36 +17,48 @@ import {
 import { LatencySparkline } from "./LatencySparkline";
 import { TopologyGraph } from "./TopologyGraph";
 
-type RuleOption = { id: number; name: string; sourcePort: number };
+import { RuleTopologyOverview, type TopologyRule, type TopologyResources } from "./RuleTopologyOverview";
 
 function probeValue(ms?: number | null, timeout?: boolean) {
   if (timeout) return t("超时");
   return ms == null ? "—" : formatLatencyMs(ms);
 }
 
-export function RuleTopologyView({ rules, selectedId, onSelect }: {
-  rules: RuleOption[];
+export function RuleTopologyView({ rules, total, selectedId, onSelect, resources, refreshing, onRefresh, onEditRule }: {
+  rules: TopologyRule[];
+  total: number;
   selectedId: number | null;
-  onSelect: (id: number) => void;
+  onSelect: (id: number | null) => void;
+  resources: TopologyResources;
+  refreshing: boolean;
+  onRefresh: () => void;
+  onEditRule?: (rule: TopologyRule) => void;
 }) {
-  const selected = rules.find((rule) => rule.id === selectedId) ?? rules[0];
-  if (!selected) return <p className="py-12 text-center text-sm text-muted-foreground">{t("没有匹配的规则")}</p>;
-
+  const motion = useMotionEnabled();
+  const selected = rules.find(rule => rule.id === selectedId);
+  const utils = trpc.useUtils();
   return (
     <section className="min-w-0 space-y-3" aria-label={t("规则拓扑")}>
-      <RulePathWorkspace selected={selected} rules={rules} onSelect={onSelect} />
+      <RuleTopologyOverview rules={rules} total={total} resources={resources} motion={motion} onSelect={onSelect}
+        selectedId={selected?.id ?? null} refreshing={refreshing} onRefresh={() => {
+          onRefresh();
+          if (selected) {
+            void utils.rules.topology.invalidate({ ruleId: selected.id });
+            void utils.rules.tcpingSeries.invalidate({ ruleId: selected.id, hours: 24 });
+          }
+        }} />
+      {selected && <RulePathWorkspace key={selected.id} selected={selected} onEditRule={onEditRule} />}
     </section>
   );
 }
 
-function RulePathWorkspace({ selected, rules, onSelect }: {
-  selected: RuleOption;
-  rules: RuleOption[];
-  onSelect: (id: number) => void;
+function RulePathWorkspace({ selected, onEditRule }: {
+  selected: TopologyRule;
+  onEditRule?: (rule: TopologyRule) => void;
 }) {
   const vertical = useIsMobile();
-  const [selection, setSelection] = useState<{ ruleId: number; nodeId: string } | null>(null);
-  const nodeId = selection?.ruleId === selected.id ? selection.nodeId : null;
+  const motionEnabled = useMotionEnabled();
+  const [nodeId, setNodeId] = useState<string | null>(null);
   const query = trpc.rules.topology.useQuery({ ruleId: selected.id }, { refetchOnWindowFocus: false });
   const payload = query.data;
   const series = trpc.rules.tcpingSeries.useQuery(
@@ -79,25 +92,6 @@ function RulePathWorkspace({ selected, rules, onSelect }: {
 
   return (
     <>
-      <div className="flex flex-wrap items-end justify-between gap-2">
-        <label className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-sm sm:flex-none">
-          <span className="shrink-0 font-medium">{t("选择规则")}</span>
-          <select
-            value={selected.id}
-            onChange={(event) => onSelect(Number(event.target.value))}
-            className="h-9 w-full min-w-0 rounded-md border border-input bg-background px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-72"
-          >
-            {rules.map((rule) => <option key={rule.id} value={rule.id}>{rule.name} · :{rule.sourcePort}</option>)}
-          </select>
-        </label>
-        <Button variant="outline" size="sm" className="gap-2" disabled={query.isFetching} onClick={() => {
-          void query.refetch();
-          if (payload) void series.refetch();
-        }}>
-          <RefreshCw size={14} aria-hidden="true" />
-          {t("刷新")}
-        </Button>
-      </div>
       {query.isLoading ? (
         <p role="status" className="py-12 text-center text-sm text-muted-foreground">{t("正在加载拓扑…")}</p>
       ) : query.isError || !payload ? (
@@ -107,12 +101,11 @@ function RulePathWorkspace({ selected, rules, onSelect }: {
       ) : (
         <>
           <TopologyGraph
-            key={selected.id}
             graph={graph}
             vertical={vertical}
             selectedNodeId={nodeId}
-            onSelectNode={(node) => setSelection(!node || nodeId === node.id ? null : { ruleId: selected.id, nodeId: node.id })}
-            animate={enabled}
+            onSelectNode={(node) => setNodeId(!node || nodeId === node.id ? null : node.id)}
+            animate={enabled && motionEnabled}
             overview={(
               <div className="topo-overview">
                 <div className="topo-route">
@@ -122,6 +115,9 @@ function RulePathWorkspace({ selected, rules, onSelect }: {
                     <i aria-hidden="true" />
                     {t(enabled ? "运行中" : ruleDisabledReason(payload.rule) ?? "未运行")}
                   </span>
+                  {onEditRule && <button type="button" className="topo-edit-rule" onClick={() => onEditRule(selected)}>
+                    <Pencil size={13} aria-hidden="true" />{t("编辑规则")}
+                  </button>}
                 </div>
                 <dl className="topo-overview-metrics">
                   <div><dt>{t("规则探测")}</dt><dd>{probeValue(summary?.latencyMs, summary?.isTimeout)}</dd></div>

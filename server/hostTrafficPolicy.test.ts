@@ -176,12 +176,17 @@ test("real Agent heartbeats skip exhausted or offline group exits and restore re
     heartbeat.registerAgentHeartbeatRoute(app);
     const server=http.createServer(app);await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
     const base="http://127.0.0.1:"+server.address().port;
-    const beat=async(id,version="2.2.133")=>{
+    const beat=async(id,version="2.2.187")=>{
       const response=await fetch(base+"/api/agent/heartbeat",{method:"POST",headers:{authorization:"Bearer quota-token-"+id,"content-type":"application/json"},body:JSON.stringify({agentVersion:version,forceReconcile:true,localState:{rules:[],tunnels:[],services:[]}})});
       const body=await response.json();assert.equal(response.status,200,JSON.stringify(body));
       if(body.desiredState)body.actions=body.desiredState.actions;
       return body;
     };
+    const legacy=await beat(2,"2.2.133");
+    assert.equal(legacy.upgradeRequired,true);
+    assert.equal(legacy.minimumAgentVersion,"2.2.187");
+    assert.equal(legacy.desiredState,undefined);
+    assert.equal(legacy.actions,undefined);
     const entry=await beat(2);
     const entryAction=entry.actions.find(a=>a.ruleId===50&&a.op==="apply");
     assert.ok(entryAction,JSON.stringify(entry.actions.map(a=>({ruleId:a.ruleId,op:a.op,type:a.forwardType,fxp:a.fxp}))));

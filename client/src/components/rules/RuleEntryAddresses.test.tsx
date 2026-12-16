@@ -1,3 +1,4 @@
+import { formatAddressWithPort, isForwardChainGroup, normalizeForwardGroupModeForRule } from "../../lib/ruleDisplay";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -33,7 +34,7 @@ test("cards and table entries copy the selected full address with no IPv6 expans
   }
   assert.match(table, /min-w-0 truncate/);
   assert.match(card, /title=\{entry.copyable \? translateText\("复制入口地址: \{0\}", \[entry.text\]\)/);
-  assert.match(source, /return \x60\[\$\{value\}\]:\$\{port\}\x60/);
+  assert.equal(formatAddressWithPort("2001:db8::1", 443), "[2001:db8::1]:443");
 });
 
 test("compact and standard endpoint labels share standard typography independently of layout", () => {
@@ -103,7 +104,7 @@ function entryResolvers(hosts: any[] = [], groups: any[] = [], tunnels: any[] = 
   const helpers = source.slice(source.indexOf("function pushUniqueEntryAddress("), source.indexOf("function getForwardGroupRouteLabel("));
   const resolvers = source.slice(source.indexOf("  const entryDomainForForwardGroup ="), source.indexOf("  /** 复制入口 IP:端口"));
   const body = transpileModule(`
-    const { hosts, forwardGroupById, tunnelById, addressFamily, resolveRuleEntryHost,
+    const { formatAddressWithPort, isForwardChainGroup, normalizeForwardGroupModeForRule, hosts, forwardGroupById, tunnelById, addressFamily, resolveRuleEntryHost,
       appendRuleEntryIpv6Addresses, enabledHostMembers, getTunnelHopIds,
       getForwardGroupRouteLabel, getRuleEntryHost } = context;
     ${helpers}
@@ -111,7 +112,7 @@ function entryResolvers(hosts: any[] = [], groups: any[] = [], tunnels: any[] = 
     return { getRuleEntries, getTunnelEntryAddresses, getForwardGroupEntryAddresses, getForwardChainEntryAddresses, formatAddressWithPort };
   `, {}).outputText;
   return new Function("context", body)({
-    hosts,
+    hosts, formatAddressWithPort, isForwardChainGroup, normalizeForwardGroupModeForRule,
     forwardGroupById: new Map(groups.map((group) => [group.id, group])),
     tunnelById: new Map(tunnels.map((tunnel) => [tunnel.id, tunnel])),
     addressFamily: getEntryAddressFamily, resolveRuleEntryHost, appendRuleEntryIpv6Addresses,

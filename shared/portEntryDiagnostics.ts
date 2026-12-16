@@ -18,6 +18,7 @@ export type PortEntryNodeRuntime = {
   memberId:number; hostId:number; hostName:string;
   status:"disabled" | "idle" | "excluded" | "offline" | "running" | "degraded" | "pending";
   online:boolean; expectedRuleCount:number; runningRuleCount:number; configuredRuleCount:number;
+  recordType?:string;listeners?:string[];targets?:string[];sampleAt?:number;
   syncDiagnostic:PortEntrySyncDiagnostic | null;
   runtimeErrors:Array<Partial<RuleRuntimeDiagnostic> & {ruleId:number;runtimeRuleId:number}>;
   unconfirmedRules?:Array<{ruleId:number;name:string;sourcePort:number;state:"not-synced" | "unconfirmed" | "disabled"}>;

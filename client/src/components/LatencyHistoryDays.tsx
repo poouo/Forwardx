@@ -27,7 +27,18 @@ export function latencyHistoryDayDomain(day: { startAt: Date; endAt: Date } | un
   return [start, Math.max(start + 1, Math.min(now, day.endAt.getTime()))];
 }
 
-export function useLatencyHistoryDays(hours: LatencyTimeRangeHours, open: boolean, recentInterval: number | false) {
+export function historyPage(today: string, retentionDays: number, requestedPage: number) {
+  const pageCount = Math.ceil(retentionDays / LATENCY_HISTORY_DAYS);
+  const page = Math.max(0, Math.min(requestedPage, pageCount - 1));
+  const last = new Date(`${today}T12:00:00`);
+  last.setDate(last.getDate() - page * LATENCY_HISTORY_DAYS);
+  const days = latencyHistoryDays(last);
+  const firstAvailable = Math.max(0, days.length * (page + 1) - retentionDays);
+  return { page, pageCount, firstAvailable, days };
+}
+
+export function useLatencyHistoryDays(hours: LatencyTimeRangeHours, open: boolean, recentInterval: number | false, retentionDays: number = LATENCY_HISTORY_DAYS) {
+  const [requestedPage, setPage] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [today, setToday] = useState(() => localHistoryDate(new Date()));
   // null keeps the existing rolling-range selector available.
@@ -45,12 +56,26 @@ export function useLatencyHistoryDays(hours: LatencyTimeRangeHours, open: boolea
     const timer = setInterval(update, 30_000);
     return () => clearInterval(timer);
   }, [open, today]);
-  const days = useMemo(() => latencyHistoryDays(new Date(`${today}T12:00:00`)), [today]);
-  const selected = days.find((day) => day.date === selectedDay);
+  const { days, page, pageCount, firstAvailable } = useMemo(
+    () => historyPage(today, retentionDays, requestedPage), [today, retentionDays, requestedPage]);
+  const selected = selectedDay === null ? undefined : days.find((day, i) => i >= firstAvailable && day.date === selectedDay) ?? days[days.length - 1];
+  const goToPage = (index: number) => {
+    const next = historyPage(today, retentionDays, index);
+    setPage(next.page);
+    setSelectedDay(next.days[next.days.length - 1].date);
+  };
+  useEffect(() => {
+    if (!open && requestedPage) {
+      setPage(0);
+      setSelectedDay(today);
+    }
+  }, [open, requestedPage, today]);
   const historical = !!selected && selected.date !== today;
   return {
-    days, selectedDay: selected?.date || null, setSelectedDay,
-    today: () => setSelectedDay(today),
+    days, page, pageCount, firstAvailable, goToPage,
+    selectedDay: selected?.date || null,
+    setSelectedDay: (date: string | null) => { if (!date) setPage(0); setSelectedDay(date); },
+    today: () => goToPage(0),
     label: selected ? selected.date : `${hours}H`,
     input: selected ? { hours: 24, startAt: selected.startAt, endAt: selected.endAt } : { hours },
     summaryInput: { hours: 720, startAt: days[0].startAt, endAt: days[days.length - 1].endAt, includeTrend: true,

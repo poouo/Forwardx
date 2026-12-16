@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { useMotionEnabled } from "@/components/MotionPolicy";
+import { useMotionEnabled, useMotionLevel } from "@/components/MotionPolicy";
 
 /** Update in place so switches never blank the panel or remount its controls. */
 export function ContentTransition({ transitionKey, className, children }: {
@@ -7,7 +7,9 @@ export function ContentTransition({ transitionKey, className, children }: {
   className?: string;
   children: ReactNode;
 }) {
-  const enabled = useMotionEnabled();
+  const motionEnabled = useMotionEnabled();
+  const motionLevel = useMotionLevel();
+  const enabled = motionEnabled && motionLevel === "enhanced";
   const elementRef = useRef<HTMLDivElement>(null);
   const previousKeyRef = useRef(transitionKey);
 

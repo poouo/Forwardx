@@ -4,14 +4,13 @@ import { SERVICE_BUSY_MESSAGE } from "../shared/databaseHealth";
 import { parseHostLoadAverage } from "../shared/hostLoad";
 import { observeHostResources } from "./operationsMonitor";
 import * as db from "./db";
-import { AGENT_UPGRADE_INSTALLER_SETTINGS, agentUpgradeInstaller } from "./agentInstallScripts";
-import { AGENT_VERSION } from "./_core/systemRouter";
 import { clearHostTcpingRequest, hasHostTcpingRequest, isHostMetricsWatching, pushAgentDesiredState } from "./agentEvents";
-import { AGENT_PLUGIN_TASK_VERSION, buildMetaAgentSelfTestPayload, buildRuleAgentSelfTestPayload, hasAgentVersionChanged, isAgentUpgradeTargetSatisfied, isAgentVersionAtLeast, parseSelfTestMeta, tunnelSecretSeed } from "./agentRouteUtils";
+import { pendingRuleSelfTest } from "./pendingRuleSelfTest";
+import { supportsRuntimeSync, MIN_RUNTIME_AGENT_VERSION, buildMetaAgentSelfTestPayload, hasAgentVersionChanged, isAgentVersionAtLeast, parseSelfTestMeta, tunnelSecretSeed } from "./agentRouteUtils";
 import { resolveAgentAdvertisedPanelUrl } from "./agentPanelUrl";
 import { getSeamlessMigrationState } from "./seamlessMigrationState";
 import { recordSeamlessRuntimeReport } from "./seamlessPanelMigration";
-import { getAgentMigrationSwitchTarget, getPanelMigrationAgentDirective } from "./panelMigrationAgentState";
+import { getPanelMigrationAgentDirective } from "./panelMigrationAgentState";
 import * as hopRepo from "./repositories/tunnelRepository";
 import crypto from "crypto";
 import {
@@ -90,7 +89,6 @@ import {
 import { handleHostAddressChanged, hostIngressAddress, refreshAgentsAffectedByHostAddress } from "./hostAddressRuntime";
 import { observeIpSwitchAddress } from "./hostIpSwitchObservation";
 import { isHostStatusOnline, notifyHostOnlineIfNeeded } from "./hostStatusNotifier";
-import { normalizeLinkProbeMethod } from "@shared/latencyProbe";
 import { buildPluginHostAssetSyncActions } from "./repositories/pluginRepository";
 import {
   forwardRuleProtocols,
@@ -112,12 +110,7 @@ import { forwardGroupProbeTopologyKey, tunnelProbeTopologyKey } from "./probeTop
 import { AGENT_REVERSE_GOST_VERSION, isReverseTunnel } from "@shared/tunnelDirection";
 import { reverseGostCertificatePaths, reverseGostChain, reverseGostExit, reverseGostHealthExit, reverseGostHealthProbe, reverseGostListener } from "./reverseGostTunnel";
 import { reverseTunnelProbeKey } from "./reverseTunnelStatus";
-import {
-  normalizeForwardXRuntimeTransportVersion,
-  resolveLocalForwardXTransportVersion,
-  resolveRuleTrafficPortForHost,
-  type ForwardXRuntimeTransportVersion,
-} from "./agentRuntimeRuleState";
+import { normalizeForwardXRuntimeTransportVersion, resolveLocalForwardXTransportVersion, resolveRuleTrafficPortForHost } from "./agentRuntimeRuleState";
 import {
   applyForwardXTransport as applyForwardXTransportSpec,
   expectedForwardXTransportVersion as resolveExpectedForwardXTransportVersion,
@@ -139,6 +132,9 @@ import { mimicRuntimeLifecycles } from "./mimicRuntimeLifecycle";
 import { buildTunnelRuleLatencyProbe } from "./ruleLatency";
 import { defaultTunnelHostAddress, selectTunnelDialAddress, selectTunnelHopDialAddress } from "./tunnelAddressSelection";
 import { DnsRuntimeGenerationTracker } from "./dnsRuntimeGeneration";
+import { isAgentUpgradeTargetSatisfied } from "./agentRouteUtils";
+import { AGENT_VERSION } from "../shared/versions";
+import { familyTarget, guardBindAddress, socatListen, checkFamilyBackend } from "./forwardFamily";
 import { selectResolvedTargetIp } from "./dnsTargetResolution";
 import { buildForwardXMimicConfig } from "./mimicConfig";
 import { gateForwardRulesForRuntime } from "./linkAccessView";
@@ -148,11 +144,23 @@ import { runAgentRuntimeRecovery } from "./agentRuntimeRecovery";
 import { observePresenceCapableHostActivity, registerPresenceCapableHost } from "./agentFastLiveness";
 import { recordAuthenticatedAgentActivity } from "./agentActivity";
 import { agentActionEpochKey, reconcileAgentActionEpochs, type AgentActionEpoch } from "./agentActionEpochs";
+import { NGINX_BIN, NGINX_SERVICE_NAME, NGINX_CONFIG_DIR, NGINX_CONFIG_PATH, NGINX_CERT_DIR, type NginxStreamServerOptions, buildNginxStreamServerBlock, buildNginxStreamConfig, buildNginxTunnelTlsClientOptions, buildNginxTunnelServerCertificate, buildNginxCertificateCleanupCmd, ensureNginxBinaryCmd, buildNginxRuntimeRetirementPlan } from "./agentNginxPlan";
+import { agentLocalRuntimeStateCache, normalizeAgentRuntimeBoolean, runtimeBool, AGENT_RATE_LIMIT_GUARD_VERSION, RATE_LIMIT_GUARD_FORWARD_TYPES, buildGostRuleListener, forwardXUDPTargetAddress, type AgentLocalRuntimeRuleState, type AgentLocalRuntimeTunnelState, type AgentLocalRuntimeServiceState, type AgentLocalRuntimeState, selectForwardChainListenerPort, type ProtocolGuardPortPlan, PROTOCOL_GUARD_PROCESS_BACKENDS, shouldReconcileProtocolGuardBackend, allocateProtocolGuardPorts, userForwardRateLimitMbps, tunnelRateLimitMbps, forwardGroupRateLimitMbps, hasReportedRuleGuard, selectEffectiveForwardRateLimit, mbpsToBytesPerSecond, selectProtocolGuardRateLimit, selectProtocolGuardProxyProtocol } from "./agentRuntimePolicy";
+import { stableActionSignature, stableStateSignature, stableDesiredStateHash, normalizeAgentStateSignatures, normalizeRuntimeStateSignature, buildAgentStateResponseSections } from "./agentStateSignatures";
+import { REALM_CONFIG_DIR, realmTomlString, realmServiceNameForPort, realmConfigPathForPort, legacyRealmCleanupCmds, socatServiceNameForPort, legacySocatCleanupCmds, socatKillByProtocolCmd, realmGuardConfigPathForPort } from "./agentProcessCommands";
+import { heartbeatTimestampMs, heartbeatUpgrade } from "./agentHeartbeatUpgrade";
+
+export { stableStateSignature, stableDesiredStateHash } from "./agentStateSignatures";
+
+export { normalizeAgentRuntimeBoolean, AGENT_RATE_LIMIT_GUARD_VERSION, buildGostRuleListener, forwardXUDPTargetAddress, selectForwardChainListenerPort, type ProtocolGuardPortPlan, shouldReconcileProtocolGuardBackend, allocateProtocolGuardPorts, hasReportedRuleGuard, selectEffectiveForwardRateLimit, selectProtocolGuardRateLimit, selectProtocolGuardProxyProtocol } from "./agentRuntimePolicy";
+
+export { buildNginxStreamServerBlock, buildNginxStreamConfig, buildNginxTunnelTlsClientOptions, buildNginxTunnelServerCertificate, buildNginxCertificateCleanupCmd, buildNginxRuntimeRetirementPlan } from "./agentNginxPlan";
 
 // DNS 解析缓存：ruleId → 主目标上次解析到的 IPv4 地址。
 // 备用出站策略里的域名由 Agent 的 TCP 拨号和健康检查动态解析。
 const AGENT_DNS_RESOLVE_TTL_MS = 5 * 60 * 1000;
-const resolvedIpCache = new Map<number, { raw: string; ip: string }>();
+const resolvedIpCache = new Map<number, { raw: string; ip: string; family?:string }>();
+const nextFamilyRefresh=new Map<number,number>();
 const resolvedIpCheckedAt = new Map<number, number>();
 const resolvedIpInflight = new Map<string, Promise<string>>();
 const tunnelRouteLogCache = new Map<string, string>();
@@ -180,38 +188,6 @@ const agentHeartbeatSummaryLogCache = new Map<number, number>();
 const agentOrphanPortStreakCache = new Map<number, Map<string, number>>();
 const AGENT_ORPHAN_REMOVE_MIN_STREAK = 3;
 
-/**
- * Normalize boolean values read from the database before they participate in
- * runtime planning.  SQLite adapters normally return 0/1, while some MySQL
- * drivers (and legacy rows) expose those values as strings.  JavaScript's
- * truthiness would otherwise treat the string "0" as enabled and could make
- * the Agent create listeners for disabled tunnels or exit nodes.
- *
- * Unknown values are returned unchanged so this helper is safe to use on
- * optional columns whose historical default is represented by `undefined`.
- */
-export function normalizeAgentRuntimeBoolean(value: unknown): unknown {
-  if (value === true || value === false) return value;
-  if (value === 1 || value === "1") return true;
-  if (value === 0 || value === "0") return false;
-  if (typeof value === "string") {
-    const normalized = value.trim().toLowerCase();
-    if (normalized === "true") return true;
-    if (normalized === "false") return false;
-  }
-  return value;
-}
-
-function runtimeBool(value: unknown, fallback = false): boolean {
-  const normalized = normalizeAgentRuntimeBoolean(value);
-  if (normalized === undefined || normalized === null || normalized === "") return fallback;
-  if (normalized === true || normalized === false) return normalized;
-  // Preserve the caller's historical default for malformed/legacy values.
-  // In particular, fields that used to be checked with `value !== false`
-  // pass `fallback=true` so an absent/unknown optional flag remains enabled.
-  return fallback;
-}
-
 export function pruneAgentHeartbeatCaches(now = Date.now()) {
   const stale = (timestamp: number) => !Number.isFinite(timestamp) || now - timestamp >= AGENT_CACHE_IDLE_TTL_MS;
   for (const [ruleId, checkedAt] of resolvedIpCheckedAt) {
@@ -238,23 +214,9 @@ const TUNNEL_RUNTIME_SERVICE_NAME = "forwardx-tunnel-runtime";
 const RUNTIME_CONFIG_PATH = "/etc/forwardx/runtime/gost.json";
 const TUNNEL_RUNTIME_CONFIG_PATH = "/etc/forwardx/runtime/tunnel-gost.json";
 const RUNTIME_CONFIG_DIR = "/etc/forwardx/runtime";
-const NGINX_BIN = "/usr/local/bin/forwardx-nginx";
-const NGINX_SERVICE_NAME = "forwardx-nginx";
-const NGINX_CONFIG_DIR = "/etc/forwardx/nginx";
-const NGINX_CONFIG_PATH = "/etc/forwardx/nginx/nginx.conf";
-const NGINX_CERT_DIR = "/etc/forwardx/nginx/certs";
-const NGINX_ERROR_LOG_PATH = "/var/log/forwardx-agent/forwardx-nginx-error.log";
-const NGINX_SESSION_LOG_PATH = "/var/log/forwardx-agent/forwardx-nginx-session.log";
-const REALM_CONFIG_DIR = "/etc/forwardx/realm";
 const LEGACY_GOST_SERVICE_NAME = "forwardx-gost";
 const LEGACY_TUNNEL_SERVICE_NAME = "forwardx-tunnels";
 const MIMIC_CONFIG_DIR = "/etc/mimic";
-const AGENT_FIREWALL_COUNTER_REFRESH_VERSION = "2.2.178";
-const AGENT_PROTOCOL_GUARD_BACKEND_VERSION = "2.2.127";
-export const AGENT_RATE_LIMIT_GUARD_VERSION = "2.2.187";
-const RATE_LIMIT_GUARD_FORWARD_TYPES = new Set(["iptables", "nftables", "realm", "socat", "nginx"]);
-const AGENT_DESIRED_STATE_VERSION = "2.2.134";
-const AGENT_STATE_SIGNATURE_VERSION = "2.2.137";
 const AGENT_ACTION_BATCH_REUSE_MS = 45 * 1000;
 const AGENT_DESIRED_STATE_ACTIVE_RESEND_MS = 60 * 1000;
 const AGENT_RUNTIME_SYNC_REPAIR_RESEND_MS = 60 * 1000;
@@ -274,369 +236,13 @@ const SHARED_GOST_FORWARD_TYPES = new Set([
 const SHARED_NGINX_FORWARD_TYPES = new Set(["nginx", "nginx-tunnel", "nginx-tunnel-exit"]);
 const GOST_TUNNEL_MODES = new Set(["tls", "wss", "tcp", "mtls", "mwss", "mtcp"]);
 const VERBOSE_AGENT_ACTIONS = /^(1|true|yes|on)$/i.test(String(process.env.FORWARDX_VERBOSE_AGENT_ACTIONS || ""));
-const BYTES_PER_MEGABIT = 1_000_000 / 8;
-const GOST_UDP_LISTENER_METADATA = {
-  keepalive: true,
-  ttl: "30s",
-  // GOST v3.2.6 GetInt ignores JSON numbers decoded as float64, so integer metadata stays string-encoded.
-  readBufferSize: "8192",
-  readQueueSize: "64",
-  backlog: "128",
-} as const;
-const AGENT_STATE_SECTION_NAMES = [
-  "runningRules",
-  "ruleLatencyProbes",
-  "tunnelProbes",
-  "forwardGroupProbes",
-  "hostProbeServices",
-  "guardRules",
-  "dnsWatch",
-] as const;
-const AGENT_STATE_SIGNATURE_SCHEMA = "v2";
-
-export function buildGostRuleListener(protocol: "tcp" | "udp") {
-  return protocol === "udp"
-    ? { type: protocol, metadata: { ...GOST_UDP_LISTENER_METADATA } }
-    : { type: protocol };
-}
-
-export function forwardXUDPTargetAddress(rule: any): string {
-  return String(rule?.targetIp || rule?._originalTargetIp || "").trim();
-}
-
-type NginxStreamServerOptions = {
-  name: string;
-  listenPort: number;
-  proto: "tcp" | "udp";
-  upstream: string;
-  loopbackOnly?: boolean;
-  sslServer?: {
-    certPath: string;
-    keyPath: string;
-  } | null;
-  sslClient?: {
-    serverName?: string | null;
-  } | null;
-};
-
-const nginxConfigQuote = (value: unknown) => String(value || "").replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
-
-const nginxListenLine = (port: number, proto: "tcp" | "udp", loopbackOnly = false) => {
-  const parts = [`listen ${loopbackOnly ? "127.0.0.1" : "[::]"}:${port}`];
-  if (proto === "udp") parts.push("udp", "reuseport");
-  else parts.push("so_keepalive=60s:15s:4");
-  if (!loopbackOnly) parts.push("ipv6only=off");
-  return `${parts.join(" ")};`;
-};
-
-export function buildNginxStreamServerBlock(options: NginxStreamServerOptions) {
-  const lines = [
-    "  server {",
-    `    # ${nginxConfigQuote(options.name)}`,
-    options.sslServer && options.proto === "tcp"
-      ? `    listen ${options.loopbackOnly ? "127.0.0.1" : "[::]"}:${options.listenPort} ssl so_keepalive=60s:15s:4${options.loopbackOnly ? "" : " ipv6only=off"};`
-      : `    ${nginxListenLine(options.listenPort, options.proto, options.loopbackOnly)}`,
-    "    proxy_connect_timeout 10s;",
-    options.proto === "udp" ? "    proxy_timeout 2m;" : "    proxy_timeout 24h;",
-  ];
-  if (options.proto === "tcp") {
-    lines.push("    proxy_socket_keepalive on;");
-  }
-  if (options.sslServer && options.proto === "tcp") {
-    lines.push(
-      `    ssl_certificate ${options.sslServer.certPath};`,
-      `    ssl_certificate_key ${options.sslServer.keyPath};`,
-      "    ssl_protocols TLSv1.2 TLSv1.3;",
-    );
-  }
-  if (options.sslClient && options.proto === "tcp") {
-    lines.push(
-      "    proxy_ssl on;",
-      // Existing certificates may be self-signed or lack a matching SAN. Keep encryption compatible
-      // until tunnels have an explicit CA trust model that can safely enable identity verification.
-      "    proxy_ssl_verify off;",
-    );
-    const serverName = String(options.sslClient.serverName || "").trim();
-    if (serverName) {
-      lines.push(
-        "    proxy_ssl_server_name on;",
-        `    proxy_ssl_name ${nginxConfigQuote(serverName)};`,
-      );
-    }
-  }
-  lines.push(`    proxy_pass ${options.upstream};`, "  }");
-  return lines.join("\n");
-}
-
-export function buildNginxStreamConfig(options: {
-  upstreams: string[];
-  servers: string[];
-  certFingerprints?: string[];
-}) {
-  const hasServers = options.servers.length > 0;
-  return [
-    `include ${NGINX_CONFIG_DIR}/modules.conf;`,
-    "worker_processes auto;",
-    `error_log ${NGINX_ERROR_LOG_PATH} notice;`,
-    "pid /run/forwardx-nginx.pid;",
-    ...(options.certFingerprints || []).sort(),
-    "",
-    "events {",
-    "  worker_connections 65535;",
-    "}",
-    "",
-    ...(hasServers ? [
-      "stream {",
-      "  log_format forwardx_session '$time_iso8601 status=$status protocol=$protocol listen=$server_port session_time=$session_time bytes_received=$bytes_received bytes_sent=$bytes_sent upstream=$upstream_addr upstream_connect_time=$upstream_connect_time';",
-      `  access_log ${NGINX_SESSION_LOG_PATH} forwardx_session buffer=32k flush=5s;`,
-      "  tcp_nodelay on;",
-      "  resolver 1.1.1.1 8.8.8.8 valid=60s ipv6=on;",
-      "",
-      ...options.upstreams.flatMap((block) => [block, ""]),
-      ...options.servers.flatMap((block) => [block, ""]),
-      "}",
-      "",
-    ] : []),
-  ].join("\n");
-}
-
-export function buildNginxTunnelTlsClientOptions(tunnel: any) {
-  const id = Number(tunnel?.id || 0);
-  const certPem = String(tunnel?.certPem || "").trim();
-  const keyPem = String(tunnel?.certKeyPem || "").trim();
-  if (!id || !certPem || !keyPem) return null;
-  return {
-    serverName: String(tunnel?.certDomain || "").trim() || null,
-  };
-}
-
-export function buildNginxTunnelServerCertificate(tunnel: any) {
-  const clientOptions = buildNginxTunnelTlsClientOptions(tunnel);
-  if (!clientOptions) return null;
-  const id = Number(tunnel.id);
-  const certPem = String(tunnel.certPem).trim();
-  const keyPem = String(tunnel.certKeyPem).trim();
-  const normalizedCertPem = certPem.endsWith("\n") ? certPem : `${certPem}\n`;
-  const normalizedKeyPem = keyPem.endsWith("\n") ? keyPem : `${keyPem}\n`;
-  const fingerprint = crypto.createHash("sha256").update(`${normalizedCertPem}\n${normalizedKeyPem}`).digest("hex");
-  const fileKey = fingerprint.slice(0, 16);
-  return {
-    certPath: `${NGINX_CERT_DIR}/tunnel-${id}-${fileKey}.crt`,
-    keyPath: `${NGINX_CERT_DIR}/tunnel-${id}-${fileKey}.key`,
-    certPem: normalizedCertPem,
-    keyPem: normalizedKeyPem,
-    fingerprint,
-    serverName: clientOptions.serverName,
-  };
-}
-
-export function buildNginxCertificateCleanupCmd(activePaths: string[]) {
-  const certDir = shQuote(NGINX_CERT_DIR);
-  const liveConfig = shQuote(NGINX_CONFIG_PATH);
-  const keepPatterns = Array.from(new Set(activePaths.filter(Boolean))).sort().map(shQuote).join("|");
-  const cleanup = keepPatterns
-    ? `case "$base_cert_file" in ${keepPatterns}) ;; *) rm -f -- "$cert_file" ;; esac`
-    : 'rm -f -- "$cert_file"';
-  return `for cert_file in ${certDir}/tunnel-*.crt ${certDir}/tunnel-*.key ${certDir}/tunnel-*.crt.forwardx-last-good ${certDir}/tunnel-*.key.forwardx-last-good; do [ -e "$cert_file" ] || continue; base_cert_file=\${cert_file%.forwardx-last-good}; if grep -Fq -- "$base_cert_file" ${liveConfig} 2>/dev/null; then continue; fi; ${cleanup}; done; rm -f ${certDir}/.forwardx-config-* ${certDir}/.forwardx-restore-* 2>/dev/null || true`;
-}
 
 type AgentDnsWatch = {
   host: string;
   scope: string;
   refId?: number;
 };
-type AgentStateSectionName = typeof AGENT_STATE_SECTION_NAMES[number];
-type AgentStateSignatures = Partial<Record<AgentStateSectionName, string>>;
-type AgentLocalRuntimeRuleState = {
-  port: number;
-  ruleId: number;
-  tunnelId?: number;
-  forwardType: string;
-  targetIp?: string;
-  targetPort?: number;
-  protocol?: string;
-  transportVersion?: ForwardXRuntimeTransportVersion;
-  ready?: boolean;
-};
-type AgentLocalRuntimeTunnelState = {
-  port: number;
-  tunnelId: number;
-  forwardType: string;
-  transportVersion?: ForwardXRuntimeTransportVersion;
-  ready?: boolean;
-};
-type AgentLocalRuntimeServiceState = {
-  name: string;
-  active: boolean;
-  hasWork: boolean;
-  status?: string;
-  message?: string;
-  hooksReady?: boolean;
-  connectionState?: string;
-};
-type AgentLocalRuntimeState = {
-  rules: AgentLocalRuntimeRuleState[];
-  tunnels: AgentLocalRuntimeTunnelState[];
-  services: AgentLocalRuntimeServiceState[];
-};
-const agentLocalRuntimeStateCache = new Map<number, { signature: string; state: AgentLocalRuntimeState; updatedAt: number }>();
 
-function stableActionSignature(actions: any[]) {
-  return JSON.stringify(actions.map((action: any) => ({
-    op: action?.op || "",
-    statusType: action?.statusType || "",
-    ruleId: Number(action?.ruleId || 0),
-    tunnelId: Number(action?.tunnelId || 0),
-    pluginId: String(action?.pluginId || ""),
-    forwardType: action?.forwardType || "",
-    sourcePort: Number(action?.sourcePort || 0),
-    targetIp: String(action?.targetIp || ""),
-    targetPort: Number(action?.targetPort || 0),
-    protocol: action?.protocol || "",
-    commands: action?.commands || [],
-    removalCommands: action?.removalCommands || [],
-    removalToken: action?.removalToken || "",
-    managedConfigs: action?.managedConfigs || [],
-    portAccessLimits: action?.portAccessLimits || [],
-    ipAccessLimits: action?.ipAccessLimits || [],
-    connectionLimits: action?.connectionLimits || [],
-    rollbackCommands: action?.rollbackCommands || [],
-    preCommands: action?.preCommands || [],
-    postCommands: action?.postCommands || [],
-    serviceName: action?.serviceName || action?.svcName || "",
-    serviceNameExtra: action?.serviceNameExtra || "",
-    unit: action?.unit || "",
-    unitExtra: action?.unitExtra || "",
-    fxp: action?.fxp || null,
-    wireGuard: action?.wireGuard || null,
-    failover: action?.failover || null,
-    forceRuntimeSync: action?.forceRuntimeSync === true,
-    requiresMimicEnvironment: action?.requiresMimicEnvironment === true,
-  })));
-}
-
-function canonicalizeStateSection(value: any): any {
-  if (Array.isArray(value)) {
-    return value
-      .map((item) => {
-        const canonicalValue = canonicalizeStateSection(item);
-        return { canonicalValue, sortKey: JSON.stringify(canonicalValue) };
-      })
-      .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
-      .map(({ canonicalValue }) => canonicalValue);
-  }
-  if (value && typeof value === "object") {
-    return Object.keys(value)
-      .sort()
-      .reduce((acc: Record<string, any>, key) => {
-        const item = value[key];
-        if (typeof item !== "undefined") acc[key] = canonicalizeStateSection(item);
-        return acc;
-      }, {});
-  }
-  return value;
-}
-
-export function stableStateSignature(value: any) {
-  return crypto
-    .createHash("sha256")
-    .update(`${AGENT_STATE_SIGNATURE_SCHEMA}\n${JSON.stringify(canonicalizeStateSection(value))}`)
-    .digest("hex");
-}
-
-export function stableDesiredStateHash(actions: any[]) {
-  return hashConfig(actions.map((action: any) => {
-    const { issuedAt: _issuedAt, configHash: _configHash, ...stableAction } = action || {};
-    return stableAction;
-  }));
-}
-
-export function selectForwardChainListenerPort(
-  childRules: any[],
-  memberIdValue: unknown,
-  hostIdValue: unknown,
-  fallbackPortValue: unknown,
-) {
-  const memberId = Number(memberIdValue || 0);
-  const hostId = Number(hostIdValue || 0);
-  const fallbackPort = Number(fallbackPortValue || 0);
-  const child = childRules.find((candidate: any) => {
-    const pendingDelete = candidate?.pendingDelete === true
-      || candidate?.pendingDelete === 1
-      || candidate?.pendingDelete === "1"
-      || String(candidate?.pendingDelete || "").toLowerCase() === "true";
-    return !pendingDelete
-      && Number(candidate?.forwardGroupMemberId || 0) === memberId
-      && Number(candidate?.hostId || 0) === hostId;
-  });
-  const port = Number(child?.sourcePort || 0);
-  return port > 0 ? port : fallbackPort;
-}
-
-export type ProtocolGuardPortPlan = {
-  guardListenPort: number;
-  failoverProxyPort: number;
-  guardBackendPort: number;
-};
-
-const PROTOCOL_GUARD_PORT_MIN = 20000;
-const PROTOCOL_GUARD_PORT_MAX = 65535;
-const PROTOCOL_GUARD_LEGACY_SPAN = 20000;
-const PROTOCOL_GUARD_PROCESS_BACKENDS = new Set(["gost", "realm", "socat", "nginx"]);
-
-export function shouldReconcileProtocolGuardBackend(useRuleGuard: boolean, forwardType: unknown) {
-  // A saved isRunning flag describes the old forwarding engine, not the
-  // in-process Guard lost on Agent restart. Kernel rules need reconciliation
-  // too, even before the first local runtime snapshot has arrived.
-  const type = String(forwardType || "");
-  return useRuleGuard && (PROTOCOL_GUARD_PROCESS_BACKENDS.has(type) || RATE_LIMIT_GUARD_FORWARD_TYPES.has(type));
-}
-
-export function allocateProtocolGuardPorts(
-  rules: Array<{ id?: unknown; sourcePort?: unknown; targetPort?: unknown }>,
-  reservedPorts: Iterable<unknown> = [],
-): Map<number, ProtocolGuardPortPlan> {
-  const used = new Set<number>();
-  const reserve = (value: unknown) => {
-    const port = Number(value || 0);
-    if (Number.isInteger(port) && port > 0 && port <= PROTOCOL_GUARD_PORT_MAX) used.add(port);
-  };
-  for (const port of reservedPorts) reserve(port);
-  for (const rule of rules) {
-    reserve(rule?.sourcePort);
-    // A target may be a service on this Agent. Reserving every target port is
-    // conservative, but prevents a loopback Guard backend from taking over a
-    // real local service before the target address has been resolved.
-    reserve(rule?.targetPort);
-  }
-
-  const ruleIds = Array.from(new Set(rules
-    .map((rule) => Number(rule?.id || 0))
-    .filter((id) => Number.isInteger(id) && id > 0)))
-    .sort((left, right) => left - right);
-  const poolSize = PROTOCOL_GUARD_PORT_MAX - PROTOCOL_GUARD_PORT_MIN + 1;
-  const allocate = (preferredPort: number) => {
-    const preferredOffset = preferredPort - PROTOCOL_GUARD_PORT_MIN;
-    for (let offset = 0; offset < poolSize; offset += 1) {
-      const port = PROTOCOL_GUARD_PORT_MIN + ((preferredOffset + offset) % poolSize);
-      if (used.has(port)) continue;
-      used.add(port);
-      return port;
-    }
-    throw new Error("No free protocol guard internal port is available");
-  };
-
-  const plans = new Map<number, ProtocolGuardPortPlan>();
-  for (const ruleId of ruleIds) {
-    const legacyOffset = ruleId % PROTOCOL_GUARD_LEGACY_SPAN;
-    plans.set(ruleId, {
-      guardListenPort: allocate(39000 + legacyOffset),
-      failoverProxyPort: allocate(41000 + legacyOffset),
-      guardBackendPort: allocate(43000 + legacyOffset),
-    });
-  }
-  return plans;
-}
 
 function agentPluginInventorySignature(inventory: ReturnType<typeof getAgentPluginInventory>) {
   if (!inventory) return "";
@@ -644,21 +250,6 @@ function agentPluginInventorySignature(inventory: ReturnType<typeof getAgentPlug
     versions: Object.fromEntries(Array.from(inventory.versions.entries()).sort(([left], [right]) => left.localeCompare(right))),
     syncSignatures: Object.fromEntries(Array.from(inventory.syncSignatures.entries()).sort(([left], [right]) => left.localeCompare(right))),
   });
-}
-
-function normalizeAgentStateSignatures(input: any): AgentStateSignatures {
-  if (!input || typeof input !== "object") return {};
-  const output: AgentStateSignatures = {};
-  for (const name of AGENT_STATE_SECTION_NAMES) {
-    const value = String(input[name] || "").trim();
-    if (/^[a-f0-9]{64}$/i.test(value)) output[name] = value.toLowerCase();
-  }
-  return output;
-}
-
-function normalizeRuntimeStateSignature(input: any) {
-  const value = String(input || "").trim();
-  return /^[a-f0-9]{1,128}$/i.test(value) ? value.toLowerCase() : "";
 }
 
 function normalizeMimicEnvironment(input: any) {
@@ -678,6 +269,7 @@ function normalizeAgentLocalRuntimeState(input: any): AgentLocalRuntimeState | n
       .map((item: any) => ({
         port: Number(item?.port || 0),
         ruleId: Number(item?.ruleId || 0),
+        listenFamily:["ipv4","ipv6","dual"].includes(item?.listenFamily)?item.listenFamily:undefined,
         tunnelId: Number(item?.tunnelId || 0) || undefined,
         forwardType: String(item?.forwardType || "").trim(),
         targetIp: String(item?.targetIp || "").trim() || undefined,
@@ -731,19 +323,6 @@ function resolveAgentLocalRuntimeState(hostId: number, signature: string, report
   return { state: null as AgentLocalRuntimeState | null, requestLocalState: true };
 }
 
-function buildAgentStateResponseSections(sections: Record<AgentStateSectionName, any[]>, clientSignatures: AgentStateSignatures) {
-  const signatures: Record<AgentStateSectionName, string> = {} as Record<AgentStateSectionName, string>;
-  const payload: Partial<Record<AgentStateSectionName, any[]>> = {};
-  for (const name of AGENT_STATE_SECTION_NAMES) {
-    const signature = stableStateSignature(sections[name] || []);
-    signatures[name] = signature;
-    if (clientSignatures[name] !== signature) {
-      payload[name] = sections[name] || [];
-    }
-  }
-  return { payload, signatures };
-}
-
 export function invalidateAgentDesiredStateCache(
   hostId: number,
   options: { preserveLocalRuntimeState?: boolean } = {},
@@ -762,11 +341,6 @@ export function invalidateAgentDesiredStateCache(
     if (key.startsWith(`${id}:`)) agentPluginSyncActionCache.delete(key);
   }
   agentOrphanPortStreakCache.delete(id);
-}
-function heartbeatTimestampMs(value: unknown) {
-  if (!value) return 0;
-  const timestamp = new Date(value as any).getTime();
-  return Number.isFinite(timestamp) ? timestamp : 0;
 }
 
 function heartbeatUptimeSeconds(value: unknown) {
@@ -1107,67 +681,6 @@ function socatDialEndpoint(protocol: "TCP" | "UDP", host: unknown, port: unknown
   return `${dialProtocol}:${endpointHostPort(clean, port)}`;
 }
 
-function realmTomlString(value: unknown) {
-  return JSON.stringify(String(value ?? ""));
-}
-
-function serviceProtocolSuffix(protocol: unknown) {
-  return normalizeForwardRuleProtocol(protocol, "both");
-}
-
-function realmServiceNameForPort(port: unknown, protocol: unknown) {
-  return `forwardx-realm-${serviceProtocolSuffix(protocol)}-${Number(port) || 0}`;
-}
-
-function legacyRealmServiceNameForPort(port: unknown) {
-  return `forwardx-realm-${Number(port) || 0}`;
-}
-
-function realmConfigPathForPort(port: unknown, protocol: unknown) {
-  return `${REALM_CONFIG_DIR}/${realmServiceNameForPort(port, protocol)}.toml`;
-}
-
-function legacyRealmConfigPathForPort(port: unknown) {
-  return `${REALM_CONFIG_DIR}/${legacyRealmServiceNameForPort(port)}.toml`;
-}
-
-function legacyRealmCleanupCmds(port: unknown, protocol: unknown) {
-  const normalized = normalizeForwardRuleProtocol(protocol, "both");
-  if (normalized === "udp") return [];
-  const serviceName = legacyRealmServiceNameForPort(port);
-  const configPath = legacyRealmConfigPathForPort(port);
-  return [
-    removeManagedServiceCmd(serviceName),
-    killByPatternCmd(`[r]ealm .*${configPath}`),
-    `rm -f ${shQuote(configPath)} ${shQuote(`${configPath}.sha256`)} 2>/dev/null || true`,
-  ];
-}
-
-function socatServiceNameForPort(port: unknown, protocol: unknown) {
-  return `forwardx-socat-${serviceProtocolSuffix(protocol)}-${Number(port) || 0}`;
-}
-
-function legacySocatServiceNameForPort(port: unknown) {
-  return `forwardx-socat-${Number(port) || 0}`;
-}
-
-function legacySocatCleanupCmds(port: unknown, protocol: unknown) {
-  const normalized = normalizeForwardRuleProtocol(protocol, "both");
-  if (normalized === "udp") return [];
-  return [removeManagedServiceCmd(legacySocatServiceNameForPort(port))];
-}
-
-function socatKillByProtocolCmd(port: unknown, protocol: unknown) {
-  const normalized = normalizeForwardRuleProtocol(protocol, "both");
-  if (normalized === "both") return killByPatternCmd(`[s]ocat.*LISTEN:${Number(port) || 0}`);
-  const protoUpper = normalized === "udp" ? "UDP" : "TCP";
-  return killByPatternCmd(`[s]ocat.*${protoUpper}[46]?-LISTEN:${Number(port) || 0}`);
-}
-
-function realmGuardConfigPathForPort(port: unknown) {
-  return `${REALM_CONFIG_DIR}/forwardx-realm-guard-${Number(port) || 0}.toml`;
-}
-
 function mimicFilterEndpoint(host: unknown, port: unknown) {
   const clean = cleanEndpointHost(host);
   const p = Number(port) || 0;
@@ -1184,139 +697,6 @@ function udpOverTcpEnabled(rule: any, tunnel: any) {
     && isForwardXTunnelMode(tunnel)
     && (runtimeBool((rule as any).udpOverTcp) || runtimeBool((tunnel as any).udpOverTcp))
     && isForwardRuleProtocolUdpEnabled(rule?.protocol);
-}
-
-function normalizeRateLimitMbps(value: unknown) {
-  const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.max(0, Math.floor(num));
-}
-
-function userForwardRateLimitMbps(user: any) {
-  const base = Math.max(
-    normalizeRateLimitMbps(user?.gostRateLimitIn),
-    normalizeRateLimitMbps(user?.gostRateLimitOut),
-  );
-  const dynamic = user?.dynamicRateLimitActive
-    ? normalizeRateLimitMbps(user?.dynamicRateLimitMbps)
-    : 0;
-  return dynamic > 0 ? (base > 0 ? Math.min(base, dynamic) : dynamic) : base;
-}
-
-function tunnelRateLimitMbps(tunnel: any) {
-  return normalizeRateLimitMbps(tunnel?.rateLimitMbps);
-}
-
-function forwardGroupRateLimitMbps(group: any) {
-  return normalizeRateLimitMbps(group?.rateLimitMbps);
-}
-
-export function hasReportedRuleGuard(rule: { id: unknown; sourcePort: unknown; protocol?: unknown }, reportedRules: AgentLocalRuntimeRuleState[] = []) {
-  return reportedRules.some(local => (
-    local.forwardType === "guard"
-    && Number(local.ruleId) === Number(rule.id)
-    && Number(local.port) === Number(rule.sourcePort)
-    && normalizeForwardRuleProtocol(local.protocol, "both") === normalizeForwardRuleProtocol(rule.protocol, "both")
-  ));
-}
-
-export function selectEffectiveForwardRateLimit(options: {
-  userId: number;
-  hostId: number;
-  userLimitMbps?: unknown;
-  tunnelId?: unknown;
-  tunnelLimitMbps?: unknown;
-  forwardGroupId?: unknown;
-  forwardGroupLimitMbps?: unknown;
-  ruleId?: unknown;
-  ruleLimitMbps?: unknown;
-}) {
-  const hostId = Math.max(0, Number(options.hostId) || 0);
-  const tunnelId = Math.max(0, Number(options.tunnelId) || 0);
-  const forwardGroupId = Math.max(0, Number(options.forwardGroupId) || 0);
-  const candidates = [
-    {
-      mbps: normalizeRateLimitMbps(options.userLimitMbps),
-    },
-    {
-      mbps: normalizeRateLimitMbps(options.tunnelLimitMbps),
-      enabled: tunnelId > 0,
-    },
-    {
-      mbps: normalizeRateLimitMbps(options.forwardGroupLimitMbps),
-      enabled: forwardGroupId > 0,
-    },
-    {
-      mbps: normalizeRateLimitMbps(options.ruleLimitMbps),
-      enabled: Number(options.ruleId) > 0,
-    },
-  ].filter((candidate) => candidate.enabled !== false && candidate.mbps > 0);
-  if (candidates.length === 0) return { mbps: 0, scope: "" };
-  const selected = candidates.reduce((current, candidate) => (
-    candidate.mbps < current.mbps ? candidate : current
-  ));
-  // Plans and resources supply a per-rule ceiling. Every engine must use the
-  // same rule identity so unrelated listeners never consume one another's rate.
-  return { mbps: selected.mbps, scope: `rule-${Number(options.ruleId) || 0}-host-${hostId}` };
-}
-
-function mbpsToBytesPerSecond(mbps: unknown) {
-  return Math.max(0, Math.floor(normalizeRateLimitMbps(mbps) * BYTES_PER_MEGABIT));
-}
-
-export function selectProtocolGuardRateLimit(options: {
-  agentVersion: string;
-  hostId: number;
-  rule: { forwardType?: unknown; tunnelId?: unknown; userId?: unknown; tunnelMode?: unknown; tunnelEntry?: unknown };
-  limitIn: number;
-  limitOut: number;
-  rateLimitScope?: unknown;
-}) {
-  const forwardType = String(options.rule?.forwardType || "").trim();
-  const tunnelId = Number(options.rule?.tunnelId || 0);
-  const nginxTunnelEntry = tunnelId > 0
-    && String(options.rule?.tunnelMode || "").trim().toLowerCase() === "nginx_stream"
-    && options.rule?.tunnelEntry === true;
-  const userId = Number(options.rule?.userId || 0);
-  const limitIn = Math.max(0, Math.floor(Number(options.limitIn) || 0));
-  const limitOut = Math.max(0, Math.floor(Number(options.limitOut) || 0));
-  if (
-    !isAgentVersionAtLeast(options.agentVersion, AGENT_RATE_LIMIT_GUARD_VERSION)
-    || (tunnelId > 0 && !nginxTunnelEntry)
-    || (!RATE_LIMIT_GUARD_FORWARD_TYPES.has(forwardType) && !nginxTunnelEntry)
-    || (nginxTunnelEntry && forwardType !== "gost")
-    || userId <= 0
-    || (limitIn <= 0 && limitOut <= 0)
-  ) {
-    return { rateLimitScope: "", limitIn: 0, limitOut: 0 };
-  }
-  return {
-    rateLimitScope: String(options.rateLimitScope || "").trim() || (nginxTunnelEntry
-      ? `user-${userId}-host-${Math.max(0, Number(options.hostId) || 0)}-tunnel-${tunnelId}`
-      : `user-${userId}-host-${Math.max(0, Number(options.hostId) || 0)}`),
-    limitIn,
-    limitOut,
-  };
-}
-
-export function selectProtocolGuardProxyProtocol(options: {
-  backendPort: number;
-  backendForwardType?: unknown;
-  receive: boolean;
-  send: boolean;
-}) {
-  const receive = options.receive === true;
-  const send = options.send === true;
-  const backendForwardType = String(options.backendForwardType || "").trim().toLowerCase();
-  const backendConsumesProxyProtocol = Number(options.backendPort) > 0
-    && (backendForwardType === "gost" || backendForwardType === "realm");
-  return {
-    proxyProtocolReceive: receive,
-    // GOST and Realm consume the Guard's internal PROXY header before applying
-    // their own send setting. Transparent backends such as Nginx must only see
-    // a header when the user explicitly enabled sending it downstream.
-    proxyProtocolSend: send || (receive && backendConsumesProxyProtocol),
-  };
 }
 
 function isHostnameAddress(value: string) {
@@ -1384,46 +764,6 @@ async function resolveTargetIpCached(ruleId: number, raw: string, force = false)
 function ensureRuntimeBinaryCmd() {
   const runtime = shQuote(RUNTIME_BIN);
   return `if [ -e ${runtime} ]; then chmod 0755 ${runtime} 2>/dev/null || true; else for bin in /usr/local/bin/gost $(command -v gost 2>/dev/null || true); do [ -n "$bin" ] || continue; [ -x "$bin" ] || continue; install -m 0755 "$bin" ${runtime} && break; done; fi; [ -x ${runtime} ]`;
-}
-
-function ensureNginxBinaryCmd() {
-  const nginx = shQuote(NGINX_BIN);
-  return `if [ -e ${nginx} ]; then chmod 0755 ${nginx} 2>/dev/null || true; else for bin in /usr/sbin/nginx /usr/local/nginx/sbin/nginx $(command -v nginx 2>/dev/null || true); do [ -n "$bin" ] || continue; [ -x "$bin" ] || continue; install -m 0755 "$bin" ${nginx} && break; done; fi; [ -x ${nginx} ]`;
-}
-
-export function buildNginxRuntimeRetirementPlan() {
-  const processPattern = "[/]usr/local/bin/forwardx-nginx.*[/]etc/forwardx/nginx/nginx[.]conf";
-  const persistentArtifacts = [
-    NGINX_CONFIG_PATH,
-    `${NGINX_CONFIG_PATH}.sha256`,
-    `${NGINX_CONFIG_PATH}.forwardx-last-good`,
-    `${NGINX_CONFIG_DIR}/modules.conf`,
-    "/run/forwardx-nginx.pid",
-  ];
-  const terminateManagedProcess = [
-    killByPatternCmd(processPattern),
-    `for attempt in 1 2 3; do if ! pgrep -f '${processPattern}' >/dev/null 2>&1; then break; fi; sleep 1; done`,
-    `if pgrep -f '${processPattern}' >/dev/null 2>&1; then for pid in $(pgrep -f '${processPattern}' 2>/dev/null || true); do if [ "$pid" = "$$" ] || [ "$pid" = "$PPID" ]; then continue; fi; kill -KILL "$pid" 2>/dev/null || true; done; sleep 1; fi`,
-    `if pgrep -f '${processPattern}' >/dev/null 2>&1; then echo "[service] ${NGINX_SERVICE_NAME} managed process cleanup failed"; exit 1; fi`,
-  ].join("; ");
-  const removePersistentState = [
-    `rm -f ${persistentArtifacts.map(shQuote).join(" ")} 2>/dev/null || true`,
-    `if [ -e ${shQuote(NGINX_CONFIG_PATH)} ]; then echo "[service] ${NGINX_SERVICE_NAME} config cleanup failed"; exit 1; fi`,
-  ].join("; ");
-  const removeManagedCertificates = [
-    `rm -f ${shQuote(NGINX_CERT_DIR)}/*.crt ${shQuote(NGINX_CERT_DIR)}/*.key ${shQuote(NGINX_CERT_DIR)}/*.crt.forwardx-last-good ${shQuote(NGINX_CERT_DIR)}/*.key.forwardx-last-good ${shQuote(NGINX_CERT_DIR)}/.forwardx-config-* ${shQuote(NGINX_CERT_DIR)}/.forwardx-restore-* 2>/dev/null || true`,
-    `rm -f ${shQuote(NGINX_CONFIG_DIR)}/.forwardx-config-* ${shQuote(NGINX_CONFIG_DIR)}/.forwardx-restore-* ${shQuote(NGINX_ERROR_LOG_PATH)} ${shQuote(NGINX_SESSION_LOG_PATH)} 2>/dev/null || true`,
-    `rmdir ${shQuote(NGINX_CERT_DIR)} ${shQuote(NGINX_CONFIG_DIR)} 2>/dev/null || true`,
-  ].join("; ");
-  return {
-    preCommands: [] as string[],
-    managedConfigs: [] as any[],
-    commands: [
-      removeManagedServiceCmd(NGINX_SERVICE_NAME),
-      `${terminateManagedProcess}; ${removePersistentState}`,
-      removeManagedCertificates,
-    ],
-  };
 }
 
 let lastAgentDatabaseBusyLogAt = 0;
@@ -1675,12 +1015,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       ["ipv4", reportedAddress.ipv4],
       ["ipv6", reportedAddress.ipv6],
     ].some(([key, value]) => String(value || "") !== String((host as any)[key as string] || ""));
-    const upgradedFirewallCounterAgent = !!nextAgentVersion
-      && isAgentVersionAtLeast(nextAgentVersion, AGENT_FIREWALL_COUNTER_REFRESH_VERSION)
-      && !isAgentVersionAtLeast(previousHost.agentVersion, AGENT_FIREWALL_COUNTER_REFRESH_VERSION);
-    const upgradedProtocolGuardBackendAgent = !!nextAgentVersion
-      && isAgentVersionAtLeast(nextAgentVersion, AGENT_PROTOCOL_GUARD_BACKEND_VERSION)
-      && !isAgentVersionAtLeast(previousHost.agentVersion, AGENT_PROTOCOL_GUARD_BACKEND_VERSION);
+    const upgradedRuntime = supportsRuntimeSync(nextAgentVersion) && !supportsRuntimeSync(previousHost.agentVersion);
     const recoveredFromOffline = wasOnline === false;
     const rebootDetected = heartbeatIndicatesAgentReboot(previousHost, uptime, agentBootId);
     const previousProcessStartedAt = heartbeatTimestampMs(previousHost.agentProcessStartedAt);
@@ -1694,16 +1029,13 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     // restart can keep the same boot_id and even the same Unix second; the PID
     // change is the primary signal, with start time as the PID-reuse fallback.
     const processRestartDetected = processIdChanged || processStartChanged;
-    const recoveryTriggered = recoveredFromOffline || rebootDetected || processRestartDetected;
+    const confirmingUpgrade=!!nextAgentVersion && (previousHost.agentUpgradeRequested || previousHost.agentUpgradeState==="timeout") && !previousHost.agentUpgradeAfter && heartbeatTimestampMs(previousHost.agentUpgradeRequestedAt)<=Date.now() && isAgentUpgradeTargetSatisfied(nextAgentVersion,previousHost.agentUpgradeTargetVersion,AGENT_VERSION);
+    const recoveryTriggered = recoveredFromOffline || rebootDetected || processRestartDetected || agentVersionChanged || confirmingUpgrade;
     const effectiveAgentVersion = nextAgentVersion || String((host as any).agentVersion || "");
-    const supportsDesiredState = isAgentVersionAtLeast(effectiveAgentVersion, AGENT_DESIRED_STATE_VERSION);
-    const supportsStateSignatures = isAgentVersionAtLeast(effectiveAgentVersion, AGENT_STATE_SIGNATURE_VERSION);
-    const supportsPluginTasks = isAgentVersionAtLeast(effectiveAgentVersion, AGENT_PLUGIN_TASK_VERSION);
 
     const busyHeartbeatHostStateChanged = !wasOnline
       || recoveryTriggered
-      || upgradedFirewallCounterAgent
-      || upgradedProtocolGuardBackendAgent
+      || upgradedRuntime
       || addressChanged
       || reportedAddress.ipv4Addresses !== previousHost.ipv4Addresses
       || reportedAddress.ipv6Addresses !== previousHost.ipv6Addresses
@@ -1811,17 +1143,10 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         preserveReportedRuntime: !!localRuntimeState.state && !localRuntimeState.requestLocalState,
       });
     }
-    if (upgradedFirewallCounterAgent) {
-      await resetAgentRuntimeStateForRecovery(host.id, "agent-firewall-counter-upgrade", {
+    if (upgradedRuntime && !recoveryTriggered) {
+      await resetAgentRuntimeStateForRecovery(host.id, "agent-runtime-upgrade", {
         preserveReportedRuntime: !!localRuntimeState.state && !localRuntimeState.requestLocalState,
       });
-      appendPanelLog("info", `[AgentUpgrade] host=${host.id} agent=${nextAgentVersion} runtime state marked for firewall counter refresh`);
-    }
-    if (upgradedProtocolGuardBackendAgent) {
-      await resetAgentRuntimeStateForRecovery(host.id, "agent-protocol-guard-backend-upgrade", {
-        preserveReportedRuntime: !!localRuntimeState.state && !localRuntimeState.requestLocalState,
-      });
-      appendPanelLog("info", `[AgentUpgrade] host=${host.id} agent=${nextAgentVersion} runtime state marked for protocol guard backend refresh`);
     }
     if (dnsChangedReports.length > 0) {
       appendPanelLog("info", `[AgentDNS] host=${host.id} reported DNS change for ${dnsChangedReports.length} watched name(s); rule-specific refresh only`);
@@ -1849,7 +1174,20 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     });
 
     const trafficShutdownCheck = req.body?.trafficShutdownSupported === true && host.trafficShutdownEnabled && !host.trafficShutdownTriggered;
+    if (!supportsRuntimeSync(effectiveAgentVersion)) {
+      // Keep the upgrade channel open. Never send an authoritative empty configuration.
+      const upgrade = await heartbeatUpgrade(host, nextAgentVersion, Date.now());
+      res.json({ success: true, reconciliationCoalesced: true, nextInterval: 15,
+        minimumAgentVersion: MIN_RUNTIME_AGENT_VERSION, upgradeRequired: true,
+        trafficShutdownCheck, ...upgrade });
+      return;
+    }
     if (busyHeartbeat) {
+      if(confirmingUpgrade) await db.clearHostAgentUpgradeRequest(host.id,"confirmed",previousHost.agentUpgradeId);
+      const pending=req.body?.pendingActions;
+      if((recoveryTriggered || (previousHost.agentRecoveryStartedAt && !previousHost.agentRecoveryCompletedAt)) && Number.isSafeInteger(pending) && pending>=0 && pending<=1000000 && (recoveryTriggered || pending!==previousHost.agentPendingActions)){
+        await db.updateHostHeartbeat(host.id,{...await db.recoveryRuleCounts(host.id),agentPendingActions:pending,agentRecoveryProgressAt:new Date()});
+      }
       const panelUrl = await resolveAgentAdvertisedPanelUrl(host);
       const metricsWatching = isHostMetricsWatching(host.id);
       logAgentHeartbeatSummary({
@@ -1884,7 +1222,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     const panelMigrationForFastPath = await getPanelMigrationAgentDirective(Number(host.id));
     const stablePlan = agentStableHeartbeatPlanCache.match(host.id, {
       forceReconcile,
-      hasBlockingWork: !!(host as any).agentUpgradeRequested
+      hasBlockingWork: (nextFamilyRefresh.get(host.id)??Infinity)<=Date.now() || !!(host as any).agentUpgradeRequested || (confirmingUpgrade) || (!!previousHost.agentRecoveryStartedAt && !previousHost.agentRecoveryCompletedAt)
         || !!panelMigrationForFastPath
         || hasHostTcpingRequest(host.id)
         || hasQueuedLookingGlassAgentTasks(host.id)
@@ -2080,25 +1418,62 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     // DNS 预解析：将域名转换为 IP，缓存中比较检测变更
     const dnsChangedRuleIds = new Set<number>();
     const dnsPreviousIpByRuleId = new Map<number, string>();
+    nextFamilyRefresh.delete(host.id);
+    const familyErrors=new Set<number>();
     const resolvedHostRuleTargets = await mapWithConcurrency(agentHostRules as any[], 32, async (rule: any) => {
       if (!rule.targetIp) return null;
       addDnsWatch(dnsWatches, rule.targetIp, "forward-rule-target", Number(rule.id));
       const rawTargetIp = String(rule.targetIp || "").trim();
       const previous = resolvedIpCache.get(Number(rule.id));
+      if ((rule.listenFamily || rule.targetFamily) && runtimeBool(rule.isEnabled) && !runtimeBool(rule.pendingDelete)) {
+        try {
+          checkFamilyBackend(rule,rule.forwardType,[{agentVersion:effectiveAgentVersion}]);
+          if(rule.targetFamily) {
+            if(runtimeBool(rule.failoverEnabled)) throw new Error("主备目标暂不支持限制回源地址族");
+            const id=Number(rule.id);
+            const time=Date.now();
+            const expiry=(resolvedIpCheckedAt.get(id)||0)+60000;
+            const cached=previous?.family===rule.targetFamily && previous?.raw===rawTargetIp && time<expiry && !dnsChangedFor("forward-rule-target",id);
+            const key=rule.targetFamily+":"+rawTargetIp.toLowerCase();
+            let resolved=cached ? previous!.ip : "";
+            if(!resolved){
+              let request=resolvedIpInflight.get(key);
+              if(!request){
+                request=familyTarget(rawTargetIp,rule.targetFamily).finally(()=>resolvedIpInflight.delete(key));
+                resolvedIpInflight.set(key,request);
+              }
+              resolved=await request;
+              setBoundedMapValue(resolvedIpCheckedAt,id,time,AGENT_DYNAMIC_CACHE_MAX);
+            }
+            if (!isIP(rawTargetIp)) setBoundedMapValue(nextFamilyRefresh,host.id,Math.min(nextFamilyRefresh.get(host.id)??Infinity,cached?expiry:time+60000),AGENT_DYNAMIC_CACHE_MAX);
+            return {rule,rawTargetIp,previous,forcedResolved:undefined,resolved};
+          }
+        } catch(error){
+          familyErrors.add(Number(rule.id));
+          rule.isEnabled=false;
+          const message=String((error as Error).message);
+          if(!String(rule.runtimeDiagnostic||"").includes(message) || runtimeBool(rule.isRunning)){
+            await db.updateRuleRunningStatus(rule.id,false,JSON.stringify({message,reportedAt:Date.now()}));
+            appendPanelLog("warn","[AddressFamily] host="+host.id+" rule="+rule.id+" "+message);
+          }
+          setBoundedMapValue(nextFamilyRefresh,host.id,Math.min(nextFamilyRefresh.get(host.id)??Infinity,Date.now()+30000),AGENT_DYNAMIC_CACHE_MAX);
+          return null;
+        }
+      }
       const forcedResolved = dnsChangedIpByHost.get(rawTargetIp.toLowerCase());
-      const resolved = forcedResolved || await resolveTargetIpCached(Number(rule.id), rawTargetIp);
+      const resolved = forcedResolved || await resolveTargetIpCached(Number(rule.id), rawTargetIp,!!previous?.family);
       return { rule, rawTargetIp, previous, forcedResolved, resolved };
     });
     for (const target of resolvedHostRuleTargets) {
       if (!target) continue;
       const { rule, rawTargetIp, previous, forcedResolved, resolved } = target;
       if (forcedResolved) setBoundedMapValue(resolvedIpCheckedAt, Number(rule.id), Date.now(), AGENT_DYNAMIC_CACHE_MAX);
-      if (dnsChangedFor("forward-rule-target", Number(rule.id)) && previous && previous.raw === rawTargetIp && previous.ip !== resolved) {
+      if ((rule.targetFamily || dnsChangedFor("forward-rule-target", Number(rule.id))) && previous && previous.raw === rawTargetIp && previous.ip !== resolved) {
         // IP 变更：标记为需要重新下发
         dnsChangedRuleIds.add(rule.id);
         dnsPreviousIpByRuleId.set(rule.id, previous.ip);
       }
-      setBoundedMapValue(resolvedIpCache, rule.id, { raw: rawTargetIp, ip: resolved }, AGENT_DYNAMIC_CACHE_MAX);
+      setBoundedMapValue(resolvedIpCache, rule.id, { raw: rawTargetIp, ip: resolved, family:rule.targetFamily }, AGENT_DYNAMIC_CACHE_MAX);
       // 保存原始值（域名），将 rule.targetIp 替换为解析后的 IP
       (rule as any)._originalTargetIp = rule.targetIp;
       rule.targetIp = resolved;
@@ -2327,7 +1702,12 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         recoverSeconds: Math.max(10, Number(group.recoverSeconds || 120)),
       });
     }
+    const hostRulesById=new Map(agentHostRules.map(rule=>[Number(rule.id),rule]));
     const hydrateRuntimeTarget = async (rule: any) => {
+      const scoped=hostRulesById.get(Number(rule?.id));
+      if(scoped && (scoped.targetFamily || scoped.listenFamily)){
+        rule.isEnabled=scoped.isEnabled;rule.targetIp=scoped.targetIp;rule._originalTargetIp=scoped._originalTargetIp;return;
+      }
       if (!rule || !rule.targetIp) return;
       if (!(rule as any)._originalTargetIp) {
         (rule as any)._originalTargetIp = rule.targetIp;
@@ -2638,7 +2018,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     );
     // realm/socat/gost 进程命令使用原始 targetIp（域名形式），以便工具自身解析 DNS，
     // iptables/nftables/计数链使用已解析的 IP（rule.targetIp 已被替换为解析后的值）。
-    const processTarget = (rule: any) => (rule as any)._originalTargetIp || rule.targetIp;
+    const processTarget = (rule: any) => rule.targetFamily ? rule.targetIp : (rule as any)._originalTargetIp || rule.targetIp;
     const forwardXUDPTargets = (tunnel: any) => {
       if (!tunnel || !isForwardXTunnel(tunnel) || !runtimeBool(tunnel.isEnabled) || !isTunnelProtocolEnabled(forwardProtocolSettings, tunnel)) {
         return [] as Array<{ ruleId: number; targetIp: string; targetPort: number }>;
@@ -3618,6 +2998,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       });
     };
     const shouldUseRuleGuard = async (rule: any) => {
+      if(rule.listenFamily && rule.forwardType==="gost" && !rule.tunnelId) return true;
       const tunnel = tunnelForRule(rule);
       const nginxTunnelEntry = isNginxTunnelEntryRule(rule, tunnel);
       const rateLimits = guardRateLimitForRule(rule);
@@ -3634,7 +3015,6 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         && hasReportedRuleGuard(rule, localRuntimeState.state?.rules || [])) return true;
       if (tunnel) return false;
       if (!shouldUseProcessBackendGuard(rule)) return false;
-      if (!isAgentVersionAtLeast(String((host as any).agentVersion || ""), AGENT_PROTOCOL_GUARD_BACKEND_VERSION)) return false;
       if (!isForwardRuleProtocolTcpEnabled(rule.protocol)) return false;
       return hasProtocolPolicy(await ruleProtocolPolicy(rule));
     };
@@ -4238,6 +3618,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
             proto,
             upstream,
             loopbackOnly: useRuleGuard,
+            listenFamily:rule.listenFamily,
           });
         }
         countingCmds.push(...buildCountingChainCmds(rule.sourcePort, rule.targetIp, rule.targetPort, rule.protocol));
@@ -4693,6 +4074,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         && local.ready !== false
         && Number(local.ruleId || 0) === Number(rule.id)
         && (Number(local.tunnelId || 0) <= 0 || Number(local.tunnelId || 0) === Number(rule?.tunnelId || 0))
+        && (!rule.listenFamily || !local.listenFamily || local.listenFamily===rule.listenFamily)
         && forwardTypeCompatible(local.forwardType, expectedForwardType)
         && localForwardXTransportCompatible(local, expectedForwardXTransportVersion(Number(rule?.tunnelId || 0), expectedForwardType))
         && (localTextCompatible(local.targetIp, processTarget(rule)) || localTextCompatible(local.targetIp, rule.targetIp))
@@ -4843,13 +4225,13 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         && isKernelForwardRule(local);
     };
     const shouldForceStoppedKernelRuleCleanup = (rule: any) => !!rule?.resourceAccessDenied
-      || (supportsDesiredState && (
+      || (
         (isKernelForwardRule(rule) && localRuleNeedsRemoval(rule))
         // The desired rule may already be disabled after a backend edit. If
         // the Agent still reports the same rule as an iptables/nftables owner,
         // issue one cleanup action so a stale kernel redirect cannot survive.
         || localRuleHasKernelForwardState(rule)
-      ));
+      );
 
     const settleStoppedRule = async (rule: any) => {
       const id = Number(rule?.id || 0);
@@ -5129,6 +4511,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
               ruleId: rule.id,
               tunnelId: 0,
               listenPort: Number(rule.sourcePort),
+              bindAddress:guardBindAddress(rule.listenFamily),
               targetIp: guardTarget.targetIp,
               targetPort: guardTarget.targetPort,
               backendPort: guardTarget.backendPort,
@@ -5216,6 +4599,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
             ruleId: rule.id,
             tunnelId: 0,
             listenPort: Number(rule.sourcePort),
+            bindAddress:guardBindAddress(rule.listenFamily),
             targetIp: guardTarget.targetIp,
             targetPort: guardTarget.targetPort,
             backendPort: guardTarget.backendPort,
@@ -5434,14 +4818,14 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
             `use_udp = ${isForwardRuleProtocolUdpEnabled(rule.protocol) ? "true" : "false"}`,
             "tcp_timeout = 300",
             "udp_timeout = 30",
-            "ipv6_only = false",
+            rule.listenFamily==="ipv6"?"ipv6_only = true":"ipv6_only = false",
             `send_proxy = ${proxyProtocolEnabled(rule, "send") ? "true" : "false"}`,
             `send_proxy_version = ${proxyProtocolVersion(rule)}`,
             `accept_proxy = ${proxyProtocolEnabled(rule, "receive") ? "true" : "false"}`,
             "accept_proxy_timeout = 5",
             "",
             "[[endpoints]]",
-            `listen = ${realmTomlString(`[::0]:${Number(rule.sourcePort) || 0}`)}`,
+            `listen = ${realmTomlString(`${rule.listenFamily==="ipv4"?"0.0.0.0":"[::0]"}:${Number(rule.sourcePort) || 0}`)}`,
             `remote = ${realmTomlString(realmRemote)}`,
             "",
           ].join("\n");
@@ -5514,7 +4898,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
               "",
               "[Service]",
               "Type=simple",
-              `ExecStart=/usr/bin/socat TCP6-LISTEN:${rule.sourcePort},fork,reuseaddr,backlog=128,ipv6only=0 ${socatDialEndpoint("TCP", processTarget(rule), rule.targetPort)}`,
+              `ExecStart=/usr/bin/socat ${socatListen("TCP",rule.sourcePort,rule.listenFamily)} ${socatDialEndpoint("TCP", processTarget(rule), rule.targetPort)}`,
               "Restart=always",
               "RestartSec=5",
               "LimitNOFILE=65535",
@@ -5530,7 +4914,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
               "",
               "[Service]",
               "Type=simple",
-              `ExecStart=/usr/bin/socat UDP6-LISTEN:${rule.sourcePort},fork,reuseaddr,ipv6only=0 ${socatDialEndpoint("UDP", processTarget(rule), rule.targetPort)}`,
+              `ExecStart=/usr/bin/socat ${socatListen("UDP",rule.sourcePort,rule.listenFamily)} ${socatDialEndpoint("UDP", processTarget(rule), rule.targetPort)}`,
               "Restart=always",
               "RestartSec=5",
               "LimitNOFILE=65535",
@@ -5561,8 +4945,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
             });
           } else {
             const protoUpper = normalizeForwardRuleProtocol(rule.protocol) === "udp" ? "UDP" : "TCP";
-            const listenProto = protoUpper === "UDP" ? "UDP6" : "TCP6";
-            const socatCmd = `/usr/bin/socat ${listenProto}-LISTEN:${rule.sourcePort},fork,reuseaddr,${protoUpper === "TCP" ? "backlog=128," : ""}ipv6only=0 ${socatDialEndpoint(protoUpper, processTarget(rule), rule.targetPort)}`;
+            const socatCmd = `/usr/bin/socat ${socatListen(protoUpper,rule.sourcePort,rule.listenFamily)} ${socatDialEndpoint(protoUpper, processTarget(rule), rule.targetPort)}`;
             const singleSvcName = socatServiceNameForPort(rule.sourcePort, rule.protocol);
             const unit = [
               "[Unit]",
@@ -5747,7 +5130,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
             failover: tunnel ? undefined : actionFailover(rule, { listenPort: failoverProxyPort(rule), bindAddress: "127.0.0.1" }),
           });
         }
-      } else if (!runtimeBool(rule.isEnabled) && (runtimeBool(rule.isRunning) || shouldForceStoppedKernelRuleCleanup(rule))) {
+      } else if (!runtimeBool(rule.isEnabled) && (runtimeBool(rule.isRunning) || shouldForceStoppedKernelRuleCleanup(rule) || (familyErrors.has(Number(rule.id)) && findLocalRuleState(Number(rule.sourcePort),rule.protocol,Number(rule.id))?.ready))) {
         const forceKernelCleanup = shouldForceStoppedKernelRuleCleanup(rule);
         if (!localRuleNeedsRemoval(rule) && !forceKernelCleanup) {
           await settleStoppedRule(rule);
@@ -6213,36 +5596,14 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       }
     }
 
-    const requestedTargetVersion = (host as any).agentUpgradeTargetVersion || AGENT_VERSION;
-    const agentUpgradeCompleted = (host as any).agentUpgradeRequested
-      && agentVersion
-      && isAgentUpgradeTargetSatisfied(agentVersion, requestedTargetVersion, AGENT_VERSION);
-    if (agentUpgradeCompleted) {
-      await db.clearHostAgentUpgradeRequest(host.id);
-    }
-    const panelUrl = await resolveAgentAdvertisedPanelUrl(host);
-    const agentMigrationTargetPanelUrl = await getAgentMigrationSwitchTarget();
-    const panelMigration = await getPanelMigrationAgentDirective(Number(host.id));
-    const staleMigrationUpgrade = (host as any).agentUpgradeRequested
-      && requestedTargetVersion === "9999.0.0"
-      && !agentMigrationTargetPanelUrl;
-    if (staleMigrationUpgrade) await db.clearHostAgentUpgradeRequest(host.id);
-    const agentUpgradeRequestedAt = heartbeatTimestampMs((host as any).agentUpgradeRequestedAt);
-    const agentUpgradeDue = agentUpgradeRequestedAt <= 0 || agentUpgradeRequestedAt <= responseIssuedAt;
-    const agentUpgrade = (host as any).agentUpgradeRequested && agentUpgradeDue && !agentUpgradeCompleted && !staleMigrationUpgrade ? {
-      targetVersion: requestedTargetVersion,
-      panelUrl: agentMigrationTargetPanelUrl || panelUrl,
-      releaseVersion: (host as any).agentUpgradeReleaseVersion || null,
-      installerSha256: requestedTargetVersion === "9999.0.0" ? undefined
-        : agentUpgradeInstaller(await db.getSettings(AGENT_UPGRADE_INSTALLER_SETTINGS)).sha256,
-    } : null;
+    const { agentUpgrade, panelMigration, panelUrl } = await heartbeatUpgrade(host, agentVersion, responseIssuedAt);
 
     // Do not mark plugin sync as delivered while an Agent is first uploading its
     // local runtime snapshot. Desired state is intentionally withheld for that
     // response, so caching the plugin action here would otherwise lose it until
     // the five-minute plugin retry window expires.
     const deferActionsForLocalState = shouldDeferAgentWorkForLocalState({
-      supportsDesiredState,
+      supportsDesiredState: true,
       requestLocalState: localRuntimeState.requestLocalState,
     });
     const selfTests: any[] = [];
@@ -6266,14 +5627,11 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
           }
           continue;
         }
-        const rule = await db.getForwardRuleById(t.ruleId);
-        if (!rule) continue;
-        selfTests.push(buildRuleAgentSelfTestPayload(t, rule));
+        const payload = await pendingRuleSelfTest(t);
+        if (payload) selfTests.push(payload);
       }
     }
-    const pluginSyncTasks = supportsPluginTasks
-      ? await buildPluginHostAssetSyncActions(Number(host.id))
-      : [];
+    const pluginSyncTasks = await buildPluginHostAssetSyncActions(Number(host.id));
     const reportedPluginInventory = reportedPluginInventoryForFastPath;
     let pluginSyncActionQueued = false;
     for (const pluginSyncTask of pluginSyncTasks) {
@@ -6396,7 +5754,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         && (mimicRuntimeServiceUnhealthy || mimicRuntimeTopologyMismatch),
       revision: configRevision,
     });
-    const runtimeSyncBootstrap = !supportsDesiredState || !hasReportedRuntimeState || localRuntimeState.requestLocalState;
+    const runtimeSyncBootstrap = !hasReportedRuntimeState || localRuntimeState.requestLocalState;
     const gostReconcileCandidate = shouldReconcileGostRuntime({
       configChanged: gostRuntimeConfigChanged,
       serviceUnhealthy: gostRuntimeServiceUnhealthy,
@@ -6674,9 +6032,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       action.statusType === "runtime" ? 0 : action.op === "apply" ? 1 : 2
     );
     const orderedActions = normalizedActions.slice().sort((a: any, b: any) => actionRank(a) - actionRank(b));
-    const activeWorkActions = supportsDesiredState
-      ? (deferActionsForLocalState ? [] : orderedActions.filter((action: any) => action.op === "remove" || !action.knownRunning))
-      : orderedActions;
+    const activeWorkActions = deferActionsForLocalState ? [] : orderedActions.filter((action: any) => action.op === "remove" || !action.knownRunning);
     const recoveryWasInProgress = recoveryTriggered
       || (!!previousHost.agentRecoveryStartedAt && !previousHost.agentRecoveryCompletedAt);
     if (recoveryWasInProgress) {
@@ -6685,8 +6041,13 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         ? orderedActions.filter((action: any) => action.op === "apply").length
         : Math.max(Number(previousHost.agentRecoveryExpected || 0), currentApplyCount);
       const ready = Math.max(0, expected - currentApplyCount);
-      const completed = !deferActionsForLocalState && currentApplyCount === 0;
+      const enabledRules=agentHostRules.filter(rule=>runtimeBool(rule.isEnabled) && !runtimeBool(rule.pendingDelete) && isRuleProtocolEnabled(forwardProtocolSettings, rule, tunnelForRule(rule)));
+      const readyRules=enabledRules.filter(rule=>runtimeBool(rule.isRunning)).length;
+      const completed = familyErrors.size===0 && !deferActionsForLocalState && activeWorkActions.length === 0 && readyRules===enabledRules.length;
+      const progressChanged=recoveryTriggered || previousHost.agentPendingActions!==activeWorkActions.length || previousHost.agentReadyRules!==readyRules || previousHost.agentExpectedRules!==enabledRules.length+familyErrors.size;
       await db.updateHostHeartbeat(host.id, {
+        agentPendingActions:activeWorkActions.length, agentReadyRules:readyRules, agentExpectedRules:enabledRules.length+familyErrors.size,
+        ...(progressChanged || completed ? {agentRecoveryProgressAt:new Date()}:{}),
         agentRecoveryExpected: expected,
         agentRecoveryReady: completed ? expected : ready,
         ...(completed ? { agentRecoveryCompletedAt: new Date() } : {}),
@@ -6719,13 +6080,13 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     const ipSwitchTasks = takeIpSwitchAgentTasks(host.id);
     const streamUnlockTests = takeStreamUnlockAgentTasks(host.id);
     const pluginsAwaitingSync = new Set(pluginSyncTasks.map((task) => task.pluginId));
-    const pluginTasks = supportsPluginTasks && reportedPluginInventory && !pluginSyncActionQueued
+    const pluginTasks = reportedPluginInventory && !pluginSyncActionQueued
       ? takePluginAgentTasks(host.id, 4, (task) => (
           !pluginsAwaitingSync.has(task.pluginId)
           && reportedPluginInventory.versions.get(task.pluginId) === task.pluginVersion
         ))
       : [];
-    const hasPendingPluginTasks = supportsPluginTasks && hasQueuedPluginAgentTasks(host.id);
+    const hasPendingPluginTasks = hasQueuedPluginAgentTasks(host.id);
     const hasInteractiveTasks = lookingGlassTests.length > 0
       || iperf3Tasks.length > 0
       || linkSpeedTasks.length > 0
@@ -6744,8 +6105,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       metricsWatching: isHostMetricsWatching(host.id),
       serviceProbeIntervals: hostProbeServices.map((service: any) => service?.intervalSeconds),
     });
-    const sendDesiredState = supportsDesiredState
-      && !deferActionsForLocalState
+    const sendDesiredState = !deferActionsForLocalState
       && shouldSendDesiredState(Number(host.id), orderedActions, activeWorkActions, responseIssuedAt, configRevision);
     if (sendDesiredState) {
       for (const action of orderedActions) {
@@ -6803,9 +6163,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       });
     }
     const metricsWatching = isHostMetricsWatching(host.id);
-    const stablePlanReady = supportsDesiredState
-      && supportsStateSignatures
-      && !!localRuntimeState.state
+    const stablePlanReady = !!localRuntimeState.state
       && !!localRuntimeStateSignature
       && !localRuntimeState.requestLocalState
       && activeWorkActions.length === 0
@@ -6876,7 +6234,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     });
     res.json({
       success: true,
-      actions: supportsDesiredState ? [] : orderedActions,
+      actions: [],
       desiredState,
       selfTests,
       ...stateSections.payload,
@@ -6891,7 +6249,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       agentUpgrade,
       panelUrl,
       panelMigration,
-      forceTcping: forceTcping || (supportsStateSignatures && probeStateRefreshed),
+      forceTcping: forceTcping || probeStateRefreshed,
       nextInterval,
       requestLocalState: localRuntimeState.requestLocalState,
       compactReports: true,

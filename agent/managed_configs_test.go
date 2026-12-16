@@ -132,3 +132,49 @@ func TestManagedConfigRejectsUnsafeFileMode(t *testing.T) {
 		t.Fatal("expected invalid file mode error")
 	}
 }
+
+func TestManagedConfigNoOpKeepsFileAndRuntimeRollback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.json")
+	spec := managedConfigSpec{Path: path, Format: "json", ContentBase64: base64.StdEncoding.EncodeToString([]byte("{}"))}
+	if err := os.WriteFile(path, []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Mode = uint32(before.Mode().Perm())
+	tx, err := applyManagedConfigs([]managedConfigSpec{spec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tx.backups) != 1 || !tx.backups[0].unchanged {
+		t.Fatal("missing no-op transaction")
+	}
+	called := false
+	tx.setRuntimeRestore(path, func() bool { called = true; return true })
+	if !tx.rollback() || !called {
+		t.Fatal("runtime rollback dropped")
+	}
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatal("unchanged file replaced")
+	}
+	if _, err := os.Stat(path + ".forwardx-last-good"); !os.IsNotExist(err) {
+		t.Fatal("previous backup overwritten")
+	}
+	if runtime.GOOS != "windows" {
+		spec.Mode = 0600
+		tx, err = applyManagedConfigs([]managedConfigSpec{spec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, err = os.Stat(path)
+		if err != nil || after.Mode().Perm() != 0600 {
+			t.Fatal("mode correction skipped")
+		}
+		if !tx.rollback() {
+			t.Fatal("mode rollback failed")
+		}
+	}
+}

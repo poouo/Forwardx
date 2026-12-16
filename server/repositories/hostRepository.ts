@@ -1,6 +1,10 @@
-import { and, asc, desc, eq, inArray, isNotNull, notInArray, or, sql, type SQLWrapper } from "drizzle-orm";
+import { isAgentUpgradeTargetSatisfied } from "../agentRouteUtils";
+import { AGENT_VERSION } from "../../shared/versions";
+import { randomUUID } from "node:crypto";
+import { getTableColumns, and, asc, desc, eq, inArray, isNotNull, notInArray, or, sql, type SQLWrapper } from "drizzle-orm";
 import {
   agentTokens,
+  forwardGroups,
   forwardGroupMembers,
   forwardRuleTunnelExits,
   forwardRules,
@@ -8,6 +12,7 @@ import {
   hostGroups,
   hostMetrics,
   hostProbeServiceStats,
+  hostProbeServiceBlocks,
   hosts,
   hostTrafficCounters,
   InsertHost,
@@ -261,34 +266,6 @@ function hostListOrder(input: Omit<HostListQuery, keyof PageRequest>) {
       desc(hosts.id),
     ];
   }
-  if (input.orderByGroups) {
-    const firstGroupValue = (column: SQLWrapper) => sql`(
-      SELECT ${column}
-      FROM ${hostGroupMembers}
-      INNER JOIN ${hostGroups} ON ${hostGroups.id} = ${hostGroupMembers.groupId}
-      WHERE ${hostGroupMembers.hostId} = ${hosts.id}
-        AND ${hostGroups.isEnabled} = ${sqlBool(true)}
-      ORDER BY ${hostGroups.sortOrder} ASC, ${hostGroups.createdAt} DESC, ${hostGroups.id} DESC,
-        ${hostGroupMembers.sortOrder} ASC, ${hostGroupMembers.id} ASC
-      LIMIT 1
-    )`;
-    const firstGroupSort = firstGroupValue(hostGroups.sortOrder);
-    const firstGroupCreatedAt = firstGroupValue(hostGroups.createdAt);
-    const firstGroupId = firstGroupValue(hostGroups.id);
-    const firstMemberSort = firstGroupValue(hostGroupMembers.sortOrder);
-    const firstMemberId = firstGroupValue(hostGroupMembers.id);
-    return [
-      sql`CASE WHEN ${firstGroupSort} IS NULL THEN 1 ELSE 0 END ASC`,
-      sql`${firstGroupSort} ASC`,
-      sql`${firstGroupCreatedAt} DESC`,
-      sql`${firstGroupId} DESC`,
-      sql`${firstMemberSort} ASC`,
-      sql`${firstMemberId} ASC`,
-      asc(hosts.sortOrder),
-      desc(hosts.createdAt),
-      desc(hosts.id),
-    ];
-  }
   const preferredOrder = preferredHostOrderExpression(input.preferredHostIds || []);
   if (preferredOrder) {
     return [asc(preferredOrder), asc(hosts.sortOrder), desc(hosts.createdAt), desc(hosts.id)];
@@ -323,10 +300,31 @@ export async function getHostsPage(input: HostListQuery) {
   const onlineItems = Number(totals?.onlineItems || 0);
   const scopeTotalItems = Number(scopeTotals?.totalItems || 0);
   const window = pageWindowForTotal(input, totalItems);
-  const listQuery = db.select().from(hosts);
-  const pageRows = condition
-    ? await listQuery.where(condition).orderBy(...hostListOrder(orderedInput)).limit(window.pageSize).offset(window.offset)
-    : await listQuery.orderBy(...hostListOrder(orderedInput)).limit(window.pageSize).offset(window.offset);
+  // Compute the first enabled membership once per host, including tie breakers.
+  const pageQuery = () => {
+    if (input.orderByGroups && !input.groupId && input.category !== "ungrouped") {
+      const ranked = db.select({
+        hostId: hostGroupMembers.hostId,
+        groupSort: hostGroups.sortOrder,
+        groupCreated: hostGroups.createdAt,
+        groupId: hostGroupMembers.groupId,
+        memberSort: sql`${hostGroupMembers.sortOrder}`.as("member_sort"),
+        memberId: hostGroupMembers.id,
+        choice: sql<number>`ROW_NUMBER() OVER (PARTITION BY ${hostGroupMembers.hostId}
+          ORDER BY ${hostGroups.sortOrder} ASC, ${hostGroups.createdAt} DESC, ${hostGroups.id} DESC,
+            ${hostGroupMembers.sortOrder} ASC, ${hostGroupMembers.id} ASC)`.as("host_choice"),
+      }).from(hostGroupMembers).innerJoin(hostGroups, eq(hostGroups.id, hostGroupMembers.groupId))
+        .where(eq(hostGroups.isEnabled, true)).as("ranked");
+      return db.select(getTableColumns(hosts)).from(hosts)
+        .leftJoin(ranked, and(eq(ranked.hostId, hosts.id), eq(ranked.choice, 1)))
+        .where(condition)
+        .orderBy(sql`CASE WHEN ${ranked.groupId} IS NULL THEN 1 ELSE 0 END`, asc(ranked.groupSort),
+          desc(ranked.groupCreated), desc(ranked.groupId), asc(ranked.memberSort), asc(ranked.memberId),
+          asc(hosts.sortOrder), desc(hosts.createdAt), desc(hosts.id))
+        .limit(window.pageSize).offset(window.offset);
+    }
+    return db.select().from(hosts).where(condition).orderBy(...hostListOrder(orderedInput)).limit(window.pageSize).offset(window.offset);
+  };
   const versionQuery = db
     .select({
       agentVersion: hosts.agentVersion,
@@ -334,9 +332,7 @@ export async function getHostsPage(input: HostListQuery) {
       onlineCount: sql<number>`COALESCE(SUM(${onlineExpression}), 0)`,
     })
     .from(hosts);
-  const versionRows = condition
-    ? await versionQuery.where(condition).groupBy(hosts.agentVersion)
-    : await versionQuery.groupBy(hosts.agentVersion);
+  const [pageRows, versionRows] = await Promise.all([pageQuery(), versionQuery.where(condition).groupBy(hosts.agentVersion)]);
   const versionCounts = versionRows.flatMap((row: any) => {
     const count = Math.max(0, Number(row.count || 0));
     const onlineCount = Math.min(count, Math.max(0, Number(row.onlineCount || 0)));
@@ -396,6 +392,16 @@ export async function getHostStatusRows(input: Omit<HostListQuery, keyof PageReq
       isOnline: hosts.isOnline,
       lastHeartbeat: hosts.lastHeartbeat,
       agentVersion: hosts.agentVersion,
+      agentUpgradeId: hosts.agentUpgradeId,
+      agentUpgradeState: hosts.agentUpgradeState,
+      agentUpgradeAfter: hosts.agentUpgradeAfter,
+      agentUpgradeFinishedAt: hosts.agentUpgradeFinishedAt,
+      agentRecoveryProgressAt: hosts.agentRecoveryProgressAt,
+      agentPendingActions: hosts.agentPendingActions,
+      agentReadyRules: hosts.agentReadyRules,
+      agentExpectedRules: hosts.agentExpectedRules,
+      agentRecoveryStartedAt: hosts.agentRecoveryStartedAt,
+      agentRecoveryCompletedAt: hosts.agentRecoveryCompletedAt,
       agentUpgradeRequested: hosts.agentUpgradeRequested,
       agentUpgradeTargetVersion: hosts.agentUpgradeTargetVersion,
       agentUpgradeRequestedAt: hosts.agentUpgradeRequestedAt,
@@ -416,6 +422,16 @@ export async function getHostUpgradeCandidates(input: Omit<HostListQuery, keyof 
       isOnline: hosts.isOnline,
       lastHeartbeat: hosts.lastHeartbeat,
       agentVersion: hosts.agentVersion,
+      agentUpgradeId: hosts.agentUpgradeId,
+      agentUpgradeState: hosts.agentUpgradeState,
+      agentUpgradeAfter: hosts.agentUpgradeAfter,
+      agentUpgradeFinishedAt: hosts.agentUpgradeFinishedAt,
+      agentRecoveryProgressAt: hosts.agentRecoveryProgressAt,
+      agentPendingActions: hosts.agentPendingActions,
+      agentReadyRules: hosts.agentReadyRules,
+      agentExpectedRules: hosts.agentExpectedRules,
+      agentRecoveryStartedAt: hosts.agentRecoveryStartedAt,
+      agentRecoveryCompletedAt: hosts.agentRecoveryCompletedAt,
       agentUpgradeRequested: hosts.agentUpgradeRequested,
       agentUpgradeTargetVersion: hosts.agentUpgradeTargetVersion,
       agentUpgradeRequestedAt: hosts.agentUpgradeRequestedAt,
@@ -481,13 +497,13 @@ function normalizeRawHostRow(row: Record<string, any>): Record<string, any> {
   };
 }
 
-export async function getHostOptions(ownerUserId?: number, allowedHostIds?: number[], sortUserId?: number) {
+export async function getHostOptions(ownerUserId?: number, allowedHostIds?: number[], sortUserId?: number): Promise<ReturnType<typeof compactHostOption>[]> {
   const db = await getDb();
   if (!db) return [];
   const condition = hostListCondition({ ownerUserId, allowedHostIds });
 
+  const preferredHostIds = await getUserHostDisplayOrder(sortUserId);
   try {
-    const preferredHostIds = await getUserHostDisplayOrder(sortUserId);
     const query = db
       .select({
         id: hosts.id,
@@ -527,20 +543,11 @@ export async function getHostOptions(ownerUserId?: number, allowedHostIds?: numb
       : await query.orderBy(...hostListOrder({ ownerUserId, allowedHostIds, sortUserId, preferredHostIds }));
     return rows.map(withComputedOnline).map(compactHostOption);
   } catch (error) {
-    // Older databases and some dialect/driver combinations can reject the
-    // compact projection or its computed ordering. A failed options query
-    // must not look like an account has no hosts: fall back to SELECT * and
-    // apply the same visibility/order rules in memory. This also keeps all
-    // callers (not only the chain/tunnel UI) compatible during migration.
-    console.warn(
-      `[Hosts] compact options query failed; using compatibility fallback owner=${Number(ownerUserId || 0) || "all"}`,
-      error instanceof Error ? error.message : String(error),
-    );
-    // Drizzle expands `db.select().from(hosts)` to every column declared in
-    // the current schema, so it is not a real SELECT * fallback when an older
-    // database is missing one of those columns. Use the raw driver query,
-    // whose projection is resolved by the database itself. Still constrain
-    // ownership in SQL: a compatibility fallback must not load other tenants.
+    // Only missing columns justify a wider query. Propagate timeouts and pool pressure.
+    const driver = (error as Error)?.cause ?? error ?? {};
+    const { code, errno, message } = driver as { code?: string; errno?: number; message?: string };
+    if (code !== "42703" && code !== "ER_BAD_FIELD_ERROR" && errno !== 1054 && !/no such column:/i.test(message ?? "")) throw error;
+    console.warn("[Hosts] Missing host columns, using the legacy projection");
     const ids = normalizeIds(allowedHostIds);
     const scoped = Number(ownerUserId || 0) > 0;
     const fallbackRows: Array<Record<string, any>> = await queryRaw<Record<string, any>>(
@@ -550,13 +557,12 @@ export async function getHostOptions(ownerUserId?: number, allowedHostIds?: numb
     const allowed = new Set((allowedHostIds || [])
       .map((id) => Number(id))
       .filter((id) => Number.isInteger(id) && id > 0));
-    let visibleRows = fallbackRows
+    const visibleRows = fallbackRows
       .map((row) => normalizeRawHostRow(row))
       .filter((row) => Number(ownerUserId || 0) <= 0
         || Number(row.userId) === Number(ownerUserId)
         || allowed.has(Number(row.id)))
       .map(withComputedOnline);
-    const preferredHostIds = await getUserHostDisplayOrder(sortUserId).catch(() => [] as number[]);
     const orderedRows = orderHostsForUser(visibleRows, preferredHostIds);
     // Keep the compatibility path subject to the same compact response
     // contract as the primary projection; in particular, never expose the
@@ -690,6 +696,7 @@ export async function deleteHost(id: number) {
   await db.delete(hostGroupMembers).where(eq(hostGroupMembers.hostId, id));
   await db.delete(hostMetrics).where(eq(hostMetrics.hostId, id));
   await db.delete(hostProbeServiceStats).where(eq(hostProbeServiceStats.hostId, id));
+  await db.delete(hostProbeServiceBlocks).where(eq(hostProbeServiceBlocks.hostId, id));
   await executeRaw(`DELETE FROM ${quoteIdentifier("host_probe_health")} WHERE ${quoteIdentifier("hostId")} = ?`, [id]);
   await executeRaw(`DELETE FROM ${quoteIdentifier("resource_alert_service_state")} WHERE ${quoteIdentifier("hostId")} = ?`, [id]);
   await executeRaw(`DELETE FROM ${quoteIdentifier("operations_alert_state")} WHERE ${quoteIdentifier("hostId")} = ?`, [id]);
@@ -755,6 +762,15 @@ export async function purgeOrphanedAgentHosts() {
     if (await deleteHostIfUnreferenced(Number(row.id || 0))) removed += 1;
   }
   return removed;
+}
+
+export async function recoveryRuleCounts(hostId:number){
+  const db=await getDb();
+  if (!db) return {};
+  const rows=await db.select({running:forwardRules.isRunning,n:sqlCountAll()}).from(forwardRules).where(and(eq(forwardRules.hostId,hostId),eq(forwardRules.isForwardGroupTemplate,false),eq(forwardRules.isEnabled,true),eq(forwardRules.pendingDelete,false))).groupBy(forwardRules.isRunning);
+  let agentExpectedRules=0,agentReadyRules=0;
+  for(const row of rows){agentExpectedRules+=Number(row.n);if(row.running) agentReadyRules+=Number(row.n)}
+  return {agentExpectedRules,agentReadyRules};
 }
 
 export async function updateHostHeartbeat(id: number, metrics?: Partial<InsertHost>) {
@@ -832,32 +848,83 @@ export async function markHostOffline(hostId: number) {
   return markHostsOffline([hostId]);
 }
 
+export type UpgradeDependency = { hostId: number; groupId: number; taskId: string };
+
+export async function upgradeEntryMemberships(hostIds: number[]):Promise<Array<{hostId:number|null;groupId:number}>> {
+  const db = await getDb();
+  if (!db || !hostIds.length) return [];
+  return db.select({hostId:forwardGroupMembers.hostId, groupId:forwardGroupMembers.groupId})
+    .from(forwardGroupMembers).innerJoin(forwardGroups,eq(forwardGroups.id,forwardGroupMembers.groupId))
+    .where(and(inArray(forwardGroupMembers.hostId,hostIds),eq(forwardGroups.groupMode,"entry"),
+      eq(forwardGroups.isEnabled,true),eq(forwardGroupMembers.isEnabled,true)));
+}
+
+// Waiting tasks survive panel restarts. Only the waiting agent's heartbeat can
+// release the gate. Delayed pushes must never bypass it.
+export async function releaseWaitingUpgrade(host: any, now: number) {
+  const db = await getDb();
+  if (!db || !host.agentUpgradeId || !host.agentUpgradeAfter) return false;
+  const dependencies: UpgradeDependency[] = JSON.parse(host.agentUpgradeAfter);
+  for (const dep of dependencies) {
+    const [row] = await db.select({prior:hosts, member:forwardGroupMembers,china:forwardGroups.chinaHealthCheckEnabled})
+      .from(forwardGroupMembers).innerJoin(hosts,eq(hosts.id,forwardGroupMembers.hostId))
+      .innerJoin(forwardGroups,eq(forwardGroups.id,forwardGroupMembers.groupId))
+      .where(and(eq(hosts.id,dep.hostId),eq(forwardGroups.id,dep.groupId))).limit(1);
+    if (!row) return false;
+    const {prior,member,china}=row;
+    const checked = (china ? member.chinaHealthCheckedAt : member.lastCheckedAt)?.getTime() || 0;
+    const confirmed = prior.agentUpgradeFinishedAt?.getTime() || 0;
+    // Retrying the same target replaces the task ID on this host. Require the
+    // replacement to pass the same version, recovery and probe checks.
+    const sameTarget = prior.agentUpgradeTargetVersion === host.agentUpgradeTargetVersion;
+    if (!prior.agentUpgradeId || (prior.agentUpgradeId !== dep.taskId && !sameTarget)
+      || prior.agentUpgradeState !== "confirmed" || !confirmed
+      || !isAgentUpgradeTargetSatisfied(prior.agentVersion, host.agentUpgradeTargetVersion, AGENT_VERSION)
+      || prior.agentReadyRules == null || prior.agentExpectedRules == null
+      || !prior.isOnline || !prior.lastHeartbeat || now-prior.lastHeartbeat.getTime()>HOST_ONLINE_TTL_MS
+      || !prior.agentRecoveryCompletedAt || prior.agentRecoveryCompletedAt.getTime()<confirmed
+      || prior.agentReadyRules!==prior.agentExpectedRules || prior.agentPendingActions!==0
+      || (china ? member.chinaHealthStatus : member.healthStatus)!=="healthy"
+      || checked<confirmed || now-checked>300000) return false;
+  }
+  await db.update(hosts).set({agentUpgradeAfter:null,agentUpgradeState:"requested",agentUpgradeRequestedAt:new Date(now)})
+    .where(and(eq(hosts.id,host.id),eq(hosts.agentUpgradeId,host.agentUpgradeId),eq(hosts.agentUpgradeState,"waiting")));
+  const current=await getHostById(host.id);
+  return current?.agentUpgradeId===host.agentUpgradeId && current?.agentUpgradeState==="requested";
+}
+
 export async function requestHostAgentUpgrade(
   hostId: number,
   targetVersion: string | null,
   releaseVersion?: string | null,
   requestedAt?: Date | null,
+  after: UpgradeDependency[] = [],
 ) {
   const db = await getDb();
   if (!db) return;
+  const taskId = randomUUID();
   await db.update(hosts).set({
+    agentUpgradeId: taskId, agentUpgradeState: after.length ? "waiting" : "requested",
+    agentUpgradeAfter: after.length ? JSON.stringify(after) : null, agentUpgradeFinishedAt: null,
     agentUpgradeRequested: true,
     agentUpgradeTargetVersion: targetVersion,
     agentUpgradeReleaseVersion: releaseVersion || null,
     agentUpgradeRequestedAt: requestedAt || nowDate(),
     updatedAt: nowDate(),
   }).where(eq(hosts.id, hostId));
+  return taskId;
 }
 
-export async function clearHostAgentUpgradeRequest(hostId: number) {
+export async function clearHostAgentUpgradeRequest(hostId: number, result: "confirmed"|"cancelled"|"rollback"="cancelled", taskId?: string|null) {
   const db = await getDb();
   if (!db) return;
   await db.update(hosts).set({
     agentUpgradeRequested: false,
-    agentUpgradeTargetVersion: null,
+    agentUpgradeState: result, agentUpgradeAfter: null, agentUpgradeFinishedAt: nowDate(),
+    ...(result==="cancelled" ? {agentUpgradeTargetVersion:null}:{}),
     agentUpgradeReleaseVersion: null,
     updatedAt: nowDate(),
-  }).where(eq(hosts.id, hostId));
+  }).where(and(eq(hosts.id, hostId), taskId ? eq(hosts.agentUpgradeId,taskId) : undefined));
 }
 
 export async function clearStaleHostAgentUpgradeRequests(timeoutMs = 10 * 60 * 1000) {
@@ -868,13 +935,15 @@ export async function clearStaleHostAgentUpgradeRequests(timeoutMs = 10 * 60 * 1
   await executeRaw(
     `UPDATE ${quoteIdentifier("hosts")}
      SET ${quoteIdentifier("agentUpgradeRequested")} = ?,
-         ${quoteIdentifier("agentUpgradeTargetVersion")} = NULL,
+         ${quoteIdentifier("agentUpgradeState")} = 'timeout',
+         ${quoteIdentifier("agentUpgradeFinishedAt")} = ?,
          ${quoteIdentifier("agentUpgradeReleaseVersion")} = NULL,
          ${quoteIdentifier("updatedAt")} = ?
      WHERE ${quoteIdentifier("agentUpgradeRequested")} = ?
+       AND ${quoteIdentifier("agentUpgradeAfter")} IS NULL
        AND ${quoteIdentifier("agentUpgradeRequestedAt")} IS NOT NULL
        AND ${quoteIdentifier("agentUpgradeRequestedAt")} < ?`,
-    [boolValue(false), nowSec, boolValue(true), cutoffSec],
+    [boolValue(false), nowSec, nowSec, boolValue(true), cutoffSec],
   );
 }
 

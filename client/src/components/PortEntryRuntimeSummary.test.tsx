@@ -17,7 +17,7 @@ test("entry cards render only a dialog trigger, not inline diagnostic content", 
   const html=renderToStaticMarkup(<PortEntryRuntimeSummary summary={summary} resourceName="port-example" />);
   assert.match(html,/aria-haspopup="dialog"/);
   assert.match(html,/aria-expanded="false"/);
-  assert.match(html,/入口节点 0\/1/);
+  assert.match(html,/在线 1\/1 · 已确认 0\/2 · 待确认 2/);
   assert.match(html,/节点详情/);
   assert.doesNotMatch(html,/<details|<summary|host1|配置同步失败|listener not ready/);
   assert.equal(renderToStaticMarkup(<PortEntryRuntimeSummary />), "");

@@ -1,3 +1,6 @@
+import {effectiveFamilies} from "../forwardFamily";
+import { RuleSourcePortError } from "../rulePortError";
+import { dbBool } from "../dbBoolean";
 import { isIP } from "node:net";
 import { deleteExpiredHistoryRows } from "./historyRetention";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
@@ -16,9 +19,9 @@ import { pushAgentRefresh } from "../agentEvents";
 import { appendPanelLog } from "../_core/panelLogger";
 import { getDdnsSettings } from "../ddns";
 import { updateForwardGroupDdnsRecordValues } from "../forwardGroupDdns";
-import { forwardGroupDdnsHostValue, forwardGroupDdnsRecordSets, normalizeForwardGroupRecordType, splitForwardGroupDdnsValues, type ForwardGroupRecordType } from "../../shared/forwardGroupDdns";
+import { forwardGroupDdnsHostValue, normalizeForwardGroupRecordType, splitForwardGroupDdnsValues, type ForwardGroupRecordType } from "../../shared/forwardGroupDdns";
 import { afterDatabaseCommit, afterDatabaseTransactionSettled, executeRaw, getDb, insertAndGetId, isDatabaseTransactionActive, nowDate, queryRaw, withDatabaseTransaction } from "../dbRuntime";
-import { boolValue, countAll, inList, quoteIdentifier } from "../dbCompat";
+import { inList, quoteIdentifier } from "../dbCompat";
 import { pageResult, pageWindowForTotal, type PageRequest } from "../../shared/pagination";
 import {
   createForwardRule,
@@ -31,44 +34,14 @@ import {
   markForwardRulePendingDelete,
   updateForwardRule,
 } from "./forwardRuleRepository";
-import { getHostById, getHosts, getHostsByIds, HOST_ONLINE_TTL_MS, isFreshHostHeartbeat } from "./hostRepository";
-import {
-  disableForwardRulesByTunnel,
-  ensureTunnelListenerPortPolicy,
-  findAvailablePort,
-  findAvailableTunnelExitPort,
-  getUsedPortsOnHost,
-  getTunnelById,
-  getTunnelsByIds,
-  getTunnelExitNodes,
-  getTunnelHops,
-  getTunnels,
-  isPortUsedOnHost,
-  reconcileForwardRuleTunnelExits,
-  reserveTunnelExitPort,
-  resetForwardRulesByTunnel,
-  restoreForwardRulesByTunnel,
-  syncTunnelExitGroupEndpoints,
-  updateTunnel,
-  usesSharedTunnelPrimaryListener,
-  usesSharedGostTunnelListener,
-} from "./tunnelRepository";
+import { getHostById, getHosts, getHostsByIds, isFreshHostHeartbeat } from "./hostRepository";
+import { disableForwardRulesByTunnel, ensureTunnelListenerPortPolicy, findAvailablePort, getUsedPortsOnHost, getTunnelById, getTunnelsByIds, getTunnelExitNodes, getTunnelHops, getTunnels, isPortUsedOnHost, reconcileForwardRuleTunnelExits, reserveTunnelExitPort, resetForwardRulesByTunnel, restoreForwardRulesByTunnel, syncTunnelExitGroupEndpoints, updateTunnel, usesSharedTunnelPrimaryListener, usesSharedGostTunnelListener } from "./tunnelRepository";
 import { setUserForwardAccess } from "./userRepository";
 import { findTrafficBillingResourceForRule, settleTrafficBillingRuleOnDelete, trafficBillingResourceCandidatesForRule } from "./trafficBillingRepository";
 import { combineHostPortPolicyWithRange, combinePortPolicies, isPortAllowedByPolicy, portPolicyErrorMessage, portPolicyFrom, type PortPolicy } from "../portPolicy";
 import { clearTunnelRuntimeStatus } from "../tunnelRuntimeStatus";
 import { linkProbeMethodForProtocol, type LinkProbeMethod } from "@shared/latencyProbe";
-import {
-  ForwardGroupEvaluationBatchError,
-  ForwardGroupEvaluationQueue,
-  FORWARD_GROUP_CHINA_HEALTH_FRESHNESS_TTL_MS,
-  ForwardGroupHealthRecheckScheduler,
-  FORWARD_GROUP_AGENT_HEALTH_FRESHNESS_TTL_MS,
-  forwardGroupAgentHealthStateAt,
-  forwardGroupChinaHealthStateAt,
-  nextForwardGroupChinaHealthExpiryAt,
-  nextForwardGroupHealthRecheckAt,
-} from "../forwardGroupHealthRecheck";
+import { ForwardGroupEvaluationBatchError, ForwardGroupEvaluationQueue, ForwardGroupHealthRecheckScheduler, FORWARD_GROUP_AGENT_HEALTH_FRESHNESS_TTL_MS, forwardGroupAgentHealthStateAt, forwardGroupChinaHealthStateAt, nextForwardGroupChinaHealthExpiryAt, nextForwardGroupHealthRecheckAt } from "../forwardGroupHealthRecheck";
 import { notifyForwardGroupSwitch } from "../forwardGroupSwitchNotifier";
 import { trafficBillingUserLockKey, withKeyedTaskLock } from "../keyedTaskLock";
 import {
@@ -85,18 +58,13 @@ import { portForwardToolPreflight, missingPortForwardToolMessage, MissingPortFor
 import { sqlBool } from "./repositoryUtils";
 import { normalizeExitGroupStrategy } from "@shared/exitStrategy";
 import { MAX_FORWARD_GROUP_MEMBERS, forwardGroupRouteMembers } from "../../shared/forwardGroup";
-import { getLastAuthenticatedAgentActivity } from "../agentActivity";
 import { queryLatestHistoryRows } from "./latencyHistoryRepository";
-import { setBoundedMapValue } from "../boundedCache";
 import { assertNoDirectSelfForwardLoop } from "../directForwardLoop";
 import { hostTrafficExcluded } from "../../shared/hostTrafficPolicy";
 import { getTrafficExcludedHostIds } from "../hostTrafficPolicy";
-import { planTunnelTrafficParticipation } from "../hostTrafficRuntimePlan";
-import { isTunnelRelayFailover } from "../../shared/tunnelRelay";
-import {
-  getPresenceCapableHostLivenessSnapshot,
-  primePresenceCapableHosts,
-} from "../agentFastLiveness";
+import { primePresenceCapableHosts } from "../agentFastLiveness";
+import { type ForwardGroupSyncResources,  toDate, forwardGroupFailoverDelayMs, forwardGroupRecoverDelayMs, markForwardGroupRulesSyncPending, type MemberAgentLiveness, resolveMemberAgentLiveness, agentHealthSampleIsCurrent, memberEntryHostId, evaluateMemberHealth } from "./forwardGroupHealthService";
+export { markForwardGroupRulesSyncPending, resolveMemberAgentLiveness } from "./forwardGroupHealthService";
 
 async function settleAndMarkForwardGroupRulePendingDelete(
   rule: any,
@@ -126,6 +94,7 @@ export type ForwardGroupMemberInput = {
 };
 
 type ForwardGroupRuleConfig = {
+  preview?:Array<{hostId:number;conflict:boolean}>;
   sourcePort: number;
   protocol?: "tcp" | "udp" | "both" | string | null;
   excludeTemplateRuleId?: number | null;
@@ -140,14 +109,6 @@ type SyncForwardGroupRulesOptions = {
   // still use a full group sync.
   templateRuleId?: number;
   preservePendingRuntime?: boolean;
-};
-
-// One sync only: never share host availability or port-policy snapshots across
-// groups/maintenance rounds. Mutable tunnel runtime settings are still re-read.
-type ForwardGroupSyncResources = {
-  hosts: Map<number, Awaited<ReturnType<typeof getHostById>>>;
-  tunnels: Map<number, any>;
-  childByMemberTemplate?: Map<string, any>;
 };
 
 async function loadForwardGroupSyncResources(members: any[]): Promise<ForwardGroupSyncResources> {
@@ -171,6 +132,7 @@ function syncHostById(hostId: number, resources?: ForwardGroupSyncResources) {
 // Only predictable preflight failures may be isolated inside a transaction.
 // Database errors must abort it, especially on PostgreSQL.
 class PortEntryConfigurationError extends Error {}
+class EntryPortConflict extends RuleSourcePortError {}
 
 function nullableNumber(value: unknown) {
   const num = Number(value || 0);
@@ -180,14 +142,6 @@ function nullableNumber(value: unknown) {
 function nullableString(value: unknown) {
   const text = String(value || "").trim();
   return text || null;
-}
-
-function dbBool(value: unknown, fallback = false) {
-  if (value === undefined || value === null || value === "") return fallback;
-  if (value === true || value === 1) return true;
-  if (typeof value !== "string") return false;
-  const normalized = value.trim().toLowerCase();
-  return normalized === "1" || normalized === "true";
 }
 
 function runtimeFieldEqual(current: unknown, next: unknown) {
@@ -238,14 +192,13 @@ function childRuleRuntimeConfigEqual(existing: any, payload: any) {
     "gostRelayPort",
     "udpOverTcpPort",
   ];
-  const stringKeys = ["forwardType", "protocol", "gostMode", "gostRelayHost", "targetIp", "failoverStrategy", "failoverTargets", "protocolBlockReason"];
+  const stringKeys = ["listenFamily","targetFamily","forwardType", "protocol", "gostMode", "gostRelayHost", "targetIp", "failoverStrategy", "failoverTargets", "protocolBlockReason"];
   const boolKeys = [
     "proxyProtocolReceive",
     "proxyProtocolSend",
     "proxyProtocolExitReceive",
     "proxyProtocolExitSend",
     "tcpFastOpen",
-    "zeroCopy",
     "udpOverTcp",
     "failoverEnabled",
     "autoFailback",
@@ -372,120 +325,6 @@ export function normalizeChinaHealthTarget(raw: unknown) {
   }
   const textHost = isIP(host) === 6 ? `[${host}]` : host;
   return { host, port, text: `${textHost}:${port}` };
-}
-function toDate(value: unknown): Date | null {
-  if (!value) return null;
-  if (value instanceof Date) return value;
-  const n = Number(value);
-  if (Number.isFinite(n) && n > 0) return new Date(n > 10_000_000_000 ? n : n * 1000);
-  const parsed = new Date(String(value));
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-}
-
-function forwardGroupFailoverDelayMs(group: any) {
-  const seconds = Number(group?.failoverSeconds || 60);
-  return Math.max(10, Number.isFinite(seconds) ? seconds : 60) * 1000;
-}
-
-function forwardGroupRecoverDelayMs(group: any) {
-  const seconds = Number(group?.recoverSeconds || 120);
-  return Math.max(10, Number.isFinite(seconds) ? seconds : 120) * 1000;
-}
-
-const forwardGroupRuleProbeFreshMs = FORWARD_GROUP_AGENT_HEALTH_FRESHNESS_TTL_MS;
-
-// Only an actual configuration dispatch starts a grace period, never a health
-// evaluation or an unchanged maintenance sync. This is deliberately bounded;
-// eviction/restart falls back to the usual health checks rather than hiding a
-// stopped rule indefinitely.
-const pendingRuleSync = new Map<number, number>();
-export async function markForwardGroupRulesSyncPending(ruleIds: number[]) {
-  await afterDatabaseCommit(() => {
-    const since = Math.floor(Date.now() / 1000) * 1000;
-    for (const id of ruleIds) {
-      setBoundedMapValue(pendingRuleSync, id, since, 20_000);
-    }
-  });
-}
-
-function freshForwardGroupRuleProbe(stat: any, now: Date) {
-  const recordedAt = toDate(stat?.recordedAt);
-  if (!recordedAt) return null;
-  const age = now.getTime() - recordedAt.getTime();
-  if (age < -60_000 || age > forwardGroupRuleProbeFreshMs) return null;
-  return stat;
-}
-
-type MemberAgentLiveness = {
-  hostId: number;
-  available: boolean;
-  trafficExcluded: boolean;
-  failureSince: Date | null;
-  lastOfflineAt: number | null;
-  signature: string;
-};
-
-export async function resolveMemberAgentLiveness(member: any, nowMs = Date.now()): Promise<MemberAgentLiveness> {
-  const hostId = await memberEntryHostId(member).catch(() => 0);
-  const host = hostId > 0 ? await getHostById(hostId).catch(() => null) : null;
-  let trafficExcluded = hostTrafficExcluded(host);
-  if (member.memberType === "tunnel") {
-    const tunnel = await getTunnelById(Number(member.tunnelId));
-    if (tunnel) {
-      const [hops, exits, excluded] = await Promise.all([getTunnelHops(Number(tunnel.id)), getTunnelExitNodes(Number(tunnel.id)), getTrafficExcludedHostIds()]);
-      const plan = planTunnelTrafficParticipation(tunnel, hops, exits, [Number(tunnel.entryHostId)], excluded);
-      trafficExcluded ||= !dbBool(plan.tunnel.isEnabled) && dbBool(tunnel.isEnabled);
-      // Standalone tunnel members still depend on their fixed transit/exit.
-      if (!Number(tunnel.exitGroupId) && !dbBool(tunnel.loadBalanceEnabled)) trafficExcluded ||= excluded.has(Number(tunnel.exitHostId));
-      if (!isTunnelRelayFailover(tunnel, hops)) trafficExcluded ||= hops.slice(1, -1).some((hop: any) => excluded.has(Number(hop.hostId)));
-    }
-  }
-  const fastState = hostId > 0 ? getPresenceCapableHostLivenessSnapshot(hostId) : null;
-  const authenticatedAt = hostId > 0 ? getLastAuthenticatedAgentActivity(hostId) || 0 : 0;
-  const heartbeatAt = toDate((host as any)?.lastHeartbeat)?.getTime() || 0;
-  // Once a host advertises lightweight presence, only that explicit signal is
-  // allowed to move its failure window. A delayed log/traffic report is still
-  // useful to the legacy 150-second UI fallback, but must not postpone DDNS
-  // failover after the presence loop has stopped.
-  const lastSeenAt = fastState
-    ? Number(fastState.lastSeenAt || 0)
-    : Math.max(authenticatedAt, heartbeatAt);
-  const legacyActivityRecently = lastSeenAt > 0 && nowMs - Math.min(lastSeenAt, nowMs) <= HOST_ONLINE_TTL_MS;
-  const lifecycleAt = toDate((host as any)?.createdAt)?.getTime()
-    || toDate((host as any)?.updatedAt)?.getTime()
-    || nowMs;
-  const confirmedOffline = fastState?.confirmedOffline === true;
-  // A registered presence-capable host remains indeterminate/available during
-  // startup grace. Only its generation-safe timer may confirm it offline.
-  // Legacy hosts have no such timer, so their last known activity keeps the
-  // existing 150-second compatibility window. A lone DB status flag is not a
-  // hard health signal while that activity is still fresh.
-  const available = !!host && !trafficExcluded && (fastState
-    ? !confirmedOffline
-    : legacyActivityRecently);
-  const failureAt = lastSeenAt > 0 ? Math.min(lastSeenAt, nowMs) : Math.min(lifecycleAt, nowMs);
-  const lastOfflineAt = Number(fastState?.lastOfflineAt || 0) || null;
-  return {
-    hostId,
-    available,
-    trafficExcluded,
-    failureSince: available ? null : new Date(failureAt),
-    lastOfflineAt,
-    signature: [
-      hostId,
-      available ? 1 : 0,
-      trafficExcluded ? 1 : 0,
-      confirmedOffline ? 1 : 0,
-      Number(fastState?.transitionEpoch || 0),
-      lastOfflineAt || 0,
-    ].join(":"),
-  };
-}
-
-function agentHealthSampleIsCurrent(liveness: MemberAgentLiveness, sampleAt: unknown) {
-  if (!liveness.lastOfflineAt) return true;
-  const sampleTime = toDate(sampleAt)?.getTime() || 0;
-  return sampleTime > liveness.lastOfflineAt;
 }
 
 async function memberAgentSelectionStillCurrent(member: any) {
@@ -858,7 +697,8 @@ export async function getForwardGroups(userId?: number, options: { includeRuntim
     .where(inArray(forwardGroupMembers.groupId, relatedGroupIds))
     .orderBy(asc(forwardGroupMembers.priority));
   const dependencyIds = relatedGroupIds.filter((id) => !ids.includes(id));
-  const dependencies = dependencyIds.length ? await db.select({id:forwardGroups.id,isEnabled:forwardGroups.isEnabled}).from(forwardGroups).where(inArray(forwardGroups.id,dependencyIds)) : [];
+  const dependencies = dependencyIds.length ? await db.select({id:forwardGroups.id,isEnabled:forwardGroups.isEnabled,recordType:forwardGroups.recordType}).from(forwardGroups).where(inArray(forwardGroups.id,dependencyIds)) : [];
+  const recordTypes=new Map<number,string>([...groupRows,...dependencies].map((g:any)=>[Number(g.id),String(g.recordType)]));
   const dependencyEnabledById = new Map([...groupRows, ...dependencies].map((group: any) => [Number(group.id),dbBool(group.isEnabled)]));
   const templateRules = await db
     .select({
@@ -886,6 +726,7 @@ export async function getForwardGroups(userId?: number, options: { includeRuntim
       isRunning: forwardRules.isRunning,
       pendingDelete: forwardRules.pendingDelete,
       runtimeDiagnostic: forwardRules.runtimeDiagnostic,
+      sourcePort:forwardRules.sourcePort,
     })
     .from(forwardRules)
     .where(and(
@@ -958,7 +799,7 @@ export async function getForwardGroups(userId?: number, options: { includeRuntim
       })
       : null;
     const entryRuntime = options.includeRuntime && groupModeOf(group) === "port"
-      ? summarizePortEntryRuntime({group,members:groupMembers,templates:templatesByGroupId.get(groupId) || [],children:childrenByGroupId.get(groupId) || [],
+      ? summarizePortEntryRuntime({group,recordType:recordTypes.get(Number(group.entryGroupId)),members:groupMembers,templates:templatesByGroupId.get(groupId) || [],children:childrenByGroupId.get(groupId) || [],
           dependencyEnabled:Number(group.entryGroupId) > 0 ? dependencyEnabledById.get(Number(group.entryGroupId)) === true : true})
       : null;
     return {
@@ -2032,12 +1873,6 @@ async function targetHostIdForMember(member: ForwardGroupMemberInput) {
   return Number(tunnel.entryHostId);
 }
 
-async function memberEntryHostId(member: any, resources?: ForwardGroupSyncResources) {
-  if (member.memberType === "host") return Number(member.hostId || 0);
-  const tunnel = resources ? resources.tunnels.get(Number(member.tunnelId)) : await getTunnelById(Number(member.tunnelId));
-  return Number(tunnel?.entryHostId || 0);
-}
-
 export async function getForwardGroupDefaultHostId(groupId: number) {
   const group = await getForwardGroupById(groupId);
   if (!group) throw new Error("Forward group does not exist");
@@ -2197,7 +2032,7 @@ async function entryPortPolicyForMember(member: any, resources?: ForwardGroupSyn
 async function assertEntryPortAllowed(member: any, sourcePort: number, resources?: ForwardGroupSyncResources) {
   const entry = await entryPortPolicyForMember(member, resources);
   if (!isPortAllowedByPolicy(sourcePort, entry.policy)) {
-    throw new PortEntryConfigurationError(portPolicyErrorMessage(entry.policy, "入口端口"));
+    throw new EntryPortConflict(portPolicyErrorMessage(entry.policy, "入口端口"));
   }
 }
 
@@ -2473,7 +2308,8 @@ export async function validateForwardGroupRuleConfig(groupId: number, config: Fo
       ].filter(Boolean),
       protocol,
     );
-    if (used) throw new Error(`Entry agent port ${sourcePort} is already used`);
+    if(config.preview) config.preview.push({hostId,conflict:used});
+    else if (used) throw new RuleSourcePortError(`Entry agent port ${sourcePort} is already used`);
   }
   // Finish every entry's range/conflict check before reporting missing tools.
   // A free listener and an unavailable runtime are different conditions.
@@ -2521,6 +2357,8 @@ export function filterForwardGroupFieldsForUse(
     exitStrategy: normalizeExitGroupStrategy(group.exitStrategy),
     entryGroupId: group.entryGroupId ?? null,
     forwardType: group.forwardType,
+    listenFamily: group.listenFamily ?? null,
+    targetFamily: group.targetFamily ?? null,
     domain: group.domain,
     recordType: group.recordType,
     trafficMultiplier: group.trafficMultiplier,
@@ -2880,7 +2718,7 @@ async function ensureMemberRuleForTemplate(group: any, templateRule: any, member
     [Number(templateRule.id), Number(existing?.id || 0)].filter(Boolean),
     templateRule.protocol,
   );
-  if (used) throw new PortEntryConfigurationError(`Entry agent port ${templateRule.sourcePort} is already used`);
+  if (used) throw new EntryPortConflict(`Entry agent port ${templateRule.sourcePort} is already used`);
   if (groupModeOf(group) === "port" && Number(group.entryGroupId || 0) > 0) {
     const host = await syncHostById(hostId, resources);
     const toolMessage = host ? missingPortForwardToolMessage(portForwardToolPreflight([host], group.forwardType), group.forwardType) : null;
@@ -2963,9 +2801,6 @@ async function ensureMemberRuleForTemplate(group: any, templateRule: any, member
   const failoverRuntimeSource = templateRule;
   const directForwardType = normalizeRuntimeForwardType((directRuntimeSource as any).forwardType);
   const directProxySupported = protocolTcpSupported && (directForwardType === "gost" || directForwardType === "realm");
-  // Realm 2.9.x ignores network.fast_open and network.zero_copy. Child rules
-  // must therefore never inherit these legacy flags from a group/template.
-  const directRealmOptimizationSupported = false;
   const templateFailoverEnabled = dbBool((failoverRuntimeSource as any).failoverEnabled) && protocol === "tcp";
   const directFailoverEnabled = templateFailoverEnabled && directForwardType === "gost";
   const tunnelMode = String(tunnel?.mode || "").toLowerCase();
@@ -2984,6 +2819,7 @@ async function ensureMemberRuleForTemplate(group: any, templateRule: any, member
     hostId,
     name: `[Group:${group.name}] ${templateRule.name}`,
     forwardType: member.memberType === "tunnel" ? "gost" : directForwardType,
+    ...effectiveFamilies(groupMode==="port"?group:{},groupMode==="port"?templateRule:{}),
     protocol,
     gostMode: "direct",
     gostRelayHost: null,
@@ -3006,8 +2842,7 @@ async function ensureMemberRuleForTemplate(group: any, templateRule: any, member
     proxyProtocolExitReceive: member.memberType === "tunnel" ? tunnelProxySupported && protocolTcpSupported && dbBool(tunnel.proxyProtocolExitReceive) : false,
     proxyProtocolExitSend: member.memberType === "tunnel" ? tunnelProxySupported && protocolTcpSupported && dbBool(tunnel.proxyProtocolExitSend) : false,
     proxyProtocolVersion: member.memberType === "tunnel" ? (tunnelProxySupported && Number(tunnel.proxyProtocolVersion) === 2 ? 2 : 1) : (directProxySupported && Number((directRuntimeSource as any).proxyProtocolVersion) === 2 ? 2 : 1),
-    tcpFastOpen: member.memberType === "tunnel" ? tunnelForwardx && protocolTcpSupported && dbBool(tunnel.tcpFastOpen) : directRealmOptimizationSupported && dbBool((directRuntimeSource as any).tcpFastOpen),
-    zeroCopy: member.memberType === "tunnel" ? false : directRealmOptimizationSupported && dbBool((directRuntimeSource as any).zeroCopy),
+    tcpFastOpen: member.memberType === "tunnel" && tunnelForwardx && protocolTcpSupported && dbBool(tunnel.tcpFastOpen),
     udpOverTcp: member.memberType === "tunnel" ? tunnelForwardx && protocolUdpSupported && dbBool(tunnel.udpOverTcp) : false,
     udpOverTcpPort: null,
     failoverEnabled: childFailoverEnabled,
@@ -3171,7 +3006,7 @@ async function ensureChainRuleForTemplate(
       [Number(templateRule.id), Number(existing?.id || 0)].filter(Boolean),
       templateRule.protocol,
     );
-    if (used) throw new Error(`Entry agent port ${sourcePort} is already used`);
+    if (used) throw new RuleSourcePortError(`Entry agent port ${sourcePort} is already used`);
   }
 
   let targetIp = String(templateRule.targetIp || "").trim();
@@ -3191,8 +3026,6 @@ async function ensureChainRuleForTemplate(
   const protocol = String(templateRule.protocol || "both");
   const protocolTcpSupported = protocol === "tcp" || protocol === "both";
   const chainProxyProtocolSupported = protocolTcpSupported && (chainForwardType === "gost" || chainForwardType === "realm");
-  // Realm 2.9.x removed the legacy transport optimization options.
-  const chainRealmOptimizationSupported = false;
   const {
     disabledByUser: childDisabledByUser,
     disabledByTunnel: childDisabledByTunnel,
@@ -3225,8 +3058,7 @@ async function ensureChainRuleForTemplate(
     proxyProtocolExitReceive: false,
     proxyProtocolExitSend: false,
     proxyProtocolVersion: chainProxyProtocolSupported && Number((group as any).proxyProtocolVersion) === 2 ? 2 : 1,
-    tcpFastOpen: chainRealmOptimizationSupported && dbBool((group as any).tcpFastOpen),
-    zeroCopy: chainRealmOptimizationSupported && dbBool((group as any).zeroCopy),
+    tcpFastOpen: false,
     udpOverTcp: false,
     udpOverTcpPort: null,
     failoverEnabled: false,
@@ -3337,6 +3169,7 @@ async function syncForwardGroupRulesUnlocked(groupId: number, options: SyncForwa
     const signature = (members: any[]) => JSON.stringify(members.map(member => [Number(member.hostId), Number(member.priority), dbBool(member.isEnabled)]));
     if (signature(sortedMembers(group)) !== signature(desired)) {
       await replaceForwardGroupMembers(groupId, desired, { skipSync: true, deferRefresh: true });
+      options = { ...options, templateRuleId: undefined };
       group = (await getForwardGroupById(groupId))!;
     }
     options = { ...options, preserveRuntime: true };
@@ -3357,7 +3190,9 @@ async function syncForwardGroupRulesUnlocked(groupId: number, options: SyncForwa
   }
 
   const allTemplates = await getForwardGroupTemplateRules(groupId);
-  const scoped = groupMode === "failover" && Number(options.templateRuleId) > 0;
+  const scopedPort = groupMode === "port" && Number(group.entryGroupId) > 0 && preserveRuntime
+    && !members.some(member => member.syncDiagnostic || member.ruleId) && !String(group.lastMessage || "").startsWith("[PortEntrySync]");
+  const scoped = (groupMode === "failover" || scopedPort) && Number(options.templateRuleId) > 0;
   const templates = scoped
     ? allTemplates.filter((rule: any) => Number(rule.id) === Number(options.templateRuleId))
     : allTemplates;
@@ -3385,7 +3220,7 @@ async function syncForwardGroupRulesUnlocked(groupId: number, options: SyncForwa
   // before returning, while retaining current listeners for later re-enabling.
   const topologyChainEntryMembers = groupMode === "chain" ? await chainEntryMembers(group, true) : [];
   const resources = await loadForwardGroupSyncResources([...members, ...topologyChainEntryMembers]);
-  const scopedChildren = groupMode === "failover"
+  const scopedChildren = groupMode === "failover" || groupMode === "port"
     ? scoped ? await getForwardGroupChildRulesForTemplate(Number(options.templateRuleId)) : await getForwardGroupChildRules(groupId)
     : null;
   if (runtimeDependenciesEnabled && hasEnabledTemplates && groupMode === "chain" && activeChainEntryMembers.length > 0) {
@@ -3563,7 +3398,7 @@ async function syncForwardGroupRulesUnlocked(groupId: number, options: SyncForwa
             await db.update(forwardRules).set({ isRunning: false, updatedAt: nowDate() }).where(eq(forwardRules.id, ruleId));
           }
         } catch (error) {
-          if (groupMode !== "port" || !Number(group.entryGroupId) || !(error instanceof PortEntryConfigurationError)) throw error;
+          if (groupMode !== "port" || !Number(group.entryGroupId) || !(error instanceof PortEntryConfigurationError || error instanceof EntryPortConflict)) throw error;
           portEntryFailures.push(`rule=${template.id} host=${member.hostId}: ${error instanceof Error ? error.message : String(error)}`);
           const errors = portEntryFailuresByMember.get(Number(member.id)) || [];
           errors.push({ruleId:Number(template.id),message:error.message});
@@ -3650,14 +3485,16 @@ export async function syncForwardGroupRules(groupId: number, options: SyncForwar
   );
 }
 
+let lastPortEntryAudit=0;
 /** Retry topology conflicts without reapplying healthy, unchanged listeners. */
 export async function reconcilePortEntryGroups() {
   const db = await getDb();
   if (!db) return;
+  const audit=Date.now()-lastPortEntryAudit>=60*60000;
   const groups = await db.select({ id: forwardGroups.id }).from(forwardGroups).where(and(
     eq(forwardGroups.groupMode, "port"), isNotNull(forwardGroups.entryGroupId),
     eq(forwardGroups.isEnabled, true),
-    sql`${forwardGroups.lastMessage} LIKE '[PortEntrySync]%'`,
+    audit?undefined:sql`${forwardGroups.lastMessage} LIKE '[PortEntrySync]%'`,
   ));
   for (const group of groups) {
     try {
@@ -3676,6 +3513,7 @@ export async function reconcilePortEntryGroups() {
     }
   }
   const ids = new Set((groups as any[]).map((group: any) => Number(group.id)));
+  if(audit) lastPortEntryAudit=Date.now();
   for (const id of portEntryReconcileErrors.keys()) if (!ids.has(id)) portEntryReconcileErrors.delete(id);
   for (const id of portEntryRetryLogs.keys()) if (!ids.has(id)) portEntryRetryLogs.delete(id);
 }
@@ -4032,243 +3870,23 @@ export async function scheduleForwardGroupsForHostHealthChange(hostId: number) {
   return activeGroupIds.length;
 }
 
-type ForwardGroupRuleHealthSnapshot = {
-  children: any[];
-  enabledTemplateIds: Set<number>;
-  probes: Map<number, any>;
-};
-
-async function evaluateMemberHealth(member: any, group: any, snapshot: ForwardGroupRuleHealthSnapshot) {
-  const db = await getDb();
-  const now = nowDate();
-  const agentLiveness = await resolveMemberAgentLiveness(member, now.getTime());
-  const childRules = snapshot.children.filter((rule) => Number(rule.forwardGroupMemberId) === Number(member.id) && !dbBool(rule.pendingDelete));
-  let healthy = false;
-  let chinaHealthPending = false;
-  let latencyMs: number | null = null;
-  let message = "";
-  let observedFailureSince: Date | null = null;
-  let agentHealthPending = false;
-  let agentFailureFinal = false;
-  let allRuleHealthAgentFinal = false;
-  let nextProbeExpiryAt: number | null = null;
-  let ruleFailure = false;
-
-  if (agentLiveness.trafficExcluded) {
-    message = "主机流量达到故障转移阈值，已暂停组调度";
-    agentFailureFinal = true;
-    observedFailureSince = now;
-  } else if (!dbBool(member?.isEnabled)) {
-    message = "Member disabled";
-  } else if (childRules.length === 0) {
-    message = "No forwarding rule is using this group yet";
-  } else {
-    const activeChildRules = (childRules as any[])
-      .filter((rule: any) => snapshot.enabledTemplateIds.has(Number(rule.forwardGroupRuleId || 0)));
-
-    if (activeChildRules.length === 0) {
-      message = "No enabled forwarding rule is using this group member";
-    } else if (!agentLiveness.available) {
-      observedFailureSince = agentLiveness.failureSince || now;
-      message = "Member Agent offline";
-    } else {
-      healthy = true;
-      allRuleHealthAgentFinal = true;
-      const latencies: number[] = [];
-      for (const rule of activeChildRules as any[]) {
-        if (!dbBool(rule.isEnabled) || dbBool(rule.pendingDelete)) {
-          healthy = false;
-          ruleFailure = true;
-          message = "Member rule disabled";
-          break;
-        }
-        const latestStat = snapshot.probes.get(Number(rule.id));
-        const syncSince = pendingRuleSync.get(Number(rule.id));
-        if (syncSince !== undefined) {
-          const probeIsNew = (toDate(latestStat?.recordedAt)?.getTime() ?? 0) >= syncSince;
-          const reportedFailure = !!rule.runtimeDiagnostic
-            || (probeIsNew && String(latestStat?.healthStatus) === "unhealthy");
-          if ((!dbBool(rule.isRunning) || !probeIsNew) && !reportedFailure) {
-            healthy = false;
-            allRuleHealthAgentFinal = false;
-            const expiresAt = syncSince + forwardGroupRuleProbeFreshMs;
-            if (now.getTime() < expiresAt) {
-              agentHealthPending = true;
-              nextProbeExpiryAt = nextProbeExpiryAt === null ? expiresAt : Math.min(nextProbeExpiryAt, expiresAt);
-              message = "Waiting for Agent rule sync and health result";
-              continue;
-            }
-            ruleFailure = true;
-            observedFailureSince = new Date(expiresAt);
-            message = "Agent rule sync confirmation expired";
-            break;
-          }
-          pendingRuleSync.delete(Number(rule.id));
-        }
-        if (!dbBool(rule.isRunning)) {
-          healthy = false;
-          ruleFailure = true;
-          message = "Member rule not running yet";
-          break;
-        }
-        if (!agentHealthSampleIsCurrent(agentLiveness, latestStat?.recordedAt)) {
-          healthy = false;
-          allRuleHealthAgentFinal = false;
-          agentHealthPending = true;
-          message = "Waiting for Agent health result after reconnect";
-          continue;
-        }
-        const stat = freshForwardGroupRuleProbe(latestStat, now);
-        if (!stat) {
-          healthy = false;
-          allRuleHealthAgentFinal = false;
-          const recordedAt = toDate(latestStat?.recordedAt);
-          if (recordedAt) {
-            agentFailureFinal = true;
-            ruleFailure = true;
-            observedFailureSince = new Date(recordedAt.getTime() + forwardGroupRuleProbeFreshMs);
-            message = "Agent health result expired";
-          } else {
-            const waitingSince = toDate(member.lastCheckedAt) || toDate(group.updatedAt) || toDate(group.createdAt) || now;
-            const expiresAt = waitingSince.getTime() + forwardGroupRuleProbeFreshMs;
-            if (now.getTime() >= expiresAt) {
-              agentFailureFinal = true;
-              ruleFailure = true;
-              observedFailureSince = new Date(expiresAt);
-              message = "Agent health result missing for 5 minutes";
-            } else {
-              agentHealthPending = true;
-              nextProbeExpiryAt = nextProbeExpiryAt === null ? expiresAt : Math.min(nextProbeExpiryAt, expiresAt);
-              message = "Waiting for Agent health result";
-            }
-          }
-          if (ruleFailure) break;
-          continue;
-        }
-        const recordedAt = toDate(stat.recordedAt);
-        if (recordedAt) {
-          const expiresAt = recordedAt.getTime() + forwardGroupRuleProbeFreshMs;
-          nextProbeExpiryAt = nextProbeExpiryAt === null ? expiresAt : Math.min(nextProbeExpiryAt, expiresAt);
-        }
-        const agentHealthStatus = String(stat.healthStatus || "").trim().toLowerCase();
-        if (agentHealthStatus === "unknown") {
-          healthy = false;
-          allRuleHealthAgentFinal = false;
-          agentHealthPending = true;
-          message = "Waiting for Agent health decision";
-          continue;
-        }
-        if (agentHealthStatus === "unhealthy") {
-          healthy = false;
-          agentFailureFinal = true;
-          ruleFailure = true;
-          message = "Agent health check failed";
-          break;
-        }
-        if (agentHealthStatus !== "healthy") allRuleHealthAgentFinal = false;
-        if (agentHealthStatus !== "healthy" && dbBool(stat.isTimeout)) {
-          healthy = false;
-          ruleFailure = true;
-          message = "Latency probe timeout";
-          break;
-        }
-        if (stat && typeof stat.latencyMs !== "undefined" && stat.latencyMs !== null) {
-          latencies.push(Number(stat.latencyMs));
-        }
-      }
-      if (healthy && dbBool(group.chinaHealthCheckEnabled)) {
-        const chinaStatus = agentHealthSampleIsCurrent(agentLiveness, member.chinaHealthCheckedAt)
-          ? forwardGroupChinaHealthStateAt(member, now.getTime())
-          : "pending";
-        if (chinaStatus === "unhealthy") {
-          healthy = false;
-          message = "国内健康度检测超时";
-        } else if (chinaStatus === "stale") {
-          healthy = false;
-          message = "国内健康度检测数据已过期";
-          const checkedAt = toDate(member.chinaHealthCheckedAt);
-          if (checkedAt) observedFailureSince = new Date(checkedAt.getTime() + FORWARD_GROUP_CHINA_HEALTH_FRESHNESS_TTL_MS);
-        } else if (chinaStatus !== "healthy") {
-          healthy = false;
-          chinaHealthPending = true;
-          message = "等待国内健康度检测数据";
-        } else if (typeof member.chinaHealthLatencyMs === "number") {
-          latencies.push(Number(member.chinaHealthLatencyMs));
-        }
-      }
-      if (healthy) {
-        latencyMs = latencies.length > 0 ? Math.round(latencies.reduce((sum, v) => sum + v, 0) / latencies.length) : null;
-        message = latencies.length > 0 ? "Latency probe normal" : "Rule is running, waiting for latency probe data";
-      }
-    }
-  }
-
-  const healthPending = !ruleFailure && (agentHealthPending || chinaHealthPending);
-  const prevFailure = toDate(member.failureSince);
-  const prevHealthy = toDate(member.healthySince);
-  let failureSince = healthy || healthPending ? null : (prevFailure || observedFailureSince || now);
-  if (failureSince && observedFailureSince && observedFailureSince.getTime() < failureSince.getTime()) {
-    failureSince = observedFailureSince;
-  }
-  const healthySince = healthy ? (prevHealthy || now) : null;
-  const nextHealthStatus = healthy ? "healthy" : healthPending ? "unknown" : "unhealthy";
-  const sameTime = (left: unknown, right: Date | null) => {
-    const leftTime = toDate(left)?.getTime() ?? null;
-    const rightTime = right?.getTime() ?? null;
-    return leftTime === rightTime;
-  };
-  const lastCheckedAt = toDate(member.lastCheckedAt);
-  const healthStateChanged = String(member.healthStatus || "unknown") !== nextHealthStatus
-    || !sameTime(member.failureSince, failureSince)
-    || !sameTime(member.healthySince, healthySince);
-  const healthSnapshotDue = agentLiveness.available
-    && (!lastCheckedAt || now.getTime() - lastCheckedAt.getTime() >= 5 * 60 * 1000);
-  if (healthStateChanged || healthSnapshotDue) {
-    await db.update(forwardGroupMembers).set({
-      healthStatus: nextHealthStatus,
-      lastLatencyMs: latencyMs,
-      failureSince,
-      healthySince,
-      ...(agentLiveness.available ? { lastCheckedAt: now } : {}),
-      updatedAt: now,
-    } as any).where(eq(forwardGroupMembers.id, member.id));
-  }
-
-  const failedLongEnough = agentFailureFinal
-    || (!!failureSince && Date.now() - failureSince.getTime() >= forwardGroupFailoverDelayMs(group));
-  const recoveredLongEnough = (healthy && allRuleHealthAgentFinal)
-    || (!!healthySince && Date.now() - healthySince.getTime() >= forwardGroupRecoverDelayMs(group));
-  return {
-    ...member,
-    healthy,
-    healthPending,
-    chinaHealthPending,
-    latencyMs,
-    message,
-    failureSince,
-    healthySince,
-    failedLongEnough,
-    recoveredLongEnough,
-    nextProbeExpiryAt,
-    agentLivenessSignature: agentLiveness.signature,
-  };
-}
-
-function exactDdnsSignature(group: any, value: string) {
+function exactDdnsSignature(group: any, value: string, settings: Awaited<ReturnType<typeof getDdnsSettings>>) {
   return [
+    settings.provider, settings.ttl, settings.cloudflareZoneId, settings.huaweicloudLine,
+    settings.aliyunLine, settings.tencentcloudRecordLineId, settings.tencentcloudRecordLine,
     String(group?.domain || "").trim().toLowerCase(),
     normalizeForwardGroupRecordType(group?.recordType),
     value,
   ].join("|");
 }
 
-function exactDdnsReconciliationDue(group: any, value: string) {
+function exactDdnsReconciliationDue(group: any, value: string, settings: Awaited<ReturnType<typeof getDdnsSettings>>) {
   const groupId = Number(group?.id || 0);
-  return exactDdnsReconciledGroups.get(groupId) !== exactDdnsSignature(group, value);
+  return exactDdnsReconciledGroups.get(groupId) !== exactDdnsSignature(group, value, settings);
 }
 
-function rememberExactDdnsReconciliation(group: any, value: string) {
-  exactDdnsReconciledGroups.set(Number(group?.id || 0), exactDdnsSignature(group, value));
+function rememberExactDdnsReconciliation(group: any, value: string, settings: Awaited<ReturnType<typeof getDdnsSettings>>) {
+  exactDdnsReconciledGroups.set(Number(group?.id || 0), exactDdnsSignature(group, value, settings));
 }
 
 async function forwardGroupDdnsFallbackValue(group: any, recordType: ForwardGroupRecordType) {
@@ -4333,7 +3951,7 @@ async function preserveForwardGroupDdns(
   const retainedValue = await forwardGroupDdnsFallbackValue(group, recordType);
   if (!(await stillCurrent())) return;
   const shouldReconcile = !!options.forceSync
-    || (!!retainedValue && exactDdnsReconciliationDue(group, retainedValue));
+    || (!!retainedValue && exactDdnsReconciliationDue(group, retainedValue, ddnsSettings));
 
   if (!ddnsSettings.enabled || ddnsSettings.provider === "disabled") {
     await updateForwardGroupRuntimeIfChanged(db, group, {
@@ -4382,7 +4000,7 @@ async function preserveForwardGroupDdns(
       ttl: Number(ddnsSettings.ttl || 600),
     });
     if (!(await stillCurrent())) return;
-    rememberExactDdnsReconciliation(group, retainedValue);
+    rememberExactDdnsReconciliation(group, retainedValue, ddnsSettings);
     await db.update(forwardGroups).set({
       lastDdnsValue: retainedValue,
       lastDdnsAt: nowDate(),
@@ -4474,6 +4092,10 @@ async function syncEntryGroupDdns(group: any, ddnsSettings: any, options: Forwar
         observedFailureSince = new Date(expiresAt);
       }
       else pendingHealthExpiryCandidates.push(expiresAt);
+    }
+    if (healthStatus==="stale" && previouslyIncluded && storedStatus==="healthy" && !member.failureSince && (liveness.recoveryGraceUntil || 0)>chinaHealthNow) {
+      healthStatus="pending";
+      pendingHealthExpiryCandidates.push(liveness.recoveryGraceUntil!);
     }
     if (healthStatus === "pending") {
       pendingAgentHealth = true;
@@ -4662,7 +4284,7 @@ async function syncEntryGroupDdns(group: any, ddnsSettings: any, options: Forwar
     return;
   }
 
-  if (!forceSync && String(group.lastDdnsValue || "") === joined && !exactDdnsReconciliationDue(group, joined)) {
+  if (!forceSync && String(group.lastDdnsValue || "") === joined && !exactDdnsReconciliationDue(group, joined, ddnsSettings)) {
     await updateForwardGroupRuntimeIfChanged(db, group, {
       lastStatus: "healthy",
       lastMessage: `入口组 DDNS 已是最新；${includedMemberIds.size} 个入口${excludedSuffix}`,
@@ -4686,7 +4308,7 @@ async function syncEntryGroupDdns(group: any, ddnsSettings: any, options: Forwar
       retryChangedAgentSelection();
       return;
     }
-    rememberExactDdnsReconciliation(group, joined);
+    rememberExactDdnsReconciliation(group, joined, ddnsSettings);
     await db.update(forwardGroups).set({
       activeMemberId,
       lastDdnsValue: joined,
@@ -4786,7 +4408,7 @@ async function syncSingleForwardGroupDdns(
     !forceSync
     && Number(group.activeMemberId) === Number(memberId)
     && String(group.lastDdnsValue || "") === value
-    && !exactDdnsReconciliationDue(group, value)
+    && !exactDdnsReconciliationDue(group, value, ddnsSettings)
   ) {
     const changed = await updateForwardGroupRuntimeIfChanged(db, group, {
       lastStatus: "healthy",
@@ -4806,7 +4428,7 @@ async function syncSingleForwardGroupDdns(
       ttl: Number(ddnsSettings.ttl || 600),
     });
     if (options.beforeCommit && !(await options.beforeCommit())) return false;
-    rememberExactDdnsReconciliation(group, value);
+    rememberExactDdnsReconciliation(group, value, ddnsSettings);
     await db.update(forwardGroups).set({
       activeMemberId: memberId,
       lastDdnsValue: value,

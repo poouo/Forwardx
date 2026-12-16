@@ -155,6 +155,7 @@ function currentBillingResetDay() {
 function subscriptionStatusLabel(status?: string) {
   if (status === "active") return translateText("生效中");
   if (status === "expired") return translateText("已过期");
+  if (status === "exhausted") return translateText("流量用尽");
   if (status === "cancelled") return translateText("已取消");
   return status || "-";
 }
@@ -1740,7 +1741,7 @@ function UsersContent() {
         </TabsContent>
 
         <TabsContent value="subscriptions" className="space-y-4 data-[state=inactive]:hidden">
-          <SubscriptionStatusTabs value={subscriptionStatus} onChange={(next) => {
+          <SubscriptionStatusTabs showExhausted value={subscriptionStatus} onChange={(next) => {
             setSubscriptionStatus(next);
             subscriptionPageRequest.setPage(1);
           }}>
@@ -1751,7 +1752,7 @@ function UsersContent() {
               <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-muted/30">
                 <Package className="h-7 w-7 opacity-40" />
               </div>
-              <p className="text-base font-medium">{translateText(subscriptionStatus === "active" ? "暂无有效订阅" : "暂无过期订阅")}</p>
+              <p className="text-base font-medium">{translateText(subscriptionStatus === "exhausted" ? "暂无流量用尽的用户" : subscriptionStatus === "active" ? "暂无有效订阅" : "暂无过期订阅")}</p>
             </div>
           ) : (
             <>
@@ -1774,7 +1775,7 @@ function UsersContent() {
                             <p className="[overflow-wrap:anywhere] text-sm font-semibold" title={label}>{label}</p>
                             <p className="mt-1 truncate text-xs text-muted-foreground">{translateText("套餐：{0}", [sub.planName || translateText("套餐 #{0}", [sub.planId])])}</p>
                           </div>
-                          <Badge variant={active ? "default" : "secondary"} className="shrink-0 text-[11px]">
+                          <Badge variant={subscriptionStatus === "exhausted" ? "destructive" : active ? "default" : "secondary"} className="shrink-0 text-[11px]">
                             {subscriptionStatusLabel(subscriptionStatus)}
                           </Badge>
                         </div>
@@ -1796,7 +1797,7 @@ function UsersContent() {
                           </div>
                           <div className="min-w-0 rounded-md bg-muted/25 p-2">
                             <p className="text-muted-foreground" title={translateText("当前用户的已用流量，多个套餐共用统计。")}>{translateText("用户已用流量")}</p>
-                            <p className="mt-1 break-words font-medium tabular-nums">{formatBytes(sub.userTrafficUsed)}</p>
+                            <p className="mt-1 break-words font-medium tabular-nums">{formatBytes(sub.userTrafficUsed)}{subscriptionStatus === "exhausted" && ` / ${formatBytes(sub.userTrafficLimit)}`}</p>
                           </div>
                           {purchasedAddonBytes > 0 && (
                             <div className={`min-w-0 rounded-md bg-muted/25 p-2 ${grantedAddonBytes > 0 ? "" : "col-span-2"}`}>

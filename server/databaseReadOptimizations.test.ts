@@ -99,11 +99,8 @@ test("batched subscription hydration and scoped permissions preserve live entitl
       assert.deepEqual(summary.dailyTraffic,{bytesIn:7,bytesOut:11,connections:2});
       assert.ok(sql.every(query => !/from ["`]?(tcping_stats|tunnel_latency_stats|forward_group_latency_stats)/i.test(query)), "traffic summary must not query latency history");
 
-      const instrumented = sqlite.prepare;
-      sqlite.prepare = function(this: typeof sqlite, ...args: Parameters<typeof originalPrepare>) {
-        if (String(args[0]).includes('"geoCountryCode"')) throw new Error("forced old-schema projection failure");
-        return instrumented.apply(this,args);
-      } as typeof originalPrepare;
+      // Exercise a real missing column in the isolated legacy database.
+      sqlite.exec('ALTER TABLE "hosts" DROP COLUMN "geoCountryCode"');
       const hostRepository = await import("./repositories/hostRepository");
       sql=[];
       assert.deepEqual((await hostRepository.getHostOptions(2,[4])).map((row:any)=>row.id),[4]);

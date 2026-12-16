@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import { isCompleteRuleSortScope } from "./ruleSortScope";
+import { isCompleteRuleSortScope, ruleSortAvailability } from "./ruleSortScope";
 
 const categories = ["local", "tunnel", "chain", "group"] as const;
 
@@ -27,13 +26,14 @@ test("mixed categories are not sortable", () => {
   }
 });
 
-test("rule list uses complete-scope validation and retains other safety gates", () => {
-  const source = readFileSync(new URL("../pages/Rules.tsx", import.meta.url), "utf8");
-  const gate = source.slice(source.indexOf("const ruleSortingEnabled ="), source.indexOf("const ruleSortableItems ="));
-  assert.match(gate, /isCompleteRuleSortScope\(ruleCategory, filterResource\)/);
-  assert.match(gate, /!pagedRules\.some\(isAdminManagedRule\)/);
-  assert.match(gate, /&& \(effectiveViewMode === "card" \|\| effectiveViewMode === "table"\)/);
-  assert.match(gate, /ruleSearchQuery\.trim\(\)\.length === 0/);
-  assert.match(gate, /filterUser !== "all"/);
-  assert.match(gate, /!rulePageQuery\.isPlaceholderData/);
+test("only a complete, settled and editable category can be reordered", () => {
+  const base = { category: "local" as const, resource: "all", personalGroupId: null, admin: false,
+    hasManagedRows: false, view: "card", search: " ", filterUser: "all", placeholder: false };
+  assert.equal(ruleSortAvailability(base).ready, true);
+  assert.equal(ruleSortAvailability({ ...base, admin: true, filterUser: 1, hasManagedRows: true, view: "table" }).ready, true);
+  assert.deepEqual(ruleSortAvailability({ ...base, placeholder: true }), { enabled: true, ready: false });
+  for (const patch of [{ personalGroupId: 1 }, { admin: true }, { hasManagedRows: true },
+    { resource: "local:1" }, { view: "globe" }, { search: "test" }]) {
+    assert.equal(ruleSortAvailability({ ...base, ...patch }).enabled, false);
+  }
 });

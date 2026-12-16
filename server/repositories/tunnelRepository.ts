@@ -1,3 +1,4 @@
+import { dbBool } from "../dbBoolean";
 import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import {
   tunnels,
@@ -37,13 +38,6 @@ import { HOST_ONLINE_TTL_MS } from "../hostHeartbeatPolicy";
 import { LINK_PROBE_FRESH_MS, LINK_PROBE_MAX_FUTURE_SKEW_MS } from "../../shared/linkProbePolicy";
 import { pushAgentRefresh } from "../agentEvents";
 
-function databaseBool(value: unknown, fallback = false) {
-  if (value === undefined || value === null || value === "") return fallback;
-  if (value === true || value === 1) return true;
-  if (typeof value !== "string") return false;
-  const normalized = value.trim().toLowerCase();
-  return normalized === "1" || normalized === "true";
-}
 
 // GOST Relay carries the destination in each connection. Every rule can
 // therefore share the tunnel endpoint. Nginx keeps its primary-rule convention.
@@ -453,7 +447,7 @@ export async function backfillTunnelExitGroupReferences() {
   const groupIdsBySignature = new Map<string, number[]>();
   for (const group of exitGroups as any[]) {
     const signature = (members as any[])
-      .filter((member) => Number(member.groupId) === Number(group.id) && databaseBool(member.isEnabled, true) && Number(member.hostId || 0) > 0)
+      .filter((member) => Number(member.groupId) === Number(group.id) && dbBool(member.isEnabled, true) && Number(member.hostId || 0) > 0)
       .sort((a, b) => Number(a.priority || 0) - Number(b.priority || 0))
       .map((member) => Number(member.hostId))
       .join(",");
@@ -473,7 +467,7 @@ export async function backfillTunnelExitGroupReferences() {
     const signature = [
       Number(tunnel.exitHostId || 0),
       ...(exitNodes as any[])
-        .filter((node) => databaseBool(node.isEnabled, true) && Number(node.hostId || 0) > 0)
+        .filter((node) => dbBool(node.isEnabled, true) && Number(node.hostId || 0) > 0)
         .sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0))
         .map((node) => Number(node.hostId)),
     ].filter((id) => id > 0).join(",");
@@ -698,10 +692,10 @@ export async function syncTunnelRuleEntryHosts(tunnelId: number, formerHostId?: 
     const affectedHosts = new Set<number>();
     for (const rule of rules) {
       const port = Number(rule.sourcePort);
-      const enabled = databaseBool(rule.isEnabled);
+      const enabled = dbBool(rule.isEnabled);
       const allowed = isPortAllowedByPolicy(port, policy);
       const overlapsEntryRule = enabled && entryRules.some(candidate => Number(candidate.id) !== Number(rule.id)
-        && !databaseBool(candidate.pendingDelete) && databaseBool(candidate.isEnabled) && Number(candidate.sourcePort) === port);
+        && !dbBool(candidate.pendingDelete) && dbBool(candidate.isEnabled) && Number(candidate.sourcePort) === port);
       const reservation = allowed && !overlapsEntryRule && enabled ? await reserveSpecificHostPort({
         hostId: entryHostId,
         port,
@@ -756,7 +750,6 @@ export async function updateForwardRuleRuntimeOptionsByTunnel(tunnelId: number, 
       proxyProtocolExitSend: forwardRules.proxyProtocolExitSend,
       proxyProtocolVersion: forwardRules.proxyProtocolVersion,
       tcpFastOpen: forwardRules.tcpFastOpen,
-      zeroCopy: forwardRules.zeroCopy,
       udpOverTcp: forwardRules.udpOverTcp,
       udpOverTcpPort: forwardRules.udpOverTcpPort,
     })
@@ -770,20 +763,18 @@ export async function updateForwardRuleRuntimeOptionsByTunnel(tunnelId: number, 
     const proxyOptions = resolveRuleProxyProtocolOptions(rule, tunnel);
     const desired = {
       ...proxyOptions,
-      tcpFastOpen: forwardx && tcpSupported && databaseBool(tunnel.tcpFastOpen),
-      zeroCopy: false,
-      udpOverTcp: forwardx && udpSupported && databaseBool(tunnel.udpOverTcp),
+      tcpFastOpen: forwardx && tcpSupported && dbBool(tunnel.tcpFastOpen),
+      udpOverTcp: forwardx && udpSupported && dbBool(tunnel.udpOverTcp),
       udpOverTcpPort: null,
     };
     const changed = (
-      databaseBool(rule.proxyProtocolReceive) !== desired.proxyProtocolReceive
-      || databaseBool(rule.proxyProtocolSend) !== desired.proxyProtocolSend
-      || databaseBool(rule.proxyProtocolExitReceive) !== desired.proxyProtocolExitReceive
-      || databaseBool(rule.proxyProtocolExitSend) !== desired.proxyProtocolExitSend
+      dbBool(rule.proxyProtocolReceive) !== desired.proxyProtocolReceive
+      || dbBool(rule.proxyProtocolSend) !== desired.proxyProtocolSend
+      || dbBool(rule.proxyProtocolExitReceive) !== desired.proxyProtocolExitReceive
+      || dbBool(rule.proxyProtocolExitSend) !== desired.proxyProtocolExitSend
       || Number(rule.proxyProtocolVersion || 1) !== desired.proxyProtocolVersion
-      || databaseBool(rule.tcpFastOpen) !== desired.tcpFastOpen
-      || databaseBool(rule.zeroCopy) !== desired.zeroCopy
-      || databaseBool(rule.udpOverTcp) !== desired.udpOverTcp
+      || dbBool(rule.tcpFastOpen) !== desired.tcpFastOpen
+      || dbBool(rule.udpOverTcp) !== desired.udpOverTcp
       || rule.udpOverTcpPort != null
     );
     if (!changed) continue;
@@ -899,17 +890,17 @@ async function isForwardGroupRuntimeEnabled(groupId: number) {
     groupMode: forwardGroups.groupMode,
     entryGroupId: forwardGroups.entryGroupId,
   }).from(forwardGroups).where(eq(forwardGroups.id, groupId)).limit(1))[0] as any;
-  if (!group || !databaseBool(group.isEnabled)) return false;
+  if (!group || !dbBool(group.isEnabled)) return false;
   if (String(group.groupMode || "") !== "chain" || Number(group.entryGroupId || 0) <= 0) return true;
   const entryGroup = (await db.select({
     isEnabled: forwardGroups.isEnabled,
     groupMode: forwardGroups.groupMode,
   }).from(forwardGroups).where(eq(forwardGroups.id, Number(group.entryGroupId))).limit(1))[0] as any;
-  return databaseBool(entryGroup?.isEnabled) && String(entryGroup.groupMode || "") === "entry";
+  return dbBool(entryGroup?.isEnabled) && String(entryGroup.groupMode || "") === "entry";
 }
 
 async function canRestoreForwardRuleAfterTunnel(rule: any) {
-  if (databaseBool(rule.disabledByUser) || databaseBool(rule.disabledByGroup) || String(rule.protocolBlockReason || "").trim()) return false;
+  if (dbBool(rule.disabledByUser) || dbBool(rule.disabledByGroup) || String(rule.protocolBlockReason || "").trim()) return false;
   const groupId = Number(rule.forwardGroupId || 0);
   if (groupId > 0 && !(await isForwardGroupRuntimeEnabled(groupId))) return false;
 
@@ -926,10 +917,10 @@ async function canRestoreForwardRuleAfterTunnel(rule: any) {
     }).from(forwardRules).where(eq(forwardRules.id, templateId)).limit(1))[0] as any;
     if (
       !template
-      || databaseBool(template.pendingDelete)
-      || !databaseBool(template.isEnabled)
-      || databaseBool(template.disabledByGroup)
-      || databaseBool(template.disabledByUser)
+      || dbBool(template.pendingDelete)
+      || !dbBool(template.isEnabled)
+      || dbBool(template.disabledByGroup)
+      || dbBool(template.disabledByUser)
       || String(template.protocolBlockReason || "").trim()
     ) return false;
   }
@@ -940,7 +931,7 @@ async function canRestoreForwardRuleAfterTunnel(rule: any) {
       .from(forwardGroupMembers)
       .where(eq(forwardGroupMembers.id, memberId))
       .limit(1))[0] as any;
-    if (!databaseBool(member?.isEnabled)) return false;
+    if (!dbBool(member?.isEnabled)) return false;
   }
   return true;
 }
@@ -1216,9 +1207,9 @@ export async function reserveTunnelListenerPort(
         .where(eq(forwardRules.tunnelId, tunnelId));
       const primaryId = (rows as any[])
         .filter((row) => (
-          !databaseBool(row.pendingDelete)
-          && !databaseBool(row.isForwardGroupTemplate)
-          && databaseBool(row.isEnabled)
+          !dbBool(row.pendingDelete)
+          && !dbBool(row.isForwardGroupTemplate)
+          && dbBool(row.isEnabled)
           && String(row.forwardType || "").trim().toLowerCase() === "gost"
         ))
         .map((row) => Number(row.id || 0))
@@ -1385,9 +1376,9 @@ export async function syncTunnelListenerPortReferences(
   const tunnel = await getTunnelById(tunnelId);
   const sharedGost = usesSharedGostTunnelListener(tunnel);
   const eligible = (rules as any[])
-    .filter((rule) => !databaseBool(rule.pendingDelete)
-      && !databaseBool(rule.isForwardGroupTemplate)
-      && (sharedGost || databaseBool(rule.isEnabled))
+    .filter((rule) => !dbBool(rule.pendingDelete)
+      && !dbBool(rule.isForwardGroupTemplate)
+      && (sharedGost || dbBool(rule.isEnabled))
       && String(rule.forwardType || "").trim().toLowerCase() === "gost")
     .sort((left, right) => Number(left.id) - Number(right.id));
   for (const rule of sharedGost ? eligible : eligible.slice(0, 1)) {
@@ -1438,9 +1429,9 @@ export async function reconcileTunnelRulePrimaryExitPorts(
   const rules = (await getForwardRulesByTunnel(tunnelId) as any[])
     .filter((rule) => (
       rule
-      && !databaseBool(rule.pendingDelete)
-      && !databaseBool(rule.isForwardGroupTemplate)
-      && databaseBool(rule.isEnabled)
+      && !dbBool(rule.pendingDelete)
+      && !dbBool(rule.isForwardGroupTemplate)
+      && dbBool(rule.isEnabled)
       && String(rule.forwardType || "").trim().toLowerCase() === "gost"
     ))
     .sort((left, right) => Number(left.id || 0) - Number(right.id || 0));
@@ -1765,7 +1756,7 @@ async function ensureForwardXMimicPortsInTransaction(tunnelInput: any, hopsInput
     }
 
     for (const node of exitNodes) {
-      if (!databaseBool(node?.isEnabled, true)) continue;
+      if (!dbBool(node?.isEnabled, true)) continue;
       const hostId = Number(node.hostId || 0);
       const listenPort = Number(node.listenPort || 0);
       if (hostId <= 0 || listenPort <= 0) continue;
@@ -2128,7 +2119,7 @@ export async function replaceTunnelExitNodes(tunnelId: number, nodes: Array<Omit
       listenPort: Number(node.listenPort),
       mimicPort: Number((node as any).mimicPort || 0),
       connectHost: node.connectHost ?? null,
-      isEnabled: databaseBool(node.isEnabled, true),
+      isEnabled: dbBool(node.isEnabled, true),
     } as any);
   }
   });
@@ -2197,9 +2188,9 @@ export async function syncTunnelExitGroupEndpoints(
     const activeManagedRuleIds = (mappedRules as any[])
       .filter((rule) => (
         rule
-        && !databaseBool(rule.pendingDelete)
-        && !databaseBool(rule.isForwardGroupTemplate)
-        && databaseBool(rule.isEnabled)
+        && !dbBool(rule.pendingDelete)
+        && !dbBool(rule.isForwardGroupTemplate)
+        && dbBool(rule.isEnabled)
         && String(rule.forwardType || "").trim().toLowerCase() === "gost"
       ))
       .map((rule) => Number(rule.id || 0))
@@ -2295,7 +2286,7 @@ export async function syncTunnelExitGroupEndpoints(
       // Database adapters may return boolean columns as strings (notably
       // SQLite/JSON-backed legacy rows).  `!!"0"` is true, so normalize the
       // persisted value before deciding whether the runtime state changed.
-      const loadBalanceChanged = databaseBool(currentTunnel.loadBalanceEnabled) !== (nextNodes.length > 0);
+      const loadBalanceChanged = dbBool(currentTunnel.loadBalanceEnabled) !== (nextNodes.length > 0);
       const changed = endpointsChanged
         || String(currentTunnel.loadBalanceStrategy || "") !== strategy
         || loadBalanceChanged;
@@ -2339,7 +2330,7 @@ export async function syncTunnelExitGroupEndpoints(
         ...(changed ? { isRunning: false } : {}),
       };
       if (String(refreshedTunnel.mode || "").toLowerCase() === "forwardx"
-        && (databaseBool(refreshedTunnel.udpOverTcp) || String(refreshedTunnel.forwardxVersion || "").toLowerCase() === "v2")) {
+        && (dbBool(refreshedTunnel.udpOverTcp) || String(refreshedTunnel.forwardxVersion || "").toLowerCase() === "v2")) {
         const refreshedHops = await getTunnelHops(tunnelId);
         const refreshedNodes = await getTunnelExitNodes(tunnelId);
         const ensured = await ensureForwardXMimicPorts(refreshedTunnel, refreshedHops, refreshedNodes);
@@ -2434,7 +2425,7 @@ export async function getTunnelExitEndpoints(tunnel: any) {
       mimicPort: Number(node.mimicPort || 0),
       connectHost: String(node.connectHost || "").trim() || null,
       primary: false,
-      isEnabled: databaseBool(node.isEnabled, true),
+      isEnabled: dbBool(node.isEnabled, true),
     })),
   ].filter((endpoint) => endpoint.hostId > 0 && endpoint.listenPort > 0 && endpoint.isEnabled);
 }
@@ -2541,7 +2532,8 @@ export async function reconcileForwardRuleTunnelExits(
   const ruleId = Number(rule?.id || 0);
   const tunnelId = Number(tunnel?.id || rule?.tunnelId || 0);
   if (!ruleId || !tunnelId) return [];
-  return withKeyedTaskLock(`rule-tunnel-exits:${ruleId}`, async () => {
+  // Enter the transaction before taking the exit lock, also for heartbeat repairs.
+  return withDatabaseTransaction(() => withKeyedTaskLock(`rule-tunnel-exits:${ruleId}`, async () => {
   if (usesSharedGostTunnelListener(tunnel)) {
     const listenPort = Number(tunnel.listenPort || 0);
     if (listenPort <= 0) throw new Error("隧道缺少有效的出口监听端口");
@@ -2553,7 +2545,7 @@ export async function reconcileForwardRuleTunnelExits(
       rule.tunnelExitPort = listenPort;
       rule.isRunning = false;
     }
-    const endpoints = databaseBool(tunnel.loadBalanceEnabled)
+    const endpoints = dbBool(tunnel.loadBalanceEnabled)
       ? (await getTunnelExitEndpoints(tunnel)).filter((endpoint) => !endpoint.primary) : [];
     const nextRows = endpoints.map((endpoint) => ({
       tunnelId, exitNodeId: Number(endpoint.exitNodeId), exitSeq: Number(endpoint.seq),
@@ -2582,17 +2574,17 @@ export async function reconcileForwardRuleTunnelExits(
     const candidates = (tunnelRules as any[])
       .filter((candidate) => (
         candidate
-        && !databaseBool(candidate.pendingDelete)
-        && !databaseBool(candidate.isForwardGroupTemplate)
-        && databaseBool(candidate.isEnabled)
+        && !dbBool(candidate.pendingDelete)
+        && !dbBool(candidate.isForwardGroupTemplate)
+        && dbBool(candidate.isEnabled)
         && String(candidate.forwardType || "").trim().toLowerCase() === "gost"
       ));
     // Include a freshly-created rule if a replica/read pool has not exposed
     // it yet, as long as its supplied runtime fields identify an active GOST.
     if (!candidates.some((candidate) => Number(candidate.id) === ruleId)
-      && !databaseBool(rule?.pendingDelete)
-      && !databaseBool(rule?.isForwardGroupTemplate)
-      && databaseBool(rule?.isEnabled, true)
+      && !dbBool(rule?.pendingDelete)
+      && !dbBool(rule?.isForwardGroupTemplate)
+      && dbBool(rule?.isEnabled, true)
       && String(rule?.forwardType || "gost").trim().toLowerCase() === "gost") {
       candidates.push(rule);
     }
@@ -2635,7 +2627,7 @@ export async function reconcileForwardRuleTunnelExits(
     return [];
   }
   const endpoints = (await getTunnelExitEndpoints(tunnel)).filter((endpoint) => !endpoint.primary);
-  if (!databaseBool((tunnel as any).loadBalanceEnabled) || endpoints.length === 0) {
+  if (!dbBool((tunnel as any).loadBalanceEnabled) || endpoints.length === 0) {
     await clearForwardRuleTunnelExits(ruleId);
     return [];
   }
@@ -2695,9 +2687,9 @@ export async function reconcileForwardRuleTunnelExits(
   await replaceForwardRuleTunnelExits(ruleId, nextRows);
   return nextRows;
   } finally {
-    releaseHostPortReservations(heldReservations);
+    await afterDatabaseTransactionSettled(() => releaseHostPortReservations(heldReservations));
   }
-  });
+  }));
 }
 
 export async function reconcileTunnelRuleExitMappings(tunnelId: number) {

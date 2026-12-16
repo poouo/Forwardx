@@ -1,3 +1,4 @@
+import { dbBool } from "./dbBoolean";
 import { eq, inArray } from "drizzle-orm";
 import {
   forwardGroups,
@@ -58,10 +59,6 @@ function positiveId(value: unknown) {
   return Number.isInteger(id) && id > 0 ? id : 0;
 }
 
-function dbBool(value: unknown, fallback = false) {
-  if (value === undefined || value === null || value === "") return fallback;
-  return value === true || value === 1 || value === "1" || String(value).trim().toLowerCase() === "true";
-}
 
 /**
  * Expand resource ACLs to the topology needed to render and use shared links.

@@ -50,16 +50,19 @@ export default function OperationsPage() {
   useEffect(() => { const id = setTimeout(() => { setQuery(search.trim()); setPage(0); }, 350); return () => clearTimeout(id); }, [search]);
   const scopeUserId: "self" | "all" | number = userScope === "self" || userScope === "all" ? userScope : Number(userScope);
   const scopedDates = { ...dates, userId: scopeUserId };
-  const provinceDetails = trpc.operations.provinceDetails.useQuery({...scopedDates,province:province || "",search:query},{...refreshOptions,enabled:!!province,staleTime:15000});
-  const pinnedDetails = trpc.operations.provinceDetails.useQuery({...scopedDates,province:pinnedProvince || "",search:query},{...refreshOptions,enabled:!!pinnedProvince,staleTime:15000});
+  const [hostFilter,setHostFilter]=useState(""),[ruleFilter,setRuleFilter]=useState(""),[family,setFamily]=useState<"ipv4"|"ipv6"|undefined>();
+  const sourceFilters={hostId:Number(hostFilter)||undefined,ruleId:Number(ruleFilter)||undefined,family};
+  useEffect(()=>{setSelectedIp("");setPage(0);},[hostFilter,ruleFilter,family]);
+  const provinceDetails = trpc.operations.provinceDetails.useQuery({...sourceFilters,...scopedDates,province:province || "",search:query},{...refreshOptions,enabled:!!province,staleTime:15000});
+  const pinnedDetails = trpc.operations.provinceDetails.useQuery({...sourceFilters,...scopedDates,province:pinnedProvince || "",search:query},{...refreshOptions,enabled:!!pinnedProvince,staleTime:15000});
   useEffect(()=> {setActiveProvince(null);setProvince(null);setPinnedProvince(null);},[dates,userScope,query]);
   const overview = trpc.operations.overview.useQuery(scopedDates, refreshOptions);
   const rankedUsers = (overview.data?.users || []).map(row => ({
     ...row,
     name: formatUserDisplayLabel(row.name || `#${row.id}`, row.displayRemark),
   }));
-  const sources = trpc.operations.sources.useQuery({ ...scopedDates, page, search: query, sort }, refreshOptions);
-  const details = trpc.operations.sourceDetails.useQuery({ ...scopedDates, ip: selectedIp }, { ...refreshOptions, enabled: !!selectedIp });
+  const sources = trpc.operations.sources.useQuery({...sourceFilters,...scopedDates, page, search: query, sort }, refreshOptions);
+  const details = trpc.operations.sourceDetails.useQuery({...sourceFilters,...scopedDates, ip: selectedIp }, { ...refreshOptions, enabled: !!selectedIp });
   useEffect(() => { setSelectedIp(""); }, [dates]);
   useEffect(() => {
     const lastPage = Math.max(0, Math.ceil(Number(sources.data?.totals?.ips || 0) / OPERATIONS_SOURCE_PAGE_SIZE) - 1);
@@ -113,9 +116,19 @@ export default function OperationsPage() {
         scopeKey={`${dates.from}:${dates.to}:${userScope}:${query}`} detailProvince={province} details={provinceDetails.data} detailsLoading={provinceDetails.isFetching} detailsError={!!provinceDetails.error}
         fixedDetails={pinnedDetails.data} fixedDetailsLoading={pinnedDetails.isFetching} fixedDetailsError={!!pinnedDetails.error} onProvinceChange={setActiveProvince} onProvinceSelect={setPinnedProvince} onSelectIp={setSelectedIp} />
       <div className="min-w-0 space-y-4">
-        <div className="flex flex-wrap gap-2"><Input className="min-w-36 flex-1" placeholder={t("搜索来源 IP")} value={search} onChange={event => setSearch(event.target.value)} /><Button variant="outline" disabled={resolve.isPending} onClick={() => setConfirm("geo")}>{resolve.isPending ? t("定位中") : t("补全本地定位")}</Button></div>
+        <div className="flex flex-wrap gap-2">
+          <select aria-label={t("入口主机")} className="h-9 max-w-full rounded-md border bg-background px-2 text-sm" value={hostFilter} onChange={e=>setHostFilter(e.target.value)}>
+            <option value="">{t("全部入口")}</option>
+            {sources.data?.statuses.map(row=><option key={row.hostId} value={row.hostId}>{row.name} #{row.hostId}</option>)}
+          </select>
+          <Input className="w-32" inputMode="numeric" placeholder={t("规则 ID")} value={ruleFilter} onChange={e=>setRuleFilter(e.target.value.replace(/\D/g,"").slice(0,10))}/>
+          <select aria-label={t("来源地址族")} className="h-9 rounded-md border bg-background px-2 text-sm" value={family||""} onChange={e=>setFamily(e.target.value==="ipv4"?"ipv4":e.target.value==="ipv6"?"ipv6":undefined)}>
+            <option value="">{t("全部地址族")}</option><option value="ipv4">IPv4</option><option value="ipv6">IPv6</option>
+          </select>
+          <Input className="min-w-36 flex-1" placeholder={t("搜索来源 IP")} value={search} onChange={event => setSearch(event.target.value)} /><Button variant="outline" disabled={resolve.isPending} onClick={() => setConfirm("geo")}>{resolve.isPending ? t("定位中") : t("补全本地定位")}</Button></div>
         {sources.data?.location.remaining && <p className="text-xs text-muted-foreground">{t("来源较多，已分批定位；刷新或补全可继续处理剩余 IP。")}</p>}
         {!enabled && <p className="rounded-lg bg-muted p-3 text-sm text-muted-foreground">{t("来源采集未开启；已有历史仍可查询。开启后需新版 Agent 上报。")}</p>}
+        <p className="text-xs text-muted-foreground">{sources.data?.totals?.sampledAt ? t("最近采样 {0} · 覆盖 {1} 台入口、{2} 条规则",[time(sources.data.totals.sampledAt),sources.data.totals.sampleHosts,sources.data.totals.sampleRules]) : sources.isFetching?t("加载中"):t("暂无数据")}</p>
         <OperationsSourceList rows={sources.data?.ips || []} total={Number(sources.data?.totals?.ips || 0)} page={page} sort={sort} loading={sources.isFetching} onPageChange={setPage} onSortChange={value => { setSort(value); setPage(0); }} onSelectIp={setSelectedIp} />
         <p className="text-xs text-muted-foreground">{t("* 表示部分流量缺失，非完整会话流量。来源定位使用内置 IPv4 / IPv6 库，不消耗接口额度。")}</p>
       </div>

@@ -1,3 +1,4 @@
+import {checkFamilyBackend,effectiveFamilies,ruleFamilies,type Family} from "../forwardFamily";
 import * as db from "../db";
 import { notificationSettings } from "../notificationSettings";
 import { getDdnsSettings } from "../ddns";
@@ -33,15 +34,12 @@ export type ForwardGroupInput = {
   groupType: ForwardGroupType;
   protocol?: ForwardRuleProtocol;
   forwardType?: "iptables" | "nftables" | "realm" | "socat" | "gost" | "nginx";
+  listenFamily?:Family; targetFamily?:Family;
   proxyProtocolReceive?: boolean;
   proxyProtocolSend?: boolean;
   proxyProtocolExitReceive?: boolean;
   proxyProtocolExitSend?: boolean;
   proxyProtocolVersion?: number;
-  tcpFastOpen?: boolean;
-  zeroCopy?: boolean;
-  udpOverTcp?: boolean;
-  udpOverTcpPort?: number | null;
   failoverEnabled?: boolean;
   failoverStrategy?: "fallback" | "round_robin" | "random" | "ip_hash";
   failoverTargets?: Array<{ targetIp?: string; targetPort?: number }>;
@@ -193,6 +191,7 @@ async function normalizeForwardGroupInput(input: ForwardGroupInput, userId?: num
   const forwardType = runtimeConfigSupported ? (input.forwardType || "iptables") : groupType === "tunnel" ? "gost" : "iptables";
   if (groupMode === "port" && input.isEnabled !== false) {
     const hosts = (await Promise.all(members.filter((member) => member.isEnabled !== false).map((member) => db.getHostById(Number(member.hostId))))).filter(Boolean);
+    checkFamilyBackend(input,forwardType,hosts);
     const message = missingPortForwardToolMessage(portForwardToolPreflight(hosts, forwardType), forwardType);
     if (message) throw new Error(message);
   }
@@ -206,6 +205,7 @@ async function normalizeForwardGroupInput(input: ForwardGroupInput, userId?: num
     groupType,
     protocol,
     forwardType,
+    ...effectiveFamilies(groupMode==="port"?input:{}),
     // New groups opt into group-level runtime inheritance. Existing rows are
     // backfilled with false by the schema migration and become opted in only
     // after an explicit administrator save.
@@ -218,7 +218,6 @@ async function normalizeForwardGroupInput(input: ForwardGroupInput, userId?: num
     // Realm 2.9.x no longer implements network.fast_open/zero_copy. Keep the
     // columns in the schema for old data, but normalize new group data off.
     tcpFastOpen: false,
-    zeroCopy: false,
     udpOverTcp: false,
     udpOverTcpPort: null,
     failoverEnabled: false,
@@ -265,6 +264,13 @@ export async function updateForwardGroupFromInput(id: number, input: ForwardGrou
   const existing = await db.getForwardGroupById(id) as any;
   if (!existing) throw new Error("转发资源不存在");
   const normalized = await normalizeForwardGroupInput(input, Number(existing.userId));
+  if(normalized.data.groupMode==="port" && (existing.targetFamily!==normalized.data.targetFamily || existing.forwardType!==normalized.data.forwardType)) {
+    const rules=await db.getForwardGroupTemplateRules(id);
+    for(const rule of rules){
+      checkFamilyBackend(effectiveFamilies(normalized.data,rule),normalized.data.forwardType);
+      await ruleFamilies({},normalized.data,rule);
+    }
+  }
   const desiredEnabled = !!normalized.data.isEnabled;
   const enabledChanged = !!existing.isEnabled !== desiredEnabled;
   const memberPriorityChanged = memberPrioritySignature((existing?.members || []) as ForwardGroupMemberRequest[])

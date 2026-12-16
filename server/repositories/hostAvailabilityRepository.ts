@@ -46,7 +46,8 @@ export async function checkpointHostAvailability() {
 
 export async function getHostAvailability(hostId: number, input: { since: Date; until: Date; dayBoundaries?: Date[]; includeTrend?: boolean }, nowMs = Date.now()) {
   const now = Math.floor(nowMs / 1000);
-  const since = Math.max(Math.floor(input.since.getTime() / 1000), now - LATENCY_HISTORY_HOURS * 3600);
+  // The router has applied the configured retention period to this range.
+  const since = Math.floor(input.since.getTime() / 1000);
   const until = Math.min(Math.floor(input.until.getTime() / 1000), now);
   const boundaries = input.dayBoundaries?.map((day) => Math.floor(day.getTime() / 1000)) || [since, Math.max(since, until)];
   const days = availabilityDays(boundaries, now);
@@ -68,6 +69,11 @@ export async function getHostAvailability(hostId: number, input: { since: Date; 
       // Show the live tail, but never project across a stalled monitor/migration.
       if (!seamlessBackgroundPaused() && current?.observationKey === row.observationKey
         && now >= current.endAt && now - current.endAt <= AVAILABILITY_OBSERVATION_GAP_SECONDS) row.endAt = now;
+      if (row.startAt < since) {
+        row.startAt = since;
+        row.offlineIncident = false;
+      }
+      row.endAt = Math.min(row.endAt, until);
       addAvailabilityInterval(days, row);
       if (includeDetails && row.endAt > since && row.startAt < until) intervals.push(row);
     }
@@ -79,6 +85,6 @@ export async function getHostAvailability(hostId: number, input: { since: Date; 
   return { days: finishAvailabilityDays(days), intervals: intervals.sort((a, b) => a.startAt - b.startAt), monitoredAt: now };
 }
 
-export async function cleanOldHostAvailability() {
-  return deleteExpiredHistoryRows("host_availability_intervals", "endAt", Math.floor(Date.now() / 1000) - LATENCY_HISTORY_HOURS * 3600);
+export async function cleanOldHostAvailability(retainHours = LATENCY_HISTORY_HOURS) {
+  return deleteExpiredHistoryRows("host_availability_intervals", "endAt", Math.floor(Date.now() / 1000) - retainHours * 3600);
 }

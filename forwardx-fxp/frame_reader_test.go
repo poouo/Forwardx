@@ -79,50 +79,48 @@ func BenchmarkV1ReadFrameBorrowed(b *testing.B) {
 }
 
 func TestBorrowedFramesPreserveWireContextsAndOwnedFrames(t *testing.T) {
-	for _, context := range fxpWireContexts {
-		for _, client := range []bool{true, false} {
-			name := context.name + "/entry-to-exit"
-			if !client {
-				name = context.name + "/exit-to-entry"
-			}
-			t.Run(name, func(t *testing.T) {
-				wire := &frameTestConn{}
-				salt := bytes.Repeat([]byte{0x3e}, fxpSaltSize)
-				writer, err := newSessionSecureConnWithWire(wire, "test", salt, client, context)
-				if err != nil {
-					t.Fatal(err)
-				}
-				reader, err := newSessionSecureConnWithWire(wire, "test", salt, !client, context)
-				if err != nil {
-					t.Fatal(err)
-				}
-				payloads := [][]byte{[]byte("owned hello"), bytes.Repeat([]byte{0x42}, 32*1024), bytes.Repeat([]byte{0x73}, 200*1024), []byte("small"), nil}
-				for _, p := range payloads {
-					if err := writer.writeFrame(p); err != nil {
-						t.Fatal(err)
-					}
-				}
-				owned, err := reader.readFrame()
-				if err != nil {
-					t.Fatal(err)
-				}
-				r := &secureFrameReader{conn: reader}
-				defer r.release()
-				for i, want := range payloads[1:] {
-					got, err := r.readFrame()
-					if err != nil || !bytes.Equal(got, want) {
-						t.Fatalf("frame %d: len=%d err=%v", i, len(got), err)
-					}
-				}
-				if !bytes.Equal(owned, payloads[0]) {
-					t.Fatal("borrowed frame overwrote owned handshake storage")
-				}
-				if _, err := r.readFrame(); !errors.Is(err, io.EOF) || r.buffer != nil {
-					t.Fatalf("EOF did not release buffer: %v", err)
-				}
-				r.release() // Idempotent, including after a zero-length frame.
-			})
+	for _, client := range []bool{true, false} {
+		name := "/entry-to-exit"
+		if !client {
+			name = "/exit-to-entry"
 		}
+		t.Run(name, func(t *testing.T) {
+			wire := &frameTestConn{}
+			salt := bytes.Repeat([]byte{0x3e}, fxpSaltSize)
+			writer, err := newSessionSecureConn(wire, "test", salt, client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader, err := newSessionSecureConn(wire, "test", salt, !client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payloads := [][]byte{[]byte("owned hello"), bytes.Repeat([]byte{0x42}, 32*1024), bytes.Repeat([]byte{0x73}, 200*1024), []byte("small"), nil}
+			for _, p := range payloads {
+				if err := writer.writeFrame(p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			owned, err := reader.readFrame()
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &secureFrameReader{conn: reader}
+			defer r.release()
+			for i, want := range payloads[1:] {
+				got, err := r.readFrame()
+				if err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("frame %d: len=%d err=%v", i, len(got), err)
+				}
+			}
+			if !bytes.Equal(owned, payloads[0]) {
+				t.Fatal("borrowed frame overwrote owned handshake storage")
+			}
+			if _, err := r.readFrame(); !errors.Is(err, io.EOF) || r.buffer != nil {
+				t.Fatalf("EOF did not release buffer: %v", err)
+			}
+			r.release() // Idempotent, including after a zero-length frame.
+		})
 	}
 }
 

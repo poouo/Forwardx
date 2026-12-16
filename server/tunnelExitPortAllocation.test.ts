@@ -308,7 +308,7 @@ test("nginx stream uses the tunnel listener only for its primary rule", () => {
   assert.equal(result.status, 0, result.stderr || result.stdout);
 });
 
-test("regular GOST tunnels use the shared listener only for their primary rule", () => {
+test("GOST rules share the tunnel listener and roll back on a failed tunnel update", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-gost-tunnel-port-"));
   const databasePath = path.join(directory, "gost-tunnel-port.db");
   const script = String.raw`
@@ -346,7 +346,7 @@ test("regular GOST tunnels use the shared listener only for their primary rule",
         authSession: null,
         authFailureReason: null,
       });
-      const first = await caller.create({
+      const primary = {
         hostId: 1,
         name: "gost-primary",
         forwardType: "gost",
@@ -355,7 +355,12 @@ test("regular GOST tunnels use the shared listener only for their primary rule",
         sourcePort: 20001,
         targetIp: "203.0.113.32",
         targetPort: 443,
-      });
+      };
+      await runtime.executeRaw("CREATE TRIGGER reject_refresh BEFORE UPDATE OF isRunning ON tunnels BEGIN SELECT RAISE(ABORT, 'refresh failure'); END");
+      await assert.rejects(() => caller.create(primary), /refresh failure|Failed query/);
+      assert.equal((await runtime.queryRaw("SELECT id FROM forward_rules")).length, 0);
+      await runtime.executeRaw("DROP TRIGGER reject_refresh");
+      const first = await caller.create(primary);
       const second = await caller.create({
         hostId: 1,
         name: "gost-secondary",
@@ -370,8 +375,8 @@ test("regular GOST tunnels use the shared listener only for their primary rule",
       assert.equal(rows.length, 2);
       assert.equal(Number(rows[0].tunnelExitPort), 22600,
         "the primary GOST rule must reuse tunnel.listenPort");
-      assert.equal(Number(rows[1].tunnelExitPort), 22601,
-        "a secondary GOST rule must use a separate port inside the NAT range");
+      assert.equal(Number(rows[1].tunnelExitPort), 22600,
+        "a secondary GOST rule shares the same listener");
     } finally {
       await runtime.closeDatabase();
     }
@@ -756,7 +761,7 @@ test("disabling a single-port nginx primary keeps its listener reservation", () 
   assert.equal(result.status, 0, result.stderr || result.stdout);
 });
 
-test("tunnel exit-host updates repair active GOST rule ports without touching disabled rows", () => {
+test("tunnel exit-host updates refresh all regular GOST rules and preserve templates", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-tunnel-exit-host-update-"));
   const databasePath = path.join(directory, "tunnel-exit-host-update.db");
   const script = String.raw`
@@ -794,8 +799,7 @@ test("tunnel exit-host updates repair active GOST rule ports without touching di
         [20, 1, "stale-active", "gost", "tcp", 10, 56645, 20010, "203.0.113.100", 443, 1, 1, 0, 0]);
       await insert("forward_rules", ["id", "hostId", "name", "forwardType", "protocol", "tunnelId", "tunnelExitPort", "sourcePort", "targetIp", "targetPort", "userId", "isEnabled", "pendingDelete", "isForwardGroupTemplate"],
         [21, 1, "missing-active", "gost", "tcp", 10, 0, 20011, "203.0.113.101", 443, 1, 1, 0, 0]);
-      // Disabled/template rows are intentionally preserved for a later
-      // enable/restore operation.
+      // Disabled rules also use the shared listener. Templates do not bind ports.
       await insert("forward_rules", ["id", "hostId", "name", "forwardType", "protocol", "tunnelId", "tunnelExitPort", "sourcePort", "targetIp", "targetPort", "userId", "isEnabled", "pendingDelete", "isForwardGroupTemplate"],
         [22, 1, "disabled", "gost", "tcp", 10, 56646, 20012, "203.0.113.102", 443, 1, 0, 0, 0]);
       await insert("forward_rules", ["id", "hostId", "name", "forwardType", "protocol", "tunnelId", "tunnelExitPort", "sourcePort", "targetIp", "targetPort", "userId", "isEnabled", "pendingDelete", "isForwardGroupTemplate"],
@@ -821,9 +825,10 @@ test("tunnel exit-host updates repair active GOST rule ports without touching di
         assert.ok(port >= 22600 && port <= 22699, "active rule " + id + " escaped the new NAT range: " + port);
         assert.notEqual(port, 56645);
       }
-      assert.equal(byId.get(22), 56646, "disabled rule should retain its old preference");
+      assert.equal(byId.get(22), Number(tunnel.listenPort));
       assert.equal(byId.get(23), 56647, "template rule should retain its old preference");
-      assert.notEqual(byId.get(20), byId.get(21), "active rules must not share an exit port");
+      assert.equal(byId.get(20), Number(tunnel.listenPort));
+      assert.equal(byId.get(21), Number(tunnel.listenPort));
     } finally {
       await runtime.closeDatabase();
     }

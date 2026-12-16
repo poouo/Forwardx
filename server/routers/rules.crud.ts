@@ -1,3 +1,6 @@
+import {checkFamilyBackend,effectiveFamilies,ruleFamilies} from "../forwardFamily";
+import { RuleSourcePortError } from "../rulePortError";
+import { dbBool } from "../dbBoolean";
 import { protectedProcedure, router } from "../_core/trpc";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
@@ -54,10 +57,6 @@ function isMainBackupGostTunnelMode(mode: unknown) {
   return mainBackupGostTunnelModes.has(String(mode || "").toLowerCase());
 }
 
-function dbBool(value: unknown, fallback = false) {
-  if (value === undefined || value === null || value === "") return fallback;
-  return value === true || value === 1 || value === "1" || String(value).trim().toLowerCase() === "true";
-}
 
 const failoverInputShape = {
   failoverEnabled: z.boolean().optional(),
@@ -80,7 +79,6 @@ const proxyProtocolInputShape = {
 
 const transportTuningInputShape = {
   tcpFastOpen: z.boolean().optional(),
-  zeroCopy: z.boolean().optional(),
   udpOverTcp: z.boolean().optional(),
   udpOverTcpPort: z.number().int().min(0).max(65535).nullable().optional(),
 } as const;
@@ -198,7 +196,6 @@ export function normalizeProxyProtocolInput(input: {
 }
 export function normalizeTransportTuningInput(input: {
   tcpFastOpen?: boolean;
-  zeroCopy?: boolean;
   udpOverTcp?: boolean;
   udpOverTcpPort?: number | null;
 }, protocol?: string | null, forwardType?: string | null, isForwardChain?: boolean, options?: { clearUnsupported?: boolean; tunnelRoute?: boolean; forwardxTunnel?: boolean }) {
@@ -207,16 +204,10 @@ export function normalizeTransportTuningInput(input: {
   const udpOverTcpProtocolSupported = protocol === "udp" || protocol === "both";
   const tunnelRoute = !!options?.tunnelRoute;
   const forwardxTunnel = !!options?.forwardxTunnel;
-  // Realm 2.9.x removed the network.fast_open and network.zero_copy options
-  // (the old TOML keys are silently ignored). Keep the database columns for
-  // migration compatibility, but never advertise or persist these options for
-  // Realm. ForwardX's own TFO implementation remains supported below.
   const fastOpenSupported = !isForwardChain && protocolSupported
     && forwardType === "gost" && tunnelRoute && forwardxTunnel;
-  const zeroCopySupported = false;
   const udpOverTcpSupported = !isForwardChain && udpOverTcpProtocolSupported && forwardType === "gost" && tunnelRoute && forwardxTunnel;
   const tcpFastOpen = fastOpenSupported && dbBool(input.tcpFastOpen);
-  const zeroCopy = zeroCopySupported && dbBool(input.zeroCopy);
   const udpOverTcp = udpOverTcpSupported && dbBool(input.udpOverTcp);
   if (dbBool(input.udpOverTcp) && !udpOverTcpSupported && !clearUnsupported) {
     if (protocol !== "udp" && protocol !== "both") {
@@ -224,19 +215,11 @@ export function normalizeTransportTuningInput(input: {
     }
     throw new Error("UDP 混淆仅支持 ForwardX 自定义加密隧道的 UDP/TCP+UDP 规则");
   }
-  if (!tcpFastOpen && !zeroCopy && !udpOverTcp) {
-    if (clearUnsupported) return { tcpFastOpen: false, zeroCopy: false, udpOverTcp: false, udpOverTcpPort: null };
-    if ((dbBool(input.tcpFastOpen) || dbBool(input.zeroCopy)) && protocol && protocol !== "tcp" && protocol !== "both") {
-      throw new Error("TCP Fast Open 和 zero-copy 仅支持 TCP 协议");
-    }
-    if (dbBool(input.tcpFastOpen) && !fastOpenSupported) {
-      throw new Error("当前转发方式不支持 TCP Fast Open");
-    }
-    if (dbBool(input.zeroCopy) && !zeroCopySupported) {
-      throw new Error("当前转发方式不支持 zero-copy");
-    }
+  if (!clearUnsupported && !udpOverTcp && dbBool(input.tcpFastOpen) && !fastOpenSupported) {
+    if (!protocolSupported) throw new Error("TCP Fast Open 仅支持 TCP 协议");
+    throw new Error("当前转发方式不支持 TCP Fast Open");
   }
-  return { tcpFastOpen, zeroCopy, udpOverTcp, udpOverTcpPort: null };
+  return { tcpFastOpen, udpOverTcp, udpOverTcpPort: null };
 }
 
 function tunnelRuntimeOptionInput(tunnel: any | null | undefined) {
@@ -248,7 +231,6 @@ function tunnelRuntimeOptionInput(tunnel: any | null | undefined) {
     proxyProtocolExitSend: dbBool(tunnel.proxyProtocolExitSend),
     proxyProtocolVersion: Number(tunnel.proxyProtocolVersion) === 2 ? 2 : 1,
     tcpFastOpen: dbBool(tunnel.tcpFastOpen),
-    zeroCopy: false,
     udpOverTcp: dbBool(tunnel.udpOverTcp),
     udpOverTcpPort: null,
   };
@@ -314,6 +296,7 @@ async function forwardGroupTunnelMembersSupportMainBackup(group: any) {
 function isFailoverHotUpdate(input: Record<string, unknown>, rule: any, nextHostId: number, nextTunnelId: number | null) {
   const changedFields = [
     "sourcePort",
+    "listenFamily","targetFamily",
     "targetIp",
     "targetPort",
     "forwardType",
@@ -536,7 +519,7 @@ async function assertRulePortWithinEntryPolicy(options: {
     policy = portPolicyFrom(host as any);
   }
   if (!isPortAllowedByPolicy(port, policy)) {
-    throw new Error(portPolicyErrorMessage(policy, "入口端口"));
+    throw new RuleSourcePortError(portPolicyErrorMessage(policy, "入口端口"));
   }
 }
 
@@ -555,7 +538,7 @@ async function assertRulePortWithinUserPlanRange(options: {
   );
   if (planRange && !db.isPortAllowedByUserPlanRange(port, planRange)) {
     const ranges = planRange.ranges.map((range) => `${range.start}-${range.end}`).join(",");
-    throw new Error(`套餐端口必须在 ${ranges} 区间内`);
+    throw new RuleSourcePortError(`套餐端口必须在 ${ranges} 区间内`);
   }
 }
 
@@ -572,7 +555,7 @@ async function assertForwardGroupPortWithinUserPlanRange(options: {
   );
   if (planRange && !db.isPortAllowedByUserPlanRange(port, planRange)) {
     const ranges = planRange.ranges.map((range) => `${range.start}-${range.end}`).join(",");
-    throw new Error(`套餐端口必须在 ${ranges} 区间内`);
+    throw new RuleSourcePortError(`套餐端口必须在 ${ranges} 区间内`);
   }
 }
 
@@ -801,7 +784,7 @@ export async function toggleForwardRuleForActor(
           protocol: (rule as any).protocol,
           isUsed: (port) => db.isPortUsedOnHost(Number(rule.hostId), port, Number(rule.id), (rule as any).protocol, undefined, false),
         });
-        if (!sourcePortReservation) throw new Error(`端口 ${rule.sourcePort} 已被占用，请更换端口后再启用`);
+        if (!sourcePortReservation) throw new RuleSourcePortError(`端口 ${rule.sourcePort} 已被占用，请更换端口后再启用`);
         await db.updateForwardRule(ruleId, { isEnabled: true, isRunning: false, disabledByUser: false, disabledByTunnel: false, disabledByGroup: false, protocolBlockReason: null } as any);
       } else {
         await db.toggleForwardRule(ruleId, false);
@@ -817,6 +800,21 @@ export async function toggleForwardRuleForActor(
       sourcePortReservation?.release();
     }
   });
+}
+
+// A failed wake-up after commit must not turn a saved rule into a retryable create.
+async function notifyCommittedTunnel(...args: Parameters<typeof pushTunnelEndpointRefresh>) {
+  try { await pushTunnelEndpointRefresh(...args); }
+  catch (error) { console.warn("[Rules] Tunnel refresh deferred to heartbeat", args[0]?.id, error); }
+}
+
+async function validateFamilies(input:any,tool:string,group:any,previous:any,hostId?:number,tunnel=false){
+  const selected=await ruleFamilies(input,group,previous,tunnel);
+  const effective=effectiveFamilies(group||{},selected);
+  if(!effective.listenFamily && !effective.targetFamily) return selected;
+  const ids=group?await db.getForwardGroupRuleEntryHostIds(group.id):[Number(hostId)];
+  checkFamilyBackend(effective,tool,await Promise.all(ids.map(id=>db.getHostById(id))));
+  return selected;
 }
 
 export async function createDirectForwardRuleForActor(
@@ -846,6 +844,7 @@ export async function createDirectForwardRuleForActor(
   }
   const host = await db.getHostById(hostId);
   if (!host) throw new Error("主机不存在");
+  const familySettings=await validateFamilies(input,input.forwardType,null,{},hostId,!!tunnelId);
   const entryPolicy = selectedTunnelForRule
     ? combineHostPortPolicyWithRange(
       host as any,
@@ -887,14 +886,14 @@ export async function createDirectForwardRuleForActor(
       if (!sourcePortReservation) throw new Error("该主机端口区间内已无可用端口");
       sourcePort = sourcePortReservation.port;
     } else {
-      if (!isPortAllowedByPolicy(sourcePort, effectivePolicy)) throw new Error(portPolicyErrorMessage(effectivePolicy, "源端口"));
+      if (!isPortAllowedByPolicy(sourcePort, effectivePolicy)) throw new RuleSourcePortError(portPolicyErrorMessage(effectivePolicy, "源端口"));
       sourcePortReservation = tryReserveHostPort(hostId, sourcePort, input.protocol);
       if (!sourcePortReservation) throw new Error(`端口 ${sourcePort} 正在被其他请求分配，请稍后重试`);
       const used = await db.isPortUsedOnHost(hostId, sourcePort, undefined, input.protocol);
       if (used) {
         sourcePortReservation.release();
         sourcePortReservation = null;
-        throw new Error(`端口 ${sourcePort} 已被其他规则占用`);
+        throw new RuleSourcePortError(`端口 ${sourcePort} 已被其他规则占用`);
       }
     }
 
@@ -954,39 +953,43 @@ export async function createDirectForwardRuleForActor(
     const runtimeOptionInput = tunnelId ? tunnelRuntimeOptionInput(selectedTunnelForRule) : input;
     const proxyProtocol = normalizeProxyProtocolInput(runtimeOptionInput, input.protocol, input.forwardType, false, { tunnelRoute: !!tunnelId, clearUnsupported: !!tunnelId });
     const transportTuning = normalizeTransportTuningInput(runtimeOptionInput, input.protocol, input.forwardType, false, { tunnelRoute: !!tunnelId, forwardxTunnel: String(selectedTunnelForRule?.mode || "").toLowerCase() === "forwardx", clearUnsupported: !!tunnelId });
-    const id = await db.createForwardRule({
-      ...input,
-      ...normalizeFailoverInput(input, input.protocol),
-      ...proxyProtocol,
-      ...transportTuning,
-      telegramErrorNotifyEnabled: !!input.telegramErrorNotifyEnabled,
-      blockHttp: false,
-      blockSocks: false,
-      blockTls: false,
-      sourcePort,
-      hostId,
-      targetIp: normalizeRuleTargetIp(input.targetIp, { tunnelId }),
-      gostMode: "direct",
-      gostRelayHost: null,
-      gostRelayPort: null,
-      tunnelId,
-      tunnelExitPort,
-      userId: actor.id,
-    });
+    const id = await db.withDatabaseTransaction(async () => {
+      const id = await db.createForwardRule({
+        ...input,
+        ...familySettings,
+        ...normalizeFailoverInput(input, input.protocol),
+        ...proxyProtocol,
+        ...transportTuning,
+        telegramErrorNotifyEnabled: !!input.telegramErrorNotifyEnabled,
+        blockHttp: false,
+        blockSocks: false,
+        blockTls: false,
+        sourcePort,
+        hostId,
+        targetIp: normalizeRuleTargetIp(input.targetIp, { tunnelId }),
+        gostMode: "direct",
+        gostRelayHost: null,
+        gostRelayPort: null,
+        tunnelId,
+        tunnelExitPort,
+        userId: actor.id,
+      });
+      if (tunnelId) {
+        const tunnel = await db.getTunnelById(tunnelId);
+        if (!tunnel) throw new Error("隧道不存在");
+        tunnelExitPortReservation?.release();
+        tunnelExitPortReservation = null;
+        await db.reconcileForwardRuleTunnelExits({ ...input, id, hostId, tunnelExitPort, sourcePort, tunnelId }, tunnel);
+        await db.updateTunnel(tunnelId, { isRunning: false } as any);
+      }
+      return id;
+    }, { retryConflicts: false });
     await quotaReservation.release();
     quotaReservation = null;
     if (tunnelId) {
-      const tunnel = await db.getTunnelById(tunnelId);
-      // Mapping reconciliation has its own reservation scope. Release the
-      // primary allocation after the rule row exists so a same-port mapping
-      // is not mistaken for an unrelated in-flight allocation.
-      tunnelExitPortReservation?.release();
-      tunnelExitPortReservation = null;
-      if (tunnel) await db.reconcileForwardRuleTunnelExits({ ...input, id, hostId, tunnelExitPort, sourcePort, tunnelId }, tunnel);
-      await db.updateTunnel(tunnelId, { isRunning: false } as any);
-      if (tunnel) await pushTunnelEndpointRefresh(tunnel, `${options.reasonPrefix || "forward-rule"}-created`);
+      await notifyCommittedTunnel(selectedTunnelForRule, (options.reasonPrefix || "forward-rule") + "-created");
     } else {
-      pushAgentRefresh(hostId, `${options.reasonPrefix || "forward-rule"}-created`);
+      pushAgentRefresh(hostId, (options.reasonPrefix || "forward-rule") + "-created");
     }
     return { id, sourcePort };
   } finally {
@@ -1012,6 +1015,7 @@ export const crudRulesRouter = router({
       tunnelId: z.number().nullable().optional(),
       forwardGroupId: z.number().nullable().optional(),
       sourcePort: z.number().int().min(0).max(65535), // 0 = 随机分配
+      listenFamily:z.enum(["ipv4","ipv6"]).nullish(), targetFamily:z.enum(["ipv4","ipv6"]).nullish(),
       targetIp: z.string().min(1).max(253).refine(
         (v) => /^[a-zA-Z0-9]([a-zA-Z0-9\-_.]*[a-zA-Z0-9])?$|^[a-fA-F0-9:.]+$/.test(v.trim()),
         "请输入有效的 IP 地址或域名"
@@ -1064,7 +1068,7 @@ export const crudRulesRouter = router({
           planRange = await db.getUserForwardGroupPlanPortRange(ctx.user.id, forwardGroupId);
           if (sourcePort > 0 && planRange && !db.isPortAllowedByUserPlanRange(sourcePort, planRange)) {
             const ranges = planRange.ranges.map((range) => `${range.start}-${range.end}`).join(",");
-            throw new Error(`套餐端口必须在 ${ranges} 内`);
+            throw new RuleSourcePortError(`套餐端口必须在 ${ranges} 内`);
           }
         }
         const entryHostIds = await db.getForwardGroupRuleEntryHostIds(forwardGroupId);
@@ -1111,7 +1115,7 @@ export const crudRulesRouter = router({
           if (sourcePort === 0) throw new Error("转发组入口端口区间内已无可用端口");
         } else {
           const reservations = await reserveEntryPort(sourcePort);
-          if (!reservations) throw new Error(`入口 Agent 端口 ${sourcePort} 已被占用或正在分配`);
+          if (!reservations) throw new RuleSourcePortError(`入口 Agent 端口 ${sourcePort} 已被占用或正在分配`);
           groupReservations.push(...reservations);
         }
         const group = await db.validateForwardGroupRuleConfig(forwardGroupId, { sourcePort, protocol: input.protocol });
@@ -1157,7 +1161,9 @@ export const crudRulesRouter = router({
           });
         }
         await requireRuleProtocolEnabled({ forwardType, tunnelId: null });
+        const families=await validateFamilies(input,forwardType,group,{});
         const createTemplateRule = () => db.createForwardRule({
+          ...families,
           ...ruleLimitPatch(input),
           personalGroupIds: input.personalGroupIds,
           hostId,
@@ -1238,6 +1244,7 @@ export const crudRulesRouter = router({
       tunnelExitPort: z.number().int().min(1).max(65535).nullable().optional(),
       forwardGroupId: z.number().nullable().optional(),
       sourcePort: z.number().int().min(0).max(65535).optional(),
+      listenFamily:z.enum(["ipv4","ipv6"]).nullish(), targetFamily:z.enum(["ipv4","ipv6"]).nullish(),
       targetIp: z.string().min(1).max(253).refine(
         (v) => /^[a-zA-Z0-9]([a-zA-Z0-9\-_.]*[a-zA-Z0-9])?$|^[a-fA-F0-9:.]+$/.test(v.trim()),
         "请输入有效的 IP 地址或域名"
@@ -1300,7 +1307,7 @@ export const crudRulesRouter = router({
         const failed = outcomes.find((outcome) => outcome.status === "rejected") as PromiseRejectedResult | undefined;
         if (failed) throw failed.reason;
         if (outcomes.some((outcome) => outcome.status === "fulfilled" && !outcome.value)) {
-          throw new Error(`Port ${port} is already used or being allocated on a forward-group entry host`);
+          throw new RuleSourcePortError(`Port ${port} is already used or being allocated on a forward-group entry host`);
         }
       };
       try {
@@ -1475,11 +1482,11 @@ export const crudRulesRouter = router({
             const planRange = await db.getUserPlanPortRange(ctx.user.id, nextHostId, nextTunnelId || undefined);
             if (planRange && !db.isPortAllowedByUserPlanRange(nextSourcePort, planRange)) {
               const ranges = planRange.ranges.map((range) => `${range.start}-${range.end}`).join(",");
-              throw new Error(`套餐端口必须在 ${ranges} 区间内`);
+              throw new RuleSourcePortError(`套餐端口必须在 ${ranges} 区间内`);
             }
           }
           const sourceReservation = await reserveRulePort(nextHostId, nextSourcePort, nextProtocol, excludeRuleIds);
-          if (!sourceReservation) throw new Error(`Port ${nextSourcePort} is already used or being allocated`);
+          if (!sourceReservation) throw new RuleSourcePortError(`Port ${nextSourcePort} is already used or being allocated`);
           if (!nextTunnelId) {
             const host = await db.getHostById(nextHostId);
             assertNoDirectSelfForwardLoop({
@@ -1555,6 +1562,7 @@ export const crudRulesRouter = router({
             forwardGroupMemberId: null,
             isForwardGroupTemplate: false,
             sourcePort: nextSourcePort,
+            ...await validateFamilies(input,nextForwardType,null,rule,nextHostId,!!nextTunnelId),
             targetIp: normalizeRuleTargetIp(input.targetIp ?? (rule as any).targetIp, { tunnelId: nextTunnelId }),
             targetPort: Number(input.targetPort ?? (rule as any).targetPort),
             telegramErrorNotifyEnabled: input.telegramErrorNotifyEnabled ?? (rule as any).telegramErrorNotifyEnabled,
@@ -1579,18 +1587,20 @@ export const crudRulesRouter = router({
             data.protocolBlockReason = null;
           }
 
-          await db.updateForwardRule(input.id, data);
-          // Let the mapping reconciler acquire endpoint reservations itself;
-          // retaining this primary reservation would make a matching mapping
-          // appear busy and can rotate its port unnecessarily.
-          tunnelExitPortReservationForConversion?.release();
-          tunnelExitPortReservationForConversion = null;
-          if (nextTunnelId && selectedTunnelForRule) {
-            await db.reconcileForwardRuleTunnelExits({ ...rule, ...data, id: input.id, tunnelId: nextTunnelId, tunnelExitPort }, selectedTunnelForRule);
-            await db.updateTunnel(nextTunnelId, { isRunning: false } as any);
-          } else {
-            await db.clearForwardRuleTunnelExits(input.id);
-          }
+          await db.withDatabaseTransaction(async () => {
+            await db.updateForwardRule(input.id, data);
+            // Let the mapping reconciler acquire endpoint reservations itself;
+            // retaining this primary reservation would make a matching mapping
+            // appear busy and can rotate its port unnecessarily.
+            tunnelExitPortReservationForConversion?.release();
+            tunnelExitPortReservationForConversion = null;
+            if (nextTunnelId && selectedTunnelForRule) {
+              await db.reconcileForwardRuleTunnelExits({ ...rule, ...data, id: input.id, tunnelId: nextTunnelId, tunnelExitPort }, selectedTunnelForRule);
+              await db.updateTunnel(nextTunnelId, { isRunning: false } as any);
+            } else {
+              await db.clearForwardRuleTunnelExits(input.id);
+            }
+          }, { retryConflicts: false });
           const retiredChildren = await markTemplateChildrenPendingDelete(
             input.id,
             "forward-group-rule-converted",
@@ -1598,7 +1608,7 @@ export const crudRulesRouter = router({
           );
           await refreshPendingTemplateChildren(retiredChildren as any[], "forward-group-rule-converted");
           if (nextTunnelId && selectedTunnelForRule) {
-            await pushTunnelEndpointRefresh(selectedTunnelForRule, "forward-group-rule-converted");
+            await notifyCommittedTunnel(selectedTunnelForRule, "forward-group-rule-converted");
           } else {
             pushAgentRefresh(nextHostId, "forward-group-rule-converted");
           }
@@ -1616,7 +1626,7 @@ export const crudRulesRouter = router({
           const planRange = await db.getUserForwardGroupPlanPortRange(ctx.user.id, activeGroupId);
           if (planRange && !db.isPortAllowedByUserPlanRange(nextSourcePort, planRange)) {
             const ranges = planRange.ranges.map((range) => `${range.start}-${range.end}`).join(",");
-            throw new Error(`套餐端口必须在 ${ranges} 内`);
+            throw new RuleSourcePortError(`套餐端口必须在 ${ranges} 内`);
           }
         }
         const group = await db.validateForwardGroupRuleConfig(activeGroupId, {
@@ -1687,6 +1697,7 @@ export const crudRulesRouter = router({
                 autoFailback: groupChanged ? true : input.autoFailback ?? (rule as any).autoFailback,
               }, nextProtocol)
             : {}),
+          ...await validateFamilies(input,nextForwardType,group,groupChanged?{targetIp:rule.targetIp}:rule),
           ...(input.targetIp !== undefined ? { targetIp: normalizeRuleTargetIp(input.targetIp, { tunnelId: !isForwardChain && (group as any).groupType === "tunnel" ? 1 : null }) } : {}),
           forwardType: nextForwardType,
           ...(groupChanged ? normalizeProxyProtocolInput({}, nextProtocol, nextForwardType, isForwardChain, { clearUnsupported: true, tunnelRoute: !isForwardChain && (group as any).groupType === "tunnel" }) : normalizeProxyProtocolInput(
@@ -1722,7 +1733,7 @@ export const crudRulesRouter = router({
         delete data.blockHttp;
         delete data.blockSocks;
         delete data.blockTls;
-        const watchedFields = ["rateLimitMbps", "sourcePort", "targetIp", "targetPort", "forwardType", "protocol", "proxyProtocolReceive", "proxyProtocolSend", "proxyProtocolExitReceive", "proxyProtocolExitSend", "proxyProtocolVersion", "tcpFastOpen", "zeroCopy", "udpOverTcp", "udpOverTcpPort", "failoverEnabled", "failoverStrategy", "failoverTargets", "failoverSeconds", "recoverSeconds", "autoFailback"] as const;
+        const watchedFields = ["listenFamily","targetFamily","rateLimitMbps", "sourcePort", "targetIp", "targetPort", "forwardType", "protocol", "proxyProtocolReceive", "proxyProtocolSend", "proxyProtocolExitReceive", "proxyProtocolExitSend", "proxyProtocolVersion", "tcpFastOpen", "udpOverTcp", "udpOverTcpPort", "failoverEnabled", "failoverStrategy", "failoverTargets", "failoverSeconds", "recoverSeconds", "autoFailback"] as const;
         const keyFieldChanged = watchedFields.some((field) => data[field] !== undefined && data[field] !== (rule as any)[field]);
         if (dbBool(data.isEnabled)) {
           data.disabledByUser = false;
@@ -1760,7 +1771,7 @@ export const crudRulesRouter = router({
           const planRange = await db.getUserForwardGroupPlanPortRange(ctx.user.id, groupId);
           if (planRange && !db.isPortAllowedByUserPlanRange(sourcePort, planRange)) {
             const ranges = planRange.ranges.map((range) => `${range.start}-${range.end}`).join(",");
-            throw new Error(`套餐端口必须在 ${ranges} 内`);
+            throw new RuleSourcePortError(`套餐端口必须在 ${ranges} 内`);
           }
         }
         const group = await db.validateForwardGroupRuleConfig(groupId, {
@@ -1816,6 +1827,7 @@ export const crudRulesRouter = router({
           forwardGroupMemberId: null,
           isForwardGroupTemplate: true,
           sourcePort,
+          ...await validateFamilies(input,nextForwardType,group,rule),
           targetIp: normalizeRuleTargetIp(input.targetIp ?? (rule as any).targetIp, { tunnelId: !isForwardChain && (group as any).groupType === "tunnel" ? 1 : null }),
           targetPort: Number(input.targetPort ?? (rule as any).targetPort),
           telegramErrorNotifyEnabled: input.telegramErrorNotifyEnabled ?? (rule as any).telegramErrorNotifyEnabled,
@@ -1850,16 +1862,17 @@ export const crudRulesRouter = router({
           data.disabledByGroup = false;
           data.protocolBlockReason = null;
         }
-        await db.updateForwardRule(input.id, data);
-        await db.clearForwardRuleTunnelExits(input.id);
+        await db.withForwardGroupSyncTransaction(groupId, async () => {
+          await db.updateForwardRule(input.id, data);
+          await db.clearForwardRuleTunnelExits(input.id);
+        }, { preserveRuntime: true, templateRuleId: input.id });
         if ((rule as any).tunnelId) {
           const oldTunnel = await db.getTunnelById((rule as any).tunnelId);
           await db.updateTunnel((rule as any).tunnelId, { isRunning: false } as any);
-          if (oldTunnel) await pushTunnelEndpointRefresh(oldTunnel, "forward-rule-route-changed");
+          if (oldTunnel) await notifyCommittedTunnel(oldTunnel, "forward-rule-route-changed");
         } else if (Number((rule as any).hostId || 0) > 0) {
           pushAgentRefresh(Number((rule as any).hostId), "forward-rule-route-changed");
         }
-        await db.syncForwardGroupTemplateRule(input.id);
         await db.runForwardGroupFailover(groupId, { skipRuleSync: true });
         return { success: true, reset: true };
       }
@@ -1954,7 +1967,7 @@ export const crudRulesRouter = router({
             )
             : portPolicyFrom(host as any);
           if (!isPortAllowedByPolicy(nextSourcePortForRule, effectivePolicy)) {
-            throw new Error(portPolicyErrorMessage(effectivePolicy, "源端口"));
+            throw new RuleSourcePortError(portPolicyErrorMessage(effectivePolicy, "源端口"));
           }
           if (ctx.user.role !== "admin") {
             const planRange = await db.getUserPlanPortRange(ctx.user.id, nextHostIdForRule, nextTunnelIdForRule || undefined);
@@ -1965,12 +1978,12 @@ export const crudRulesRouter = router({
             }
             if (planRange && !isPortAllowedByPolicy(nextSourcePortForRule, effectivePolicy)) {
               const ranges = planRange.ranges.map((range) => `${range.start}-${range.end}`).join(",");
-              throw new Error(`套餐端口必须在 ${ranges} 区间内`);
+              throw new RuleSourcePortError(`套餐端口必须在 ${ranges} 区间内`);
             }
           }
           const sourceReservation = await reserveRulePort(nextHostIdForRule, nextSourcePortForRule, nextProtocolForRule, rule.id);
           if (!sourceReservation) {
-            throw new Error(`端口 ${nextSourcePortForRule} 已被其他规则占用`);
+            throw new RuleSourcePortError(`端口 ${nextSourcePortForRule} 已被其他规则占用`);
           }
         }
       }
@@ -1979,6 +1992,7 @@ export const crudRulesRouter = router({
       delete (data as any).blockHttp;
       delete (data as any).blockSocks;
       delete (data as any).blockTls;
+      Object.assign(data,await validateFamilies(input,nextForwardTypeForRule,null,rule,nextHostIdForRule,!!nextTunnelIdForRule));
       (data as any).hostId = nextHostIdForRule;
       if (input.targetIp !== undefined) (data as any).targetIp = normalizeRuleTargetIp(input.targetIp, { tunnelId: nextTunnelIdForRule });
       if (
@@ -2007,7 +2021,6 @@ export const crudRulesRouter = router({
         input.proxyProtocolExitSend !== undefined ||
         input.proxyProtocolVersion !== undefined ||
         input.tcpFastOpen !== undefined ||
-        input.zeroCopy !== undefined ||
         input.udpOverTcp !== undefined ||
         input.udpOverTcpPort !== undefined ||
         input.protocol !== undefined ||
@@ -2034,7 +2047,6 @@ export const crudRulesRouter = router({
       }
       if (
         input.tcpFastOpen !== undefined ||
-        input.zeroCopy !== undefined ||
         input.udpOverTcp !== undefined ||
         input.udpOverTcpPort !== undefined ||
         input.protocol !== undefined ||
@@ -2047,7 +2059,6 @@ export const crudRulesRouter = router({
           ? tunnelRuntimeOptionInput(selectedTunnelForRule)
           : {
               tcpFastOpen: input.tcpFastOpen ?? (rule as any).tcpFastOpen,
-              zeroCopy: input.zeroCopy ?? (rule as any).zeroCopy,
               udpOverTcp: input.udpOverTcp ?? (rule as any).udpOverTcp,
               udpOverTcpPort: input.udpOverTcpPort ?? (rule as any).udpOverTcpPort,
             };
@@ -2169,7 +2180,7 @@ export const crudRulesRouter = router({
           });
         }
         const sourceReservation = await reserveRulePort(nextHostIdForRule, sourcePort, nextProtocolForRule, rule.id);
-        if (!sourceReservation) throw new Error(`端口 ${sourcePort} 已被占用，请更换端口后再启用`);
+        if (!sourceReservation) throw new RuleSourcePortError(`端口 ${sourcePort} 已被占用，请更换端口后再启用`);
         (data as any).disabledByUser = false;
         (data as any).disabledByTunnel = false;
         (data as any).disabledByGroup = false;
@@ -2179,6 +2190,7 @@ export const crudRulesRouter = router({
       const watchedFields: (keyof typeof data)[] = [
         "rateLimitMbps",
         "sourcePort",
+        "listenFamily","targetFamily",
         "targetIp",
         "targetPort",
         "forwardType",
@@ -2195,7 +2207,6 @@ export const crudRulesRouter = router({
         "proxyProtocolExitSend",
         "proxyProtocolVersion",
         "tcpFastOpen",
-        "zeroCopy",
         "udpOverTcp",
         "udpOverTcpPort",
         "failoverEnabled",
@@ -2216,42 +2227,43 @@ export const crudRulesRouter = router({
       if (keyFieldChanged && !failoverHotUpdate) {
         (data as any).isRunning = false;
       }
-      await db.updateForwardRule(id, data);
-      // The mapping reconciler performs its own per-endpoint reservation. Do
-      // not leave the primary reservation held while it runs; release is
-      // idempotent and the finalizer below still covers error paths.
-      tunnelExitPortReservationForUpdate?.release();
-      tunnelExitPortReservationForUpdate = null;
-      if ((data.forwardType ?? rule.forwardType) === "gost") {
-        const activeTunnelId = Number(nextTunnelIdForRule || 0);
-        if (activeTunnelId) {
-          const tunnel = selectedTunnelForRule ?? await db.getTunnelById(activeTunnelId);
-          if (tunnel) {
+      const affectedTunnels = await db.withDatabaseTransaction(async () => {
+        await db.updateForwardRule(id, data);
+        // The mapping reconciler performs its own per-endpoint reservation. Do
+        // not leave the primary reservation held while it runs; release is
+        // idempotent and the finalizer below still covers error paths.
+        tunnelExitPortReservationForUpdate?.release();
+        tunnelExitPortReservationForUpdate = null;
+        if ((data.forwardType ?? rule.forwardType) === "gost") {
+          const activeTunnelId = Number(nextTunnelIdForRule || 0);
+          if (activeTunnelId) {
+            const tunnel = selectedTunnelForRule ?? await db.getTunnelById(activeTunnelId);
+            if (!tunnel) throw new Error("隧道不存在");
             await db.reconcileForwardRuleTunnelExits(
-              { ...rule, ...data, id, tunnelId: activeTunnelId, tunnelExitPort: (data as any).tunnelExitPort ?? (rule as any).tunnelExitPort },
+                { ...rule, ...data, id, tunnelId: activeTunnelId, tunnelExitPort: (data as any).tunnelExitPort ?? (rule as any).tunnelExitPort },
               tunnel,
             );
+          } else {
+            await db.clearForwardRuleTunnelExits(id);
           }
         } else {
           await db.clearForwardRuleTunnelExits(id);
         }
-      } else {
-        await db.clearForwardRuleTunnelExits(id);
-      }
-      if (keyFieldChanged) {
-        // Refresh only after the rule and every exit mapping are persisted.
-        // An early SSE can make an Agent reconcile the old target and cache
-        // that plan. Include both topologies when moving between tunnels.
-        if (!failoverHotUpdate) {
-          const affectedTunnelIds = new Set<number>();
-          if (rule.tunnelId) affectedTunnelIds.add(Number(rule.tunnelId));
-          if (nextTunnelIdForRule) affectedTunnelIds.add(Number(nextTunnelIdForRule));
-          for (const affectedTunnelId of affectedTunnelIds) {
-            const affectedTunnel = await db.getTunnelById(affectedTunnelId);
-            await db.updateTunnel(affectedTunnelId, { isRunning: false } as any);
-            if (affectedTunnel) await pushTunnelEndpointRefresh(affectedTunnel, "forward-rule-updated", { urgent: true });
+        const changed = [];
+        if (keyFieldChanged && !failoverHotUpdate) {
+          const ids = new Set([rule.tunnelId, nextTunnelIdForRule]);
+          for (const tunnelId of ids) {
+            if (!tunnelId) continue;
+            const tunnel = await db.getTunnelById(tunnelId);
+            if (!tunnel) continue;
+            await db.updateTunnel(tunnelId, { isRunning: false } as any);
+            changed.push(tunnel);
           }
         }
+        return changed;
+      }, { retryConflicts: false });
+      if (keyFieldChanged) {
+        for (const tunnel of affectedTunnels) await notifyCommittedTunnel(tunnel, "forward-rule-updated", { urgent: true });
         if (hostChanged) {
           pushAgentRefresh(oldHostIdForRule, "forward-rule-updated-old-host", { urgent: true });
           pushAgentRefresh(Number(nextHostIdForRule), "forward-rule-updated-new-host", { urgent: true });
@@ -2259,7 +2271,7 @@ export const crudRulesRouter = router({
           pushAgentRefresh(Number(nextHostIdForRule), "forward-rule-updated", { urgent: true });
         } else if (failoverHotUpdate) {
           const tunnel = await db.getTunnelById(nextTunnelIdForRule);
-          if (tunnel) await pushTunnelEndpointRefresh(tunnel, "forward-rule-failover-hot-update");
+          if (tunnel) await notifyCommittedTunnel(tunnel, "forward-rule-failover-hot-update");
           else pushAgentRefresh(Number(nextHostIdForRule), "forward-rule-failover-hot-update");
         }
       }

@@ -1,3 +1,4 @@
+import { isRuleTaskPortConflict, RuleSourcePortError } from "./rulePortError";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -17,7 +18,7 @@ async function finished(queue: RuleTaskQueue, userId: number, id: string) {
   throw Error("queue did not finish");
 }
 
-test("one global executor rotates users fairly and reports independent outcomes without replaying writes", async () => {
+test("bounded workers rotate users fairly and reports independent outcomes without replaying writes", async () => {
   let active = 0, peak = 0;
   const order: string[] = [];
   const queue = new RuleTaskQueue(async (owner, action) => {
@@ -33,7 +34,7 @@ test("one global executor rotates users fairly and reports independent outcomes 
   assert.equal(first.state, "queued");
   assert.equal(second.queuePosition, 2);
   const [a, b] = await Promise.all([finished(queue, 1, first.id), finished(queue, 2, second.id)]);
-  assert.equal(peak, 1);
+  assert.equal(peak, 2);
   assert.deepEqual(order, ["1:0", "2:0", "1:1", "1:2"]);
   assert.deepEqual([a.completed, a.succeeded, a.failed, a.skipped], [3, 1, 1, 1]);
   assert.equal(a.results?.[1].error, "write outcome unknown");
@@ -108,4 +109,47 @@ test("expired results are removed and queued cancellation performs no writes", a
   assert.equal(calls, 0);
   await new Promise(resolve => setTimeout(resolve, 15));
   assert.equal(queue.get(1, task.id), null);
+});
+
+test("a stalled job allows independent hosts through but serializes a shared host", async () => {
+  const order: number[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  const queue = new RuleTaskQueue(async who => {
+    order.push(who.userId);
+    if (who.userId === 1) await gate;
+    return {};
+  });
+  const submit = (owner: number, hostId: number) => {
+    const input = request();
+    input.actions[0].input = { hostId };
+    return queue.enqueue(actor(owner), input).id;
+  };
+  submit(1, 42);
+  const second = submit(2, 42);
+  const third = submit(3, 43);
+  await finished(queue, 3, third);
+  assert.deepEqual(order, [1,3]);
+  release();
+  await finished(queue, 2, second);
+  assert.deepEqual(order, [1,3,2]);
+});
+
+test("only an explicit source conflict permits an automatic port retry", () => {
+  assert.equal(isRuleTaskPortConflict(Error("端口 1234 已被占用")), false);
+  assert.equal(isRuleTaskPortConflict(Error("EADDRINUSE")), false);
+  assert.equal(isRuleTaskPortConflict(Error("wrapped", { cause: new RuleSourcePortError("conflict") })), true);
+});
+
+test("receipt failure prevents the next write and admission failure leaves no job", async () => {
+  let writes = 0;
+  const queue = new RuleTaskQueue(async () => { writes++; return {}; }, {
+    onResult: async () => { throw Error("disk unavailable"); },
+  });
+  const input = request(3);
+  await assert.rejects(queue.admit(actor(), input, async () => { throw Error("unavailable"); }));
+  assert.equal(queue.lookup(1, input.requestId), null);
+  const task = await finished(queue, 1, queue.enqueue(actor(), input).id);
+  assert.equal(writes, 1);
+  assert.equal(task.cancelled, 2);
 });

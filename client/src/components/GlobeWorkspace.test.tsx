@@ -105,7 +105,7 @@ test("both globe views share themed chrome, motion policy and background-tab sus
   assert.match(renderer, /renderer\.dispose\(\)/);
   assert.match(renderer, /new WebGLRenderer/);
   assert.match(shared, /observer\?\.disconnect\(\)/);
-  for (const page of ["Hosts", "Rules"]) {
+  for (const page of ["Hosts", "RuleTrafficGlobe"]) {
     const source = readFileSync(`client/src/pages/${page}.tsx`, "utf8");
     assert.match(source, /<GlobeWorkspace scene=\{scene\}/);
     assert.match(source, /globeTooltip\(\{/);
@@ -113,14 +113,14 @@ test("both globe views share themed chrome, motion policy and background-tab sus
     assert.doesNotMatch(source, /react-globe\.gl/);
     assert.doesNotMatch(source, /night-sky|backgroundImageUrl=|minWidth:\s*900/);
     assert.match(source, /focus\(\{ lat, lng \}\)/);
-    assert.match(source, /<GlobeEditor/);
+    assert.match(page === "Hosts" ? source : readFileSync("client/src/pages/Rules.tsx", "utf8"), /<GlobeEditor/);
   }
   const hosts = readFileSync("client/src/pages/Hosts.tsx", "utf8");
   assert.match(hosts, /points\.slice\(0, 48\)/);
   assert.match(hosts, /createHostGlobeLeaderPaths\(labelPoints\)/);
   assert.match(hosts, /onlinePoints\.slice\(0, 80\)/);
   assert.match(hosts, /pulse: pulsing.has\(point\)/);
-  assert.match(readFileSync("client/src/pages/Rules.tsx", "utf8"), /animated=\{scene.motionEnabled\}/);
+  assert.match(readFileSync("client/src/pages/RuleTrafficGlobe.tsx", "utf8"), /animated=\{scene.motionEnabled\}/);
 });
 
 test("globe coordinates align markers and raised paths with the equirectangular texture", () => {
@@ -206,7 +206,7 @@ test("globe hover resolves surface coordinates, islands and holes without select
 });
 
 test("link management and forwarding chains use the shared Three.js globe", () => {
-  const source = readFileSync("client/src/pages/Tunnels.tsx", "utf8");
+  const source = readFileSync("client/src/pages/TunnelGlobe.tsx", "utf8") + readFileSync("client/src/pages/Tunnels.tsx", "utf8");
   assert.match(source, /<GlobeWorkspace scene=\{scene\}/);
   assert.match(source, /<ThreeGlobe/);
   assert.equal((source.match(/<TunnelWorldGlobe/g) ?? []).length, 2);
@@ -225,5 +225,5 @@ test("globe chrome follows light, dark and custom themes without covering the ca
   assert.match(css, /background: var\(--popover\); color: var\(--popover-foreground\)/);
   assert.match(css, /max-width: min\(330px, 80vw, var\(--globe-tooltip-max-width, 330px\)\)/);
   assert.match(css, /\.globe-list-row:focus-visible/);
-  assert.match(readFileSync("client/src/pages/Settings.tsx", "utf8"), /<ThemeManagementCard\s*\/>/);
+  assert.match(readFileSync("client/src/pages/SettingsPersonalization.tsx", "utf8"), /<ThemeManagementCard\s*\/>/);
 });

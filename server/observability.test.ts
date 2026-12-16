@@ -91,8 +91,8 @@ test("MCP exposes executable JSON schemas for read tools only and follows role r
 });
 
 test("MCP entry belongs to admin AI settings, not the user profile", () => {
-  const settings = fs.readFileSync("client/src/pages/Settings.tsx", "utf8");
-  const aiSection = settings.slice(settings.indexOf("function DeepSeekSettingsCard()"), settings.indexOf("type SystemSettingsSaveKey"));
+  const settings = fs.readFileSync("client/src/pages/SettingsIntegrations.tsx", "utf8");
+  const aiSection = settings.slice(settings.indexOf("function DeepSeekSettingsCard()"));
   assert.match(aiSection, /<McpAccessCard\s*\/>/);
   assert.doesNotMatch(fs.readFileSync("client/src/pages/Profile.tsx", "utf8"), /McpAccessCard/);
 });

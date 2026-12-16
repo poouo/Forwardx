@@ -63,9 +63,9 @@ export type TopoGraph = {
 export type TopoPositionedNode = TopoNode & { x: number; y: number };
 export type TopoPositionedEdge = TopoEdge & { path: string; labelX: number; labelY: number };
 
-export const TOPO_NODE_WIDTH = 172;
-export const TOPO_NODE_HEIGHT = 58;
-export const TOPO_COLUMN_GAP = 122;
+export const TOPO_NODE_WIDTH = 196;
+export const TOPO_NODE_HEIGHT = 74;
+export const TOPO_COLUMN_GAP = 108;
 export const TOPO_ROW_GAP = 38;
 const TOPO_VERTICAL_LAYER_GAP = 52;
 

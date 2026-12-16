@@ -316,6 +316,7 @@ func syncDesiredState(cfg Config, state *desiredState) []<-chan struct{} {
 	// batch. Without this, canAdoptDesiredAction → desiredGostRuntimeReady calls
 	// readLocalRuntimeReadiness() once per unique (port, protocol) pair — O(N) expensive
 	// syscalls (ss -H -ltnup + systemctl + config parse) for N rules on first restart.
+	primeActionServiceActivity(state.Actions)
 	primeDesiredRuntimeReadyCacheForActions(state.Actions)
 	desiredActionRecordMu.Lock()
 	records := readDesiredActionRecordsLocked()
@@ -367,7 +368,7 @@ func syncDesiredState(cfg Config, state *desiredState) []<-chan struct{} {
 				continue
 			}
 		}
-		if !forceSchemaApply && !forceWireGuardReapply && canAdoptDesiredAction(a) {
+		if !forceSchemaApply && !forceWireGuardReapply && canAdoptDesiredAction(a, kernelSnapshot) {
 			records[key] = newDesiredActionRecord(signature, true)
 			rememberDesiredActionApplied(a)
 			if shouldReportDesiredAdoptionStatus(a) {
@@ -533,7 +534,7 @@ func desiredActionRecordConsistent(a action, kernelSnapshot *kernelForwardSnapsh
 		return !a.ForceRuntimeSync && runtimeActionReady(a)
 	}
 	if strings.TrimSpace(a.Op) == "apply" {
-		return canAdoptDesiredAction(a)
+		return canAdoptDesiredAction(a, kernelSnapshot)
 	}
 	return true
 }
@@ -602,7 +603,7 @@ func newDesiredActionRecord(signature string, success bool) desiredActionRecord 
 	}
 }
 
-func canAdoptDesiredAction(a action) bool {
+func canAdoptDesiredAction(a action, snapshot *kernelForwardSnapshot) bool {
 	if strings.TrimSpace(a.Op) != "apply" {
 		return false
 	}
@@ -617,17 +618,21 @@ func canAdoptDesiredAction(a action) bool {
 	if statusType == "tunnel" || (a.TunnelID > 0 && a.RuleID <= 0) {
 		localTunnelID := readTunnelIDByPort(port)
 		localForwardType := readTunnelForwardTypeByPort(port)
-		return localTunnelID == a.TunnelID && desiredForwardTypeCompatible(localForwardType, a.ForwardType) && desiredActionLocalRuntimeReady(a)
+		return localTunnelID == a.TunnelID && desiredForwardTypeCompatible(localForwardType, a.ForwardType) && desiredActionReadyWithSnapshot(a, snapshot)
 	}
 	localRuleID := readRuleIDByPort(port)
 	localForwardType := readForwardTypeByPort(port)
 	localTunnelID := readRuleTunnelIDByPort(port)
-	return localRuleID == a.RuleID && (localTunnelID <= 0 || localTunnelID == a.TunnelID) && desiredForwardTypeCompatible(localForwardType, a.ForwardType) && desiredActionLocalRuntimeReady(a)
+	return localRuleID == a.RuleID && (localTunnelID <= 0 || localTunnelID == a.TunnelID) && desiredForwardTypeCompatible(localForwardType, a.ForwardType) && desiredActionReadyWithSnapshot(a, snapshot)
 }
 
 func desiredActionLocalRuntimeReady(a action) bool {
+	return desiredActionReadyWithSnapshot(a, nil)
+}
+
+func desiredActionReadyWithSnapshot(a action, snapshot *kernelForwardSnapshot) bool {
 	if a.KnownRunning {
-		return desiredKnownRunningActionReady(a)
+		return desiredKnownRunningActionReady(a, snapshot)
 	}
 	checkedService := false
 	if strings.TrimSpace(a.ServiceName) != "" {
@@ -660,7 +665,7 @@ func desiredActionLocalRuntimeReady(a action) bool {
 		readiness := readLocalRuntimeReadinessCached()
 		return managedRuleServiceListenReady(forwardType, a.SourcePort, a.Protocol, &readiness)
 	case "iptables", "nftables":
-		return newKernelForwardSnapshot().actionApplyReady(a)
+		return snapshot.actionApplyReady(a)
 	case "nginx", "nginx-tunnel", "nginx-tunnel-exit":
 		return desiredNginxRuntimeReady(a.SourcePort, a.Protocol)
 	case "forwardx-tunnel":
@@ -685,7 +690,7 @@ func desiredGuardActionReady(a action) bool {
 	}, &readiness)
 }
 
-func desiredKnownRunningActionReady(a action) bool {
+func desiredKnownRunningActionReady(a action, snapshot *kernelForwardSnapshot) bool {
 	if !desiredManagedServiceReady(a, a.ServiceName, a.Unit) {
 		return false
 	}
@@ -708,7 +713,7 @@ func desiredKnownRunningActionReady(a action) bool {
 	case "nginx", "nginx-tunnel", "nginx-tunnel-exit":
 		return desiredNginxRuntimeReady(a.SourcePort, a.Protocol)
 	case "iptables", "nftables":
-		return newKernelForwardSnapshot().actionApplyReady(a)
+		return snapshot.actionApplyReady(a)
 	case "forwardx-tunnel":
 		return true
 	case "guard":
@@ -733,6 +738,15 @@ func desiredManagedServiceReady(a action, serviceName string, unit string) bool 
 	}
 	if strings.TrimSpace(unit) == "" {
 		return true
+	}
+	if usesRealmConfig(a) && !realmConfigMatches(a) {
+		return false
+	}
+	if isSystemdHost() && (a.ForwardType == "realm" || a.ForwardType == "socat" || a.ForwardType == "guard") {
+		raw, err := os.ReadFile("/etc/systemd/system/" + sanitizeServiceName(serviceName) + ".service")
+		if err != nil || string(raw) != hardenManagedSystemdUnit(unit) {
+			return false
+		}
 	}
 	signature := managedServiceActionSignature(a, serviceName, unit)
 	if !managedServiceSignatureMatches(serviceName, signature) {
@@ -1232,6 +1246,9 @@ func finishActionJobOutcome(job actionJob, releasePending bool) {
 		releaseProtectedActionPort(job.protectedPort)
 		releaseQueuedAction(job.action)
 		if atomic.AddInt64(&actionPendingCount, -1) == 0 {
+			if agentMetricsForceTCPing.Load() {
+				wakeAgentMetricsScheduler()
+			}
 			wakeHeartbeat()
 		}
 	}
@@ -1441,6 +1458,7 @@ func actionWorkerLoop(workerID int) {
 				releaseRuntimeGate = func() { releaseOnce.Do(release) }
 				defer releaseRuntimeGate()
 			}
+			job.action.deferAccessLock = canDeferAccessLock(job.action)
 			unlock, current := acquireCurrentActionSerialLocks(job.action)
 			if !current {
 				return
@@ -2130,7 +2148,11 @@ func actionSerialKeysForActions(actions []action) []string {
 // state can arrive after a worker's queue checks but before it obtains these
 // locks; without this check the older action could run last and overwrite it.
 func acquireCurrentActionSerialLocks(a action) (func(), bool) {
-	unlock := acquireActionSerialLocks(actionSerialKeys(a))
+	keys := actionSerialKeys(a)
+	if a.deferAccessLock {
+		keys = withoutAccessKeys(keys)
+	}
+	unlock := acquireActionSerialLocks(keys)
 	if isOlderAction(a, false) {
 		if unlock != nil {
 			unlock()
@@ -2150,6 +2172,61 @@ func waitForDesiredFXPActionQuietPeriod(a action) bool {
 	return !isOlderAction(a, false)
 }
 
+func isAccessKey(k string) bool { return strings.HasPrefix(k, "access-limit:") }
+func withoutAccessKeys(keys []string) []string {
+	out := keys[:0]
+	for _, k := range keys {
+		if !isAccessKey(k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+func hasAccessCommands(commands []string) bool {
+	for _, cmd := range commands {
+		if strings.Contains(cmd, "FWX_LIMIT_") {
+			return true
+		}
+	}
+	return false
+}
+
+// Defer a single access phase only. Keep full serialization for mixed phases,
+// runtime sync, tunnels and kernel forwarding.
+func canDeferAccessLock(a action) bool {
+	switch a.ForwardType {
+	case "realm", "socat", "gost", "guard", "nginx":
+	default:
+		return false
+	}
+	return a.Op == "apply" && a.RuleID > 0 && validActionPort(a.SourcePort) &&
+		a.StatusType != "runtime" && !a.HandoffOnly && a.TunnelID == 0 && a.Fxp == nil &&
+		len(a.RollbackCommands) == 0 && !hasAccessCommands(a.PreCommands) &&
+		hasAccessCommands(a.Commands) != hasAccessCommands(a.PostCommands) &&
+		len(accessLimitActionSerialKeys(a)) > 0
+}
+
+func logActionPhase(a action, phase string, start time.Time) {
+	if elapsed := time.Since(start); elapsed >= time.Second || agentVerboseLogs {
+		logf("action phase=%s type=%s rule=%d port=%d duration=%s", phase, a.ForwardType, a.RuleID, a.SourcePort, elapsed.Round(time.Millisecond))
+	}
+}
+
+func runApplyCommands(a action, commands []string) bool {
+	if a.deferAccessLock && hasAccessCommands(commands) {
+		start := time.Now()
+		unlock := acquireActionSerialLocks(accessLimitActionSerialKeys(a))
+		if unlock != nil {
+			defer unlock()
+		}
+		logActionPhase(a, "access-wait", start)
+		if isOlderAction(a, false) {
+			return false
+		}
+	}
+	return runShellBatch(commands)
+}
+
 func acquireActionSerialLocks(keys []string) func() {
 	if len(keys) == 0 {
 		return nil
@@ -2161,7 +2238,14 @@ func acquireActionSerialLocks(keys []string) func() {
 			normalizedKeys = append(normalizedKeys, key)
 		}
 	}
-	sort.Strings(normalizedKeys)
+	// Workers may acquire chain locks inside a port lock. Maintenance and batch paths must use the same order.
+	sort.Slice(normalizedKeys, func(i, j int) bool {
+		a, b := normalizedKeys[i], normalizedKeys[j]
+		if isAccessKey(a) != isAccessKey(b) {
+			return !isAccessKey(a)
+		}
+		return a < b
+	})
 	uniqueKeys := normalizedKeys[:0]
 	for _, key := range normalizedKeys {
 		if len(uniqueKeys) == 0 || uniqueKeys[len(uniqueKeys)-1] != key {

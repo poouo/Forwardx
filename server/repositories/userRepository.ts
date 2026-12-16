@@ -153,7 +153,7 @@ export async function resetUserPasswordFromRecovery(
   });
 }
 
-export async function updateUserProfile(userId: number, data: { name?: string; email?: string; displayRemark?: string | null; avatar?: string | null; telegramAnnouncementSubscribed?: boolean; discordAnnouncementSubscribed?: boolean; supportTicketNotificationSubscribed?: boolean; animationsEnabled?: boolean; ruleTableLayout?: string; hostTableLayout?: string }) {
+export async function updateUserProfile(userId: number, data: { name?: string; email?: string; displayRemark?: string | null; avatar?: string | null; telegramAnnouncementSubscribed?: boolean; discordAnnouncementSubscribed?: boolean; supportTicketNotificationSubscribed?: boolean; animationsEnabled?: boolean; animationLevel?: "off" | "standard" | "enhanced"; ruleTableLayout?: string; hostTableLayout?: string }) {
   const db = await getDb();
   if (!db) return;
   if (data.email === undefined) {

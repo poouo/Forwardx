@@ -15,6 +15,7 @@ test("queued rules use live sessions and original CRUD authorization, validation
     const moduleUrl = file => pathToFileURL(path.join(process.cwd(), file)).href;
     const runtime = await import(moduleUrl("server/dbRuntime.ts"));
     const schema = await import(moduleUrl("server/dbSchema.ts"));
+    const { recordAdmission, recoverTask } = await import(moduleUrl("server/ruleTaskReceipts.ts"));
     const { rulesRouter } = await import(moduleUrl("server/routers/rules.ts"));
     const { queuedRuleTasks } = await import(moduleUrl("server/routers/rules.tasks.ts"));
     const { createAuthSession, revokeAuthSession } = await import(moduleUrl("server/repositories/sessionRepository.ts"));
@@ -67,6 +68,23 @@ test("queued rules use live sessions and original CRUD authorization, validation
       assert.equal((await finish(1, first.task.id)).succeeded, 1);
       assert.equal((await admin.taskLookup({ requestId: key.requestId })).task.id, first.task.id);
 
+      const saved = await recoverTask(1, { id: first.task.id });
+      assert.equal(saved.recovered, true);
+      assert.equal(saved.succeeded, 1);
+      assert.equal(await recoverTask(2, { id: first.task.id }), null);
+      await assert.rejects(() => recoverTask(1, key, { ...key, title: "changed" }), /同一提交/);
+      const interrupted = { ...key, requestId: randomUUID(), actions: [key.actions[0], key.actions[0]] };
+      const header = { ...first.task, total: 2, id: randomUUID(), requestId: interrupted.requestId };
+      await recordAdmission(header, 1, interrupted, []);
+      const recovered = (await admin.enqueueTask(interrupted)).task;
+      assert.equal(recovered.id, header.id);
+      assert.equal(recovered.failed, 1);
+      assert.equal(recovered.cancelled, 1);
+      assert.match(recovered.results[0].error, /未知/);
+      assert.equal((await admin.taskStatus({ids: [header.id]})).tasks[0].recovered, true);
+      assert.equal((await admin.taskLookup({requestId: header.requestId})).task.id, header.id);
+      assert.doesNotMatch(JSON.stringify(await runtime.queryRaw("SELECT payload FROM rule_task_receipts")), /NEVER-RETAIN|sid-2|targetIp|"actions"/);
+
       const create = { hostId: 1, name: "queued-create", forwardType: "iptables", protocol: "tcp", sourcePort: 16200, targetIp: "203.0.113.20", targetPort: 443 };
       const created = await enqueue(admin, [action("create", create), action("create", { ...create, name: "skipped" }, "skip"), action("create", { ...create, name: "random" }, "auto")]);
       const createdResult = await finish(1, created.task.id);
@@ -81,6 +99,7 @@ test("queued rules use live sessions and original CRUD authorization, validation
       await revokeAuthSession(3, "sid-3", "browser");
       const revokedResult = await finish(3, revoked.task.id);
       assert.deepEqual([revokedResult.failed, revokedResult.cancelled], [1, 1]);
+      assert.deepEqual((await recoverTask(3, { id: revoked.task.id })).results, revokedResult.results);
       assert.match(revokedResult.results[0].error, /失效/);
 
       const formerAdmin = await caller(4);

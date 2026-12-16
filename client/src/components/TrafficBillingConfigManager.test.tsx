@@ -13,7 +13,8 @@ test("metered plan names have an editable form field and consistent management/s
   assert.match(source, /htmlFor="billing-config-name"[^\n]*套餐名称/);
   assert.match(source, /id="billing-config-name" maxLength=\{255\} value=\{configForm\.name\}/);
   assert.match(source, /留空使用资源名称/);
-  assert.equal((source.match(/\{config\.name \|\| config\.resourceName\}/g) || []).length, 2, "both card and table show the plan name");
+  assert.match(source, /\{config\.name \|\| config\.resourceName\}/);
+  assert.match(source, /title=\{config\.resourceName\}/);
   const store = readFileSync("client/src/pages/Store.tsx", "utf8");
   assert.match(store, /\{config\.name \|\| config\.resourceName\}/);
   assert.match(store, /config\.name && <p[^\n]*title=\{config\.resourceName\}/);

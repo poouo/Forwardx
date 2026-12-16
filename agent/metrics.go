@@ -1474,7 +1474,7 @@ func trafficCollectBackoffInterval(base time.Duration, elapsed time.Duration) ti
 
 func collectTCPing(cfg Config, ruleProbes []ruleLatencyProbe, probes []tunnelProbe, groupProbes []forwardGroupProbe, serviceProbes []hostProbeServiceProbe, force bool, startActionEpoch uint64, startedWithActionsPending bool, servicesOnly bool) {
 	ruleTasks := []tcpingTask{}
-	if !servicesOnly {
+	if !servicesOnly && !startedWithActionsPending {
 		for _, state := range readLocalRuleStates() {
 			if task, ok := buildRuleLatencyProbeTask(state); ok {
 				ruleTasks = append(ruleTasks, task)
@@ -1645,7 +1645,14 @@ func filterRuntimeProbeResultsAfterActions(startActionEpoch uint64, startedWithA
 		// Keep one retry so the probe is rerun after the new runtime is ready.
 		retainForcedTCPingRequest()
 	}
-	return nil, nil, nil, services
+	// Entry self-checks and independent China probes do not use rule listeners.
+	var independent []map[string]any
+	for _, row := range forwardGroups {
+		if row["probeType"] == "entry" || row["probeType"] == "china" {
+			independent = append(independent, row)
+		}
+	}
+	return nil, nil, independent, services
 }
 
 func buildTunnelProbeTasks(probes []tunnelProbe) []tcpingTask {
@@ -1747,8 +1754,19 @@ func scheduleTCPingCollectionMode(cfg Config, ruleProbes []ruleLatencyProbe, pro
 	startActionEpoch := runtimeActionEpoch.Load()
 	startedWithActionsPending := atomic.LoadInt64(&actionPendingCount) > 0
 	if startedWithActionsPending && (len(ruleProbes) > 0 || len(probes) > 0 || len(groupProbes) > 0) {
-		logVerbosef("tcping collect deferred while runtime actions are pending=%d", atomic.LoadInt64(&actionPendingCount))
-		return false
+		var independent []forwardGroupProbe
+		for _, probe := range groupProbes {
+			if probe.ProbeType == "entry" || probe.ProbeType == "china" {
+				independent = append(independent, probe)
+			}
+		}
+		if len(independent) == 0 && len(serviceProbes) == 0 {
+			return false
+		}
+		if force {
+			retainForcedTCPingRequest()
+		}
+		ruleProbes, probes, groupProbes, force = nil, nil, independent, false
 	}
 	if !atomic.CompareAndSwapInt32(&tcpingCollectRunning, 0, 1) {
 		logVerbosef("tcping collect skip because previous run is still active")
@@ -1771,7 +1789,7 @@ func scheduleTCPingCollectionMode(cfg Config, ruleProbes []ruleLatencyProbe, pro
 
 func finishTCPingCollection() {
 	atomic.StoreInt32(&tcpingCollectRunning, 0)
-	if agentMetricsForceTCPing.Load() {
+	if agentMetricsForceTCPing.Load() && atomic.LoadInt64(&actionPendingCount) == 0 {
 		wakeAgentMetricsScheduler()
 	}
 }

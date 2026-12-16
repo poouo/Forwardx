@@ -2,7 +2,6 @@
 @import "tw-animate-css";
 @import "./styles/globe.css";
 @import "./styles/theme-views.css";
-@import "./styles/topology.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -1653,3 +1652,19 @@
   background: none;
   padding: 0;
 }
+
+/* Consistent selection and keyboard feedback for the three view switchers. */
+.panel-view-switch {
+  padding: 3px;
+  gap: 2px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--muted) 70%, transparent);
+}
+.panel-view-switch button { border-radius: 8px; color: var(--muted-foreground); }
+.panel-view-switch button.rounded-none { border-radius: 8px; }
+.panel-view-switch button[aria-pressed="true"] {
+  color: var(--primary);
+  background: var(--card);
+  box-shadow: 0 1px 5px #0718291c, inset 0 0 0 1px var(--border);
+}
+.panel-view-switch button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }

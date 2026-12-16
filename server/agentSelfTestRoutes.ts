@@ -1,6 +1,7 @@
+import { pendingRuleSelfTest } from "./pendingRuleSelfTest";
 import { Router, Request, Response } from "express";
 import * as db from "./db";
-import { buildMetaAgentSelfTestPayload, buildRuleAgentSelfTestPayload, parseSelfTestMeta } from "./agentRouteUtils";
+import { buildMetaAgentSelfTestPayload, parseSelfTestMeta } from "./agentRouteUtils";
 import { recordTunnelHopTestResult } from "./tunnelHopTestState";
 import { recordHopTestResult } from "./hopTestState";
 import { appendPanelLog } from "./_core/panelLogger";
@@ -29,10 +30,6 @@ import { FORWARD_TUNNEL_LATENCY_WAIT_MS } from "./selfTestTiming";
 import { settleManualTunnelProbeBatch } from "./tunnelManualProbe";
 import { settleManualForwardChainBatch } from "./forwardChainManualProbe";
 import { settleRuleTunnelProbeBatch } from "./ruleTunnelManualProbe";
-
-async function resolveSelfTestTarget(rule: any) {
-  return rule?.targetIp;
-}
 
 function tunnelSeriesKey(value: unknown, fallback: string) {
   const key = String(value || fallback).trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
@@ -553,10 +550,8 @@ agentRouter.post("/api/agent/selftest-pull", async (req: Request, res: Response)
         selfTests.push(metaSelfTest);
         continue;
       }
-      const rule = await db.getForwardRuleById(t.ruleId);
-      if (!rule) continue;
-      const targetIp = await resolveSelfTestTarget(rule);
-      selfTests.push(buildRuleAgentSelfTestPayload(t, rule, targetIp));
+      const payload = await pendingRuleSelfTest(t);
+      if (payload) selfTests.push(payload);
     }
     res.json({ success: true, selfTests });
   } catch (error) {

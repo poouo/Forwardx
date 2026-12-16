@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-test("host options fall back to the full-row query on a legacy hosts schema", () => {
+test("host options only fall back for missing columns and keep the host scope", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-host-options-"));
   const databasePath = path.join(directory, "panel.db");
   const script = String.raw`
@@ -30,6 +30,16 @@ test("host options fall back to the full-row query on a legacy hosts schema", ()
         [1, "Legacy host", "192.0.2.10", "192.0.2.10", "secret-agent-token", 1, 1, Math.floor(Date.now() / 1000)],
       );
 
+      const db = await runtime.getDb();
+      const select = db.select;
+      const busy = new Error("query failed", { cause: Object.assign(new Error("busy"), { code: "SQLITE_BUSY" }) });
+      db.select = () => { throw busy; };
+      try {
+        await assert.rejects(hosts.getHostOptions(), error => error === busy);
+      } finally {
+        db.select = select;
+      }
+
       // Simulate a deployment that did not apply the later geo columns.
       for (const column of [
         "ipv4",
@@ -44,6 +54,8 @@ test("host options fall back to the full-row query on a legacy hosts schema", ()
       assert.equal(options[0].name, "Legacy host");
       assert.equal(options[0].isOnline, true);
       assert.equal(options[0].agentToken, undefined);
+      assert.deepEqual(await hosts.getHostOptions(2, []), []);
+      assert.deepEqual((await hosts.getHostOptions(2, [1])).map(host => Number(host.id)), [1]);
     } finally {
       await runtime.closeDatabase().catch(() => undefined);
     }

@@ -114,13 +114,14 @@ function createGlobe(element: HTMLDivElement, labels: HTMLDivElement, tooltip: H
     fragmentShader: `uniform vec3 tint; uniform float opacity;
       varying vec3 direction; varying vec3 normalView;
       void main() {
-        float rim = pow(clamp(1.0 - abs(dot(normalize(normalView), normalize(direction))), 0.0, 1.0), 3.0);
+        float edge = abs(dot(normalize(normalView), normalize(direction)));
+        float rim = pow(smoothstep(0.0, 0.345, edge), 2.0);
         gl_FragColor = vec4(tint, rim * opacity);
         #include <colorspace_fragment>
       }`,
   });
   const glow = new Mesh(geometry, atmosphere);
-  glow.scale.setScalar(1.028);
+  glow.scale.setScalar(1.06);
   scene.add(new Mesh(geometry, surface), water, glow, new HemisphereLight(0xf1f8ff, 0xa8bed6, 1.35));
   const keyLight = new DirectionalLight(0xf1f8ff, 1.25);
   scene.add(keyLight, camera);
@@ -273,14 +274,23 @@ function createGlobe(element: HTMLDivElement, labels: HTMLDivElement, tooltip: H
     }
     renderer.render(scene, camera);
 
+    const occupied: Array<{ x: number; y: number }> = [];
     for (const item of labelItems) {
       projectedRay.origin.copy(camera.position);
       projectedRay.direction.copy(item.position).sub(camera.position).normalize();
       const intersection = projectedRay.intersectSphere(globe, hitPoint);
       projected.copy(item.position).project(camera);
       const occluded = intersection && camera.position.distanceToSquared(intersection) < camera.position.distanceToSquared(item.position);
-      item.element.hidden = !!occluded || Math.abs(projected.x) > 1 || Math.abs(projected.y) > 1;
-      if (!item.element.hidden) item.element.style.transform = `translate(${(projected.x + 1) * width / 2}px, ${(1 - projected.y) * height / 2}px)`;
+      const x = (projected.x + 1) * width / 2;
+      const y = (1 - projected.y) * height / 2;
+      // Resolve labels in stable order without measuring DOM on every animation frame.
+      const hidden = !!occluded || x < 64 || x > width - 64 || y < 16 || y > height - 62
+        || occupied.some(other => Math.abs(other.x - x) < 142 && Math.abs(other.y - y) < 30);
+      if (item.element.hidden !== hidden) item.element.hidden = hidden;
+      if (!hidden) {
+        occupied.push({ x, y });
+        item.element.style.transform = `translate(${x}px, ${y}px)`;
+      }
     }
     if (cameraMove || controls.autoRotate || countryMoving || (animated && (cameraChanged || rings || lines.some(({ line }) => line.flowMs)))) requestRender();
   }
@@ -451,12 +461,12 @@ function createGlobe(element: HTMLDivElement, labels: HTMLDivElement, tooltip: H
       }
       countryFill.set(primary).lerp(new Color(dark ? "#428bd0" : "#3583c5"), 0.64);
       countryBorder.set(primary).lerp(new Color(dark ? "#aae2ff" : "#1b5685"), 0.72);
-      landColor.set(dark ? "#294760" : "#bdcfdf");
+      landColor.set(dark ? "#164568" : "#195276");
       texture?.dispose();
       texture = drawGlobeSurface(countries, highlighted, primary, dark, renderer.capabilities.maxTextureSize);
       if (texture) texture.anisotropy = Math.min(12, renderer.capabilities.getMaxAnisotropy());
       surface.map = texture;
-      surface.color.set(texture ? "#ffffff" : dark ? "#1b344b" : "#c8daea");
+      surface.color.set(texture ? "#ffffff" : "#123453");
       surface.needsUpdate = true;
       const hasCountries = countries.length > 0;
       if (waterTheme?.dark !== dark || waterTheme.hasCountries !== hasCountries) {
@@ -472,8 +482,8 @@ function createGlobe(element: HTMLDivElement, labels: HTMLDivElement, tooltip: H
       borderEdges = Array.from(countryBorderEdges(countries, highlighted), edge => ({ edge, positions: globeEdgePositions(edge) }));
       const sizes = [0, 0];
       for (const { edge, positions } of borderEdges) sizes[Number(edge.highlighted)] += positions.length;
-      borderMaterials[0].color.set(dark ? "#6785a0" : "#58758d");
-      borderMaterials[1].color.set(dark ? "#7fbbfa" : "#2f597e").lerp(new Color(primary), 0.28);
+      borderMaterials[0].color.set(dark ? "#397aa1" : "#4690b7");
+      borderMaterials[1].color.set("#86f2ff").lerp(new Color(primary), 0.12);
       borderLines = borderMaterials.map((material, index) => {
         const geometry = new LineSegmentsGeometry().setPositions(new Float32Array(sizes[index]));
         (geometry.getAttribute("instanceStart") as InterleavedBufferAttribute).data.setUsage(DynamicDrawUsage);
@@ -484,8 +494,8 @@ function createGlobe(element: HTMLDivElement, labels: HTMLDivElement, tooltip: H
         return mesh;
       });
       refreshBorders = true;
-      atmosphere.uniforms.tint.value.set(primary);
-      atmosphere.uniforms.opacity.value = dark ? 0.45 : 0.16;
+      atmosphere.uniforms.tint.value.set("#36d3ff").lerp(new Color(primary), 0.1);
+      atmosphere.uniforms.opacity.value = dark ? 0.72 : 0.66;
       requestRender();
     },
     setMarkers(next: GlobeMarker[], nextLabels: GlobeLabel[]) {

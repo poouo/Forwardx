@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { t } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { HistoryDaySelector } from "@/components/HistoryDaySelector";
@@ -21,8 +22,9 @@ function timeLabel(seconds: number) {
   return new Date(seconds * 1000).toLocaleTimeString(undefined, { hour12: false });
 }
 
-export function HostAvailabilityHistory({ days, summaries = [], selectedDay, onSelect, detail, loading, error, detailLoading, detailError }: {
+export function HostAvailabilityHistory({ days, pager, summaries = [], selectedDay, onSelect, detail, loading, error, detailLoading, detailError }: {
   days: ReturnType<typeof latencyHistoryDays>;
+  pager?: { page: number; pageCount: number; firstAvailable: number; goToPage: (page: number) => void };
   summaries?: AvailabilityDay[];
   selectedDay: string | null;
   onSelect: (date: string) => void;
@@ -52,11 +54,24 @@ export function HostAvailabilityHistory({ days, summaries = [], selectedDay, onS
   }, [detail, selected, summary]);
   return <section className="space-y-2" aria-label={t("主机在线稳定性")}>
     <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
-      <span className="font-medium">{t("主机在线稳定性")}</span>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="font-medium">{t("主机在线稳定性")}</span>
+        {pager && pager.pageCount > 1 && <div className="flex items-center gap-1">
+          <Button size="icon" variant="outline" className="h-8 w-8 sm:h-7 sm:w-7" aria-label={t("上一页")} title={t("上一页")}
+            disabled={pager.page + 1 >= pager.pageCount} onClick={() => pager.goToPage(pager.page + 1)}><ChevronLeft className="h-4 w-4" /></Button>
+          <span aria-live="polite" className="px-1 tabular-nums">{days[pager.firstAvailable].label} – {days[days.length - 1].label}</span>
+          <Button size="icon" variant="outline" className="h-8 w-8 sm:h-7 sm:w-7" aria-label={t("下一页")} title={t("下一页")}
+            disabled={!pager.page} onClick={() => pager.goToPage(pager.page - 1)}><ChevronRight className="h-4 w-4" /></Button>
+        </div>}
+      </div>
       <span className="text-muted-foreground">{t("在线率：绿 ≥99.9% · 黄 ≥99% · 红 <99%")}</span>
     </div>
     <HistoryDaySelector selectedDay={selectedDay} onSelect={onSelect} ariaLabel={t("在线历史日期")}
-      items={days.map((day) => {
+      items={days.map((day, index) => {
+        if (index < (pager?.firstAvailable ?? 0)) {
+          const label = t("超出保留范围");
+          return { date: day.date, disabled: true, health: "none" as const, label, tooltip: <p>{day.date} · {label}</p> };
+        }
         const value = byDate.get(day.date);
         const health = loading || error ? "none" : availabilityHealth(value);
         const partial = !!value?.observedSeconds && value.unknownSeconds > 0;

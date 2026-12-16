@@ -48,11 +48,13 @@ export function LatencyTimeRangeSelect({
   onChange,
   className,
   daySelected = false,
+  maxHours = Infinity,
 }: {
   value: LatencyTimeRangeHours;
   onChange: (value: LatencyTimeRangeHours) => void;
   className?: string;
   daySelected?: boolean;
+  maxHours?: number;
 }) {
   return (
     <Select
@@ -67,7 +69,7 @@ export function LatencyTimeRangeSelect({
       </SelectTrigger>
       <SelectContent align="end">
         {daySelected && <SelectItem value="day" disabled>{t("按天")}</SelectItem>}
-        {LATENCY_TIME_RANGE_OPTIONS.map((option) => (
+        {LATENCY_TIME_RANGE_OPTIONS.filter(option => option.hours <= maxHours).map((option) => (
           <SelectItem key={option.value} value={option.value}>
             {option.label}
           </SelectItem>

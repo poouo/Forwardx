@@ -23,6 +23,18 @@ export type TableDef = {
   indexes?: string[][];
 };
 
+// Retired settings had no runtime effect. Never drop unrecognized user columns.
+export const retiredColumns = new Map<string, readonly string[]>([
+  ["forward_rules", ["zeroCopy"]],
+  ["forward_groups", ["zeroCopy"]],
+  ["tunnels", ["trafficPaddingEnabled", "trafficPaddingRatio", "trafficPaddingMaxMbps"]],
+]);
+
+function retiredColumnStatements(kind: SchemaKind, table: string, existing: { has(name: string): boolean }) {
+  return (retiredColumns.get(table) ?? []).filter(name => existing.has(name)).map(name =>
+    `ALTER TABLE ${quote(kind, table)} DROP COLUMN ${kind === "postgresql" ? "IF EXISTS " : ""}${quote(kind, name)}`);
+}
+
 const c = (name: string, type: ColumnType, opts: Omit<ColumnDef, "name" | "type"> = {}): ColumnDef => ({ name, type, ...opts });
 
 export const MIGRATION_TABLES = [
@@ -59,6 +71,7 @@ export const MIGRATION_TABLES = [
   "forward_group_latency_stats",
   "host_probe_services",
   "host_probe_service_stats",
+  "host_probe_service_blocks",
   "ip_geo_cache",
   "agent_tokens",
   "tcping_stats",
@@ -153,6 +166,12 @@ async function backfillPostgresqlLastAutoTrafficReset(pool: pg.Pool) {
 }
 
 const tables: TableDef[] = [
+  // Local execution receipts are deliberately excluded from panel transfers.
+  { name: "rule_task_receipts", columns: [
+    c("id", "id"), c("owner", "int", { notNull: true }), c("task", "varchar", { length: 36, notNull: true }),
+    c("request", "varchar", { length: 64, notNull: true }), c("seq", "int", { notNull: true }),
+    c("payload", "longtext", { notNull: true }), c("recorded", "bigint", { notNull: true }),
+  ], unique: [["owner","request","seq"]], indexes: [["owner","task","seq"],["recorded"]] },
   { name: "resource_traffic_baselines", columns: [
     c("id", "id"), c("groupId", "int", { notNull: true }), c("ruleId", "int", { notNull: true }), c("hostId", "int", { notNull: true }),
     c("bytesIn", "bigint", { notNull: true, default: 0 }), c("bytesOut", "bigint", { notNull: true, default: 0 }),
@@ -264,6 +283,7 @@ const tables: TableDef[] = [
       c("discordAnnouncementSubscribed", "bool", { notNull: true, default: false }),
       c("supportTicketNotificationSubscribed", "bool", { notNull: true, default: true }),
       c("animationsEnabled", "bool", { notNull: true, default: true }),
+      c("animationLevel", "text"),
       c("ruleTableLayout", "text"),
       c("hostTableLayout", "text"),
       c("discordBindCode", "varchar", { length: 64 }), c("discordBindCodeExpiresAt", "epoch"),
@@ -305,6 +325,14 @@ const tables: TableDef[] = [
       c("agentLastReceivedHash", "varchar", { length: 64 }), c("agentLastAppliedHash", "varchar", { length: 64 }),
       c("agentRecoveryStartedAt", "epoch"), c("agentRecoveryCompletedAt", "epoch"),
       c("agentRecoveryExpected", "int", { notNull: true, default: 0 }), c("agentRecoveryReady", "int", { notNull: true, default: 0 }),
+      c("agentUpgradeId", "text"),
+      c("agentUpgradeState", "text"),
+      c("agentUpgradeAfter", "text"),
+      c("agentUpgradeFinishedAt", "epoch"),
+      c("agentRecoveryProgressAt", "epoch"),
+      c("agentPendingActions", "int"),
+      c("agentReadyRules", "int"),
+      c("agentExpectedRules", "int"),
       c("agentUpgradeRequested", "bool", { notNull: true, default: false }),
       c("agentUpgradeTargetVersion", "text"), c("agentUpgradeReleaseVersion", "text"), c("agentUpgradeRequestedAt", "epoch"), c("purchasedAt", "epoch"), c("stoppedAt", "epoch"),
       c("renewalCostCents", "bigint"), c("renewalCurrency", "varchar", { length: 3 }),
@@ -395,10 +423,11 @@ const tables: TableDef[] = [
       c("telegramErrorNotifyEnabled", "bool", { notNull: true, default: false }),
       c("blockHttp", "bool", { notNull: true, default: false }), c("blockSocks", "bool", { notNull: true, default: false }),
       c("blockTls", "bool", { notNull: true, default: false }),
+      c("listenFamily", "text"), c("targetFamily", "text"),
       c("proxyProtocolReceive", "bool", { notNull: true, default: false }), c("proxyProtocolSend", "bool", { notNull: true, default: false }),
       c("proxyProtocolExitReceive", "bool", { notNull: true, default: false }), c("proxyProtocolExitSend", "bool", { notNull: true, default: false }),
       c("proxyProtocolVersion", "int", { notNull: true, default: 1 }),
-      c("tcpFastOpen", "bool", { notNull: true, default: false }), c("zeroCopy", "bool", { notNull: true, default: false }),
+      c("tcpFastOpen", "bool", { notNull: true, default: false }),
       c("udpOverTcp", "bool", { notNull: true, default: false }),
       c("udpOverTcpPort", "int"),
       c("protocolBlockReason", "text"), c("isEnabled", "bool", { notNull: true, default: true }),
@@ -426,10 +455,11 @@ const tables: TableDef[] = [
       c("protocol", "varchar", { length: 16, notNull: true, default: "both" }), c("targetIp", "text", { notNull: true }),
       c("targetPort", "int", { notNull: true, default: 1 }), c("rateLimitMbps", "int", { notNull: true, default: 0 }),
       c("trafficMultiplier", "int", { notNull: true, default: 100 }),
+      c("listenFamily", "text"), c("targetFamily", "text"),
       c("proxyProtocolReceive", "bool", { notNull: true, default: false }), c("proxyProtocolSend", "bool", { notNull: true, default: false }),
       c("proxyProtocolExitReceive", "bool", { notNull: true, default: false }), c("proxyProtocolExitSend", "bool", { notNull: true, default: false }),
       c("proxyProtocolVersion", "int", { notNull: true, default: 1 }),
-      c("tcpFastOpen", "bool", { notNull: true, default: false }), c("zeroCopy", "bool", { notNull: true, default: false }),
+      c("tcpFastOpen", "bool", { notNull: true, default: false }),
       c("udpOverTcp", "bool", { notNull: true, default: false }), c("udpOverTcpPort", "int"),
       c("failoverEnabled", "bool", { notNull: true, default: false }), c("failoverTargets", "text"),
       c("failoverStrategy", "varchar", { length: 32, notNull: true, default: "fallback" }),
@@ -483,10 +513,6 @@ const tables: TableDef[] = [
       c("secret", "text"), c("listenPort", "int", { notNull: true }), c("mimicPort", "int", { notNull: true, default: 0 }),
       c("rateLimitMbps", "int", { notNull: true, default: 0 }),
       c("trafficMultiplier", "int", { notNull: true, default: 100 }),
-      // Legacy columns retained for migration compatibility; runtime ignores them.
-      c("trafficPaddingEnabled", "bool", { notNull: true, default: false }),
-      c("trafficPaddingRatio", "int", { notNull: true, default: 0 }),
-      c("trafficPaddingMaxMbps", "int", { notNull: true, default: 0 }),
       c("portRangeStart", "int"), c("portRangeEnd", "int"),
       c("networkType", "varchar", { length: 32, notNull: true, default: "public" }), c("connectHost", "text"),
       c("proxyProtocolReceive", "bool", { notNull: true, default: false }), c("proxyProtocolSend", "bool", { notNull: true, default: false }),
@@ -517,6 +543,10 @@ const tables: TableDef[] = [
   { name: "tunnel_latency_stats", columns: [c("id", "id"), c("tunnelId", "int", { notNull: true }), c("seriesKey", "varchar", { length: 64 }), c("seriesLabel", "text"), c("latencyMs", "int"), c("isTimeout", "bool", { notNull: true, default: false }), c("probeCount", "int", { notNull: true, default: 1 }), c("probeSuccesses", "int", { notNull: true, default: 0 }), c("recordedAt", "epoch", { notNull: true, default: "now" })], indexes: [["tunnelId", "recordedAt"], ["tunnelId", "seriesKey", "recordedAt"], ["recordedAt", "tunnelId"]] },
   { name: "forward_group_latency_stats", columns: [c("id", "id"), c("groupId", "int", { notNull: true }), c("latencyMs", "int"), c("isTimeout", "bool", { notNull: true, default: false }), c("probeCount", "int", { notNull: true, default: 1 }), c("probeSuccesses", "int", { notNull: true, default: 0 }), c("recordedAt", "epoch", { notNull: true, default: "now" })], indexes: [["groupId", "recordedAt"], ["recordedAt", "groupId"]] },
   { name: "host_probe_services", columns: [c("id", "id"), c("name", "text", { notNull: true }), c("method", "varchar", { length: 16, notNull: true, default: "tcping" }), c("targetIp", "text", { notNull: true }), c("targetPort", "int"), c("targetUrl", "text"), c("timeoutSeconds", "int", { notNull: true, default: 5 }), c("expectedStatus", "int", { notNull: true, default: 200 }), c("hostScope", "varchar", { length: 16, notNull: true, default: "all" }), c("hostIds", "text"), c("excludeHostIds", "text"), c("intervalSeconds", "int", { notNull: true, default: 30 }), c("isEnabled", "bool", { notNull: true, default: true }), c("sortOrder", "int", { notNull: true, default: 0 }), c("userId", "int", { notNull: true }), c("createdAt", "epoch", { notNull: true, default: "now" }), c("updatedAt", "epoch", { notNull: true, default: "now" })], indexes: [["userId", "sortOrder"], ["userId", "createdAt"], ["isEnabled"], ["hostScope"]] },
+  { name: "host_probe_service_blocks", columns: [
+    c("id", "id"), c("serviceId", "int", { notNull: true }), c("hostId", "int", { notNull: true }),
+    c("recordedAt", "epoch", { notNull: true }), c("endAt", "epoch", { notNull: true }), c("payload", "longtext", { notNull: true }),
+  ], indexes: [["hostId", "endAt"], ["serviceId", "endAt"], ["endAt", "id"]] },
   { name: "host_probe_service_stats", columns: [c("id", "id"), c("serviceId", "int", { notNull: true }), c("hostId", "int", { notNull: true }), c("latencyMs", "int"), c("isTimeout", "bool", { notNull: true, default: false }), c("probeCount", "int", { notNull: true, default: 1 }), c("probeSuccesses", "int", { notNull: true, default: 0 }), c("recordedAt", "epoch", { notNull: true, default: "now" })], indexes: [["serviceId", "recordedAt"], ["hostId", "recordedAt"], ["recordedAt", "serviceId"], ["serviceId", "hostId", "recordedAt"], ["serviceId", "id"], ["serviceId", "hostId", "id"]] },
   { name: "ip_geo_cache", columns: [c("id", "id"), c("address", "varchar", { length: 253, notNull: true }), c("resolvedAddress", "varchar", { length: 64, notNull: true }), c("geoCountryCode", "varchar", { length: 8, notNull: true }), c("geoCountryName", "text"), c("geoRegion", "text"), c("geoEmoji", "varchar", { length: 16 }), c("geoLatitudeMicro", "int"), c("geoLongitudeMicro", "int"), c("provider", "varchar", { length: 32, notNull: true, default: "ipapi.co" }), c("fetchedAt", "epoch", { notNull: true, default: "now" }), c("expiresAt", "epoch", { notNull: true })], unique: [["address"]], indexes: [["resolvedAddress"], ["expiresAt"]] },
   { name: "agent_tokens", columns: [c("id", "id"), c("token", "text", { notNull: true }), c("discoveryRegistrationId", "varchar", { length: 64 }), c("firstOnlineAt", "epoch"), c("hostId", "int"), c("description", "text"), c("registrationMode", "varchar", { length: 16, notNull: true, default: "single" }), c("maxRegistrations", "int", { notNull: true, default: 1 }), c("registrationExpiresAt", "epoch"), c("usedRegistrations", "int", { notNull: true, default: 0 }), c("isUsed", "bool", { notNull: true, default: false }), c("sortOrder", "int", { notNull: true, default: 0 }), c("userId", "int", { notNull: true }), c("createdAt", "epoch", { notNull: true, default: "now" })], unique: [["token"], ["discoveryRegistrationId"]], indexes: [["userId"], ["userId", "sortOrder"]] },
@@ -671,7 +701,7 @@ async function mysqlSchemaQuery(pool: Pool, sql: string, context: string, duplic
     const errno = Number((error as { errno?: unknown })?.errno);
     // Concurrent initializers may have already added this exact column/index.
     // Permission, data, storage and lock errors must fail initialization.
-    if (duplicateCode && (code === duplicateCode || errno === (duplicateCode === "ER_DUP_FIELDNAME" ? 1060 : 1061))) return;
+    if (duplicateCode && (code === duplicateCode || errno === (duplicateCode === "ER_DUP_FIELDNAME" ? 1060 : duplicateCode === "ER_DUP_KEYNAME" ? 1061 : 1091))) return;
     console.error(`[DatabaseSchema] MySQL migration failed ${context} code=${/^[A-Z0-9_]+$/.test(code) ? code : "UNKNOWN"}`);
     throw error;
   }
@@ -697,6 +727,9 @@ async function ensureMysqlSchema(pool: Pool) {
     );
     const columnResult = await mysqlSchemaQuery(pool, `SHOW COLUMNS FROM ${quote("mysql", table.name)}`, `operation=inspect-columns table=${table.name}`);
     const existingColumns = new Map((columnResult![0] as Array<{ Field: string; Type: string }>).map(row => [row.Field, row.Type]));
+    for (const sql of retiredColumnStatements("mysql", table.name, existingColumns)) {
+      await mysqlSchemaQuery(pool, sql, "operation=drop-retired-column table=" + table.name, "ER_CANT_DROP_FIELD_OR_KEY");
+    }
     const indexResult = await mysqlSchemaQuery(pool, `SHOW INDEX FROM ${quote("mysql", table.name)}`, `operation=inspect-indexes table=${table.name}`);
     const existingIndexes = new Set((indexResult![0] as Array<{ Key_name: string }>).map(row => row.Key_name));
     for (const column of table.columns) {
@@ -789,6 +822,9 @@ async function ensurePostgresqlSchema(pool: pg.Pool) {
       existingColumns.set(table.name, new Set((await readColumns([table.name])).map(row => row.column_name)));
       addedTables++;
     }
+    for (const sql of retiredColumnStatements("postgresql", table.name, existingColumns.get(table.name)!)) {
+      await pool.query(sql);
+    }
     for (const column of table.columns) {
       if (column.type === "id" || existingColumns.get(table.name)!.has(column.name)) continue;
       // IF NOT EXISTS handles a concurrent upgrade; permission, lock, data and
@@ -837,6 +873,7 @@ function ensureSqliteSchema(sqlite: Database.Database) {
         .map((column) => column.name),
     );
     const existingColumns = readColumnNames();
+    for (const sql of retiredColumnStatements("sqlite", table.name, existingColumns)) sqlite.exec(sql);
     for (const column of table.columns) {
       if (column.type === "id" || existingColumns.has(column.name)) continue;
       try {

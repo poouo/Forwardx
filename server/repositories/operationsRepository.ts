@@ -145,7 +145,15 @@ export async function getOperationsOverview(start: number, end: number, userId?:
   return { trend, rules, hosts, resources, users, current, since: coverage[0]?.since ?? null, events, availability };
 }
 
-export async function getOperationsSourceDetails(start: number, end: number, ip: string, userId?: number) {
+type SourceFilters={hostId?:number;ruleId?:number;family?:"ipv4"|"ipv6"};
+function sourceFilters(filters:SourceFilters,conditions:string[],params:any[]){
+ if(filters.hostId){conditions.push('s.'+q("hostId")+' = ?');params.push(filters.hostId)}
+ if(filters.ruleId){conditions.push('s.'+q("logicalRuleId")+' = ?');params.push(filters.ruleId)}
+ if(filters.family){conditions.push('s.'+q("ip")+(filters.family==="ipv6"?" LIKE ?":" NOT LIKE ?"));params.push("%:%")}
+}
+export async function getOperationsSourceDetails(start: number, end: number, ip: string, userId?: number,filters:SourceFilters={}) {
+  const conditions:string[]=[],params:any[]=[];
+  sourceFilters(filters,conditions,params);
   return queryRaw<any>(`SELECT s.${q("logicalRuleId")} AS ${q("ruleId")}, s.${q("hostId")},
     MAX(r.${q("name")}) AS ${q("ruleName")}, MAX(h.${q("name")}) AS ${q("hostName")}, MAX(u.${q("username")}) AS ${q("username")},
     CASE WHEN MIN(s.${q("userId")}) = MAX(s.${q("userId")}) THEN MAX(u.${q("displayRemark")}) END AS ${q("displayRemark")},
@@ -154,8 +162,9 @@ export async function getOperationsSourceDetails(start: number, end: number, ip:
     FROM ${q("operations_source_daily")} s LEFT JOIN ${q("forward_rules")} r ON r.${q("id")} = s.${q("logicalRuleId")}
     LEFT JOIN ${q("hosts")} h ON h.${q("id")} = s.${q("hostId")} LEFT JOIN ${q("users")} u ON u.${q("id")} = s.${q("userId")}
     WHERE s.${q("dayStart")} >= ? AND s.${q("dayStart")} < ? AND s.${q("ip")} = ?${userId === undefined ? "" : ` AND s.${q("userId")} = ?`}
+    ${conditions.length?" AND "+conditions.join(" AND "):""}
     GROUP BY s.${q("logicalRuleId")}, s.${q("hostId")} ORDER BY SUM(s.${q("bytesIn")} + s.${q("bytesOut")}) DESC LIMIT 100`,
-    userId === undefined ? [start, end, ip] : [start, end, ip, userId]);
+    userId === undefined ? [start, end, ip,...params] : [start, end, ip, userId,...params]);
 }
 
 function sourceGeoColumns() {
@@ -166,7 +175,7 @@ function sourceGeoJoin(ip: string) {
 }
 function geoParams() { const now = Math.floor(Date.now()/1000); return [now,SOURCE_GEO_VERSION,now]; }
 
-export async function getOperationsProvinceDetails(start: number, end: number, province: string, userId?: number, search = "") {
+export async function getOperationsProvinceDetails(start: number, end: number, province: string, userId?: number, search = "",filters:SourceFilters={}) {
   const {code:geoCode,region:geoRegion} = sourceGeoColumns();
   const aliases = provinceAliases(province);
   if (!aliases.length) return { ips: [], totals: null };
@@ -176,6 +185,7 @@ export async function getOperationsProvinceDetails(start: number, end: number, p
   const conditions = [`s.${q("dayStart")} >= ?`, `s.${q("dayStart")} < ?`, `(${geoCode} = 'CN' AND (${regionMatch})${special ? ` OR ${geoCode} = ?` : ""})`];
   const params: any[] = [...geoParams(),start,end,...aliases.map(alias=>`${alias.toLowerCase()}%`),...(special ? [special] : [])];
   if (userId !== undefined) { conditions.push(`s.${q("userId")} = ?`); params.push(userId); }
+  sourceFilters(filters,conditions,params);
   if (search) { conditions.push(`s.${q("ip")} LIKE ?`); params.push(`%${search.replace(/[%_\\]/g, "")}%`); }
   const from = `FROM ${q("operations_source_daily")} s ${sourceGeoJoin(`s.${q("ip")}`)} WHERE ${conditions.join(" AND ")}`;
   const sums = `SUM(s.${q("bytesIn")}) AS ${q("bytesIn")}, SUM(s.${q("bytesOut")}) AS ${q("bytesOut")}, SUM(s.${q("knownSamples")}) AS ${q("knownSamples")}, SUM(s.${q("unknownSamples")}) AS ${q("unknownSamples")}, COUNT(DISTINCT s.${q("logicalRuleId")}) AS ${q("rules")}, COUNT(DISTINCT s.${q("hostId")}) AS ${q("hosts")}, MAX(s.${q("lastSeen")}) AS ${q("lastSeen")}`;
@@ -186,11 +196,12 @@ export async function getOperationsProvinceDetails(start: number, end: number, p
   return {ips,totals:totals[0]};
 }
 
-export async function getOperationsSources(start: number, end: number, page: number, search: string, userId?: number, sort: OperationsSourceSort = "traffic") {
+export async function getOperationsSources(start: number, end: number, page: number, search: string, userId?: number, sort: OperationsSourceSort = "traffic",filters:SourceFilters={}) {
   const {code:geoCode,region:geoRegion} = sourceGeoColumns();
   const location = await resolveOperationsSourceGeo(start,end,userId,"",256,search);
   const params: any[] = [start, end], conditions = [`s.${q("dayStart")} >= ? AND s.${q("dayStart")} < ?`];
   if (userId !== undefined) { conditions.push(`s.${q("userId")} = ?`); params.push(userId); }
+  sourceFilters(filters,conditions,params);
   if (search) { conditions.push(`s.${q("ip")} LIKE ?`); params.push(`%${search.replace(/[%_\\]/g, "")}%`); }
   const where = conditions.join(" AND ");
   // Aggregate before joining geo cache, so multiple cache aliases cannot multiply traffic.
@@ -201,7 +212,7 @@ export async function getOperationsSources(start: number, end: number, page: num
   const hostScope = userId === undefined ? null : operationsHostScope(start, end, userId);
   const [ips, totals, geo, statuses, enabled, foreignIps] = await Promise.all([
     queryRaw<any>(`${aggregate} ORDER BY ${order}, s.${q("ip")} LIMIT ${OPERATIONS_SOURCE_PAGE_SIZE} OFFSET ${offset}`, params),
-    queryRaw<any>(`SELECT COUNT(DISTINCT s.${q("ip")} ) AS ${q("ips")}, SUM(s.${q("bytesIn")}) AS ${q("bytesIn")}, SUM(s.${q("bytesOut")}) AS ${q("bytesOut")} FROM ${q("operations_source_daily")} s WHERE ${where}`, params),
+    queryRaw<any>(`SELECT MAX(s.${q("lastSeen")}) AS ${q("sampledAt")},COUNT(DISTINCT s.${q("hostId")}) AS ${q("sampleHosts")},COUNT(DISTINCT s.${q("logicalRuleId")}) AS ${q("sampleRules")},COUNT(DISTINCT s.${q("ip")} ) AS ${q("ips")}, SUM(s.${q("bytesIn")}) AS ${q("bytesIn")}, SUM(s.${q("bytesOut")}) AS ${q("bytesOut")} FROM ${q("operations_source_daily")} s WHERE ${where}`, params),
     queryRaw<any>(`SELECT ${geoCode} AS ${q("geoCountryCode")}, ${geoRegion} AS ${q("geoRegion")}, COUNT(*) AS ${q("ips")}, SUM(a.${q("bytesIn")}) AS ${q("bytesIn")}, SUM(a.${q("bytesOut")}) AS ${q("bytesOut")}, SUM(a.${q("unknownSamples")}) AS ${q("unknownSamples")}, SUM(a.${q("knownSamples")}) AS ${q("knownSamples")} FROM (${aggregate}) a ${sourceGeoJoin(`a.${q("ip")}`)} GROUP BY ${geoCode}, ${geoRegion}`, [...params,...geoParams()]),
     queryRaw<any>(`SELECT s.${q("hostId")}, h.${q("name")}, s.${q("status")}, s.${q("lastSeen")} FROM ${q("operations_source_status")} s LEFT JOIN ${q("hosts")} h ON h.${q("id")} = s.${q("hostId")}${hostScope ? ` WHERE s.${q("hostId")} IN (${hostScope.sql})` : ""} ORDER BY s.${q("hostId")}`, hostScope?.params || []),
     sourceAnalyticsEnabled(),

@@ -1,3 +1,4 @@
+import { dbBool } from "./dbBoolean";
 /**
  * Database entrypoint.
  *
@@ -82,31 +83,6 @@ async function backfillTunnelProxyProtocolSplit() {
   console.log("[Database] Backfilled split PROXY Protocol settings for tunnel rules");
 }
 
-// The traffic-padding capability was removed from the runtime. Keep the
-// legacy columns for schema compatibility, but clear values left by older
-// releases once so a later rollback cannot unexpectedly re-enable it.
-async function clearLegacyTrafficPaddingOnce() {
-  const marker = "legacy-traffic-padding-disabled-v1";
-  if (await getSetting(marker)) return 0;
-  const q = quoteIdentifier;
-  const result = await executeRaw(
-    `UPDATE ${q("tunnels")}
-        SET ${q("trafficPaddingEnabled")} = ${boolLiteral(false)},
-            ${q("trafficPaddingRatio")} = 0,
-            ${q("trafficPaddingMaxMbps")} = 0
-      WHERE ${q("trafficPaddingEnabled")} = ${boolLiteral(true)}
-         OR ${q("trafficPaddingRatio")} <> 0
-         OR ${q("trafficPaddingMaxMbps")} <> 0`,
-  );
-  const cleared = rawAffectedRows(result);
-  await setSetting(marker, String(Math.floor(Date.now() / 1000)));
-  return cleared;
-}
-
-function databaseBool(value: unknown) {
-  return value === true || value === 1 || value === "1" || String(value).toLowerCase() === "true";
-}
-
 function normalizedRuntimeType(value: unknown) {
   return String(value || "").trim().toLowerCase();
 }
@@ -114,7 +90,7 @@ function normalizedRuntimeType(value: unknown) {
 function legacyRuntimeFieldDiffers(key: string, left: unknown, right: unknown) {
   if (key === "forwardType") return normalizedRuntimeType(left) !== normalizedRuntimeType(right);
   if (key === "proxyProtocolVersion") return Number(left || 0) !== Number(right || 0);
-  return databaseBool(left) !== databaseBool(right);
+  return dbBool(left) !== dbBool(right);
 }
 
 // v2.3.278 briefly applied failover group-level runtime settings to existing
@@ -156,7 +132,7 @@ export async function warnLegacyForwardGroupRuntimeInheritanceOnce() {
     ["failover"],
   );
   const affected = (rows as any[]).filter((row) => {
-    if (databaseBool(row.inheritanceEnabled)) return false;
+    if (dbBool(row.inheritanceEnabled)) return false;
     // Tunnel members intentionally derive their runtime tool/PROXY fields
     // from the tunnel, so a difference from the group is expected.
     if (Number(row.childTunnelId || 0) > 0) return false;
@@ -405,11 +381,6 @@ async function initializeDatabaseWithBudget() {
       return { configured: true, ready: true, hasAdmin: true } as const;
     }
     await runInitializationStep("schema", () => ensureDatabaseSchema());
-    await runInitializationStep("clear-legacy-traffic-padding", () => clearLegacyTrafficPaddingOnce().then((count) => {
-      if (count > 0) console.log(`[Database] Cleared legacy traffic padding settings count=${count}`);
-    }).catch((error) => {
-      console.warn("[Database] Legacy traffic padding cleanup skipped:", error instanceof Error ? error.message : String(error));
-    }));
     await runInitializationStep("refresh-pool-settings", () => refreshDatabasePoolSettings().catch((error) => {
       console.warn("[Database] Automatic pool sizing skipped:", error instanceof Error ? error.message : String(error));
     }));

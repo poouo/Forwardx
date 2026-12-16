@@ -16,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import DataSectionLoading from "@/components/DataSectionLoading";
@@ -136,6 +137,13 @@ export default function Subscriptions() {
     ? 0
     : Number(currentUserTraffic?.trafficLimit || 0) || quota.totalBytes;
 
+  const exhausted = effectiveTrafficLimit > 0 && Number(currentUserTraffic?.trafficUsed) >= effectiveTrafficLimit;
+  const refillOptions = exhausted ? activeSubscriptions.flatMap(sub => Number(sub.trafficLimit) > 0
+    ? (sub.trafficAddons || []).map((addon: any) => ({ sub, addon, key: `${sub.id}:${addon.id}` })) : []) : [];
+  const chooseAddon = (sub: any, addon: any) => {
+    setAddonQuantity("1");
+    setSelected({ sub, addon });
+  };
   const purchaseAddon = trpc.billing.purchaseTrafficAddonWithBalance.useMutation({
     onSuccess: () => {
       toast.success(translateText("附加流量已购买"));
@@ -288,6 +296,28 @@ export default function Subscriptions() {
           </div>
         )}
 
+        {!isLoading && exhausted && activeCount > 0 && (
+          <div className="flex flex-col gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 space-y-1">
+              <p className="text-sm font-semibold text-amber-700 dark:text-amber-400">{translateText("流量用尽")}</p>
+              <p className="text-xs text-muted-foreground">{refillOptions.length ? translateText("可单独购买本周期附加流量，无需续费套餐。") : translateText("暂无可购买的附加流量包")}</p>
+            </div>
+            {refillOptions.length > 0 && <Select value="" disabled={purchaseAddon.isPending} onValueChange={key => {
+              const option = refillOptions.find(item => item.key === key);
+              if (option) chooseAddon(option.sub, option.addon);
+            }}>
+              <SelectTrigger className="w-full bg-background sm:w-52" aria-label={translateText("购买附加流量")}>
+                <SelectValue placeholder={translateText("购买附加流量")} />
+              </SelectTrigger>
+              <SelectContent className="max-h-72 max-w-[90vw]">
+                {refillOptions.map(({ key, sub, addon }) => <SelectItem key={key} value={key}>
+                  {sub.planName} #{sub.id} · {bytes(addon.trafficBytes)} · {money(addon.priceCents)}
+                </SelectItem>)}
+              </SelectContent>
+            </Select>}
+          </div>
+        )}
+
         <SubscriptionStatusTabs value={subscriptionStatus} onChange={setSubscriptionStatus}>
         {isLoading && (
           <DataSectionLoading label={translateText("正在加载订阅数据")} />
@@ -391,7 +421,7 @@ export default function Subscriptions() {
                             type="button"
                             variant="outline"
                             className="h-9 min-w-0 justify-between gap-2 px-3 text-xs"
-                            onClick={() => { setAddonQuantity("1"); setSelected({ sub, addon }); }}
+                            onClick={() => chooseAddon(sub, addon)}
                             disabled={purchaseAddon.isPending}
                           >
                             <span className="font-medium">{bytes(addon.trafficBytes)}</span>

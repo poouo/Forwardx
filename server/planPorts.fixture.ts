@@ -4,11 +4,12 @@ import * as db from "./db";
 import { ensureDatabaseSchema } from "./dbSchema";
 import { plansRouter } from "./routers/plans";
 import { portsRulesRouter } from "./routers/rules.ports";
+import { canUseForwardRuleResource, clearLinkAccessScopeCache, getLinkAccessScope } from "./linkAccessView";
 
 await runtime.connectDatabase({ type: "sqlite", sqlite: { path: process.env.FORWARDX_TEST_DB! } });
 try {
   await ensureDatabaseSchema();
-  for (let id = 1; id <= 5; id++) await runtime.insertAndGetId("users", {
+  for (let id = 1; id <= 6; id++) await runtime.insertAndGetId("users", {
     id, username: `ports-user-${id}`, password: "test", role: id === 1 ? "admin" : "user", balanceCents: 10000,
   });
   for (const id of [1, 2]) await runtime.insertAndGetId("hosts", {
@@ -93,6 +94,40 @@ try {
   await assert.rejects(db.syncPlanSubscribers(groupPlan!.id), /套餐可用端口不足/);
   assert.equal((await db.getActiveUserSubscriptions(5))[0].portCount, 0);
   assert.deepEqual((await db.getUserForwardGroupPlanPortRange(5, 10))!.ranges, [{ start: 1, end: 65535 }]);
+
+  await runtime.insertAndGetId("forward_groups", { id: 11, userId: 1, name: "Replacement", groupMode: "port", targetIp: "0.0.0.0" });
+  await runtime.insertAndGetId("forward_group_members", { groupId: 11, memberType: "host", hostId: 2 });
+  const access = async () => {
+    clearLinkAccessScopeCache();
+    return getLinkAccessScope({ id: 5, role: "user" });
+  };
+  await admin.updateFields({ id: groupPlan!.id, forwardGroupIds: [11], portCount: 0, syncExistingSubscribers: false });
+  assert.equal(canUseForwardRuleResource({ forwardGroupId: 10 }, await access()), true);
+  assert.equal(canUseForwardRuleResource({ forwardGroupId: 11 }, await access()), false);
+  await admin.updateFields({ id: groupPlan!.id, forwardGroupIds: [11], syncExistingSubscribers: true });
+  assert.equal(canUseForwardRuleResource({ forwardGroupId: 10 }, await access()), false);
+  assert.equal(canUseForwardRuleResource({ forwardGroupId: 11 }, await access()), true);
+
+  const capped = await admin.create({ name: "Monthly", priceCents: 0, hostIds: [1], portCount: 0, trafficLimit: 1000,
+    trafficAddons: [{ trafficBytes: 500, priceCents: 100 }] });
+  const annual = await admin.assign({ userId: 6, planId: capped!.id, durationDays: 365 });
+  const subscription = await db.getUserSubscriptionById(annual.subscriptionId);
+  assert.equal((+new Date(subscription.expiresAt) - +new Date(subscription.startedAt)) / 86400000, 365);
+  assert.ok(+new Date(subscription.nextTrafficResetAt) < +new Date(subscription.expiresAt));
+  const exhausted = () => admin.subscriptionsPage({ status: "exhausted", page: 1, pageSize: 1 });
+  await runtime.executeRaw("UPDATE users SET trafficUsed = 1000 WHERE id IN (3,6)");
+  assert.equal((await exhausted()).totalItems, 1, "an unlimited account cannot exhaust traffic");
+  assert.equal((await exhausted()).items[0].userId, 6);
+  await db.purchaseTrafficAddonWithBalance(6, subscription.trafficAddons[0].id, annual.subscriptionId);
+  assert.equal((await exhausted()).totalItems, 0, "a top-up increases the account limit");
+  await admin.assign({ userId: 6, planId: capped!.id });
+  await runtime.executeRaw("UPDATE users SET trafficUsed = 1500 WHERE id = 6");
+  assert.equal((await exhausted()).totalItems, 0, "multiple subscriptions share a single quota");
+  await runtime.executeRaw("UPDATE users SET trafficUsed = 2501 WHERE id = 6");
+  assert.equal((await exhausted()).totalItems, 2);
+  assert.equal((await exhausted()).items.length, 1, "apply the filter before pagination");
+  await db.cancelUserSubscription(annual.subscriptionId);
+  assert.equal((await exhausted()).totalItems, 1);
 } finally {
   await runtime.closeDatabase();
 }

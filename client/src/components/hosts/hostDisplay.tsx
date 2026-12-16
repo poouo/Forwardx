@@ -90,8 +90,18 @@ export function isAgentVersionBehind(version: string | null | undefined, target:
   return compareVersions(version, target) < 0;
 }
 
+export function AgentUpgradeProgress({host}:{host:any}) {
+  if(!host.agentUpgradeId || host.agentUpgradeState==="cancelled") return null;
+  const state=host.agentUpgradeState;
+  const label=state==="waiting" ? translateText("等待上一入口恢复") : state==="timeout" || isAgentUpgradeTimedOut(host) ? translateText("超时未确认") : state==="rollback" ? translateText("已回退") : state==="confirmed" ? translateText("版本已确认") : translateText("升级中");
+  const progress=host.agentRecoveryProgressAt && new Date(host.agentRecoveryProgressAt)>=new Date(host.agentUpgradeRequestedAt);
+  return <span className="block basis-full break-words text-xs text-muted-foreground" title={host.agentUpgradeId}>{label} · v{host.agentUpgradeTargetVersion} · #{host.agentUpgradeId.slice(0,8)}
+    {progress && <span className="block">{translateText("规则 {0}/{1} · 待处理动作 {2}",[host.agentReadyRules,host.agentExpectedRules,host.agentPendingActions])} · {new Date(host.agentRecoveryProgressAt).toLocaleString()}</span>}
+  </span>;
+}
+
 export function isAgentUpgradeTimedOut(host: any) {
-  if (!host?.agentUpgradeRequested || !host.agentUpgradeRequestedAt) return false;
+  if (!host?.agentUpgradeRequested || host.agentUpgradeState==="waiting" || !host.agentUpgradeRequestedAt) return false;
   const requestedAt = new Date(host.agentUpgradeRequestedAt).getTime();
   return Number.isFinite(requestedAt) && Date.now() - requestedAt > AGENT_UPGRADE_TIMEOUT_MS;
 }

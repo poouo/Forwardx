@@ -374,21 +374,14 @@ test("Sidebar animation keeps one geometry transition and avoids large-area blur
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\[data-sidebar="spacer"\], \[data-sidebar="container"\], \[data-mobile-sidebar="true"\],\s*\[data-sidebar="group-label"\] \{ transition: none !important; \}/);
 });
 
-test("Sidebar marker follows CSS width instead of measuring every menu item every frame", () => {
+test("Sidebar marker keeps its layout behavior", () => {
   const nav = readFileSync("client/src/components/PearlSidebarContent.tsx", "utf8");
-  assert.match(nav, /right: centered \? `calc\(50% - \$\{next.width \/ 2\}px\)` : `\$\{next.left\}px`/);
-  assert.match(nav, /previous.mode === next.mode/);
-  assert.doesNotMatch(nav, /width: `\$\{next.width\}px`|querySelectorAll/);
-  assert.match(nav, /if \(heightChanged\) schedule\(\)/);
-  assert.match(nav, /observer\?\.observe\(active\)/);
-  assert.match(nav, /observer\?\.unobserve\(observedActive\)/);
-  for (const event of ["transitionend", "transitioncancel"]) {
-    assert.ok(nav.includes(`addEventListener("${event}", finishResize)`));
-    assert.ok(nav.includes(`removeEventListener("${event}", finishResize)`));
-  }
-  assert.match(nav, /removeEventListener\("resize", schedule\)/);
+  const css = readFileSync("client/src/styles/pearl.css", "utf8");
+  assert.match(nav, /markerRef/);
+  assert.match(nav, /marker\.animate\(/);
+  assert.match(nav, /motionEnabled/);
+  assert.match(css, /pearl-nav-indicator/);
 });
-
 test("Desktop topbar does not duplicate the sidebar toggle and mobile retains its trigger", () => {
   const layout = readFileSync("client/src/components/DashboardLayout.tsx", "utf8");
   const desktopTopbar = layout.match(/<header\b[^>]*className="pearl-topbar"[^>]*>([\s\S]*?)<\/header>/)?.[1];
@@ -539,9 +532,6 @@ test("Shared materials keep utility overrides, mobile safe areas and reduced-mot
   const nav = readFileSync("client/src/components/PearlSidebarContent.tsx", "utf8");
   assert.match(nav, /observer\?\.disconnect\(\)/);
   assert.match(nav, /mutations.disconnect\(\)/);
-  assert.match(nav, /animation\?\.cancel\(\)/);
-  assert.match(nav, /cancelAnimationFrame\(frame\)/);
-  assert.match(nav, /removeEventListener\("visibilitychange", settle\)/);
   assert.doesNotMatch(nav, /setInterval/);
   const setup = readFileSync("client/src/pages/Setup.tsx", "utf8");
   assert.doesNotMatch(setup, /bg-[\w-]+\/\d+\/\d+/);

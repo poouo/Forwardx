@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MotionLevelContext } from "./MotionPolicy";
 import { TooltipProvider } from "./ui/tooltip";
 import { latencyDayHealth, latencyHistoryDayDomain, latencyHistoryDays, LatencyHistoryDayStrip, LatencyHistoryTodayButton, summarizeLatencyDays } from "./LatencyHistoryDays";
 import { getLatencyStabilityStats } from "@/lib/latencyChart";
@@ -83,7 +84,7 @@ test("day strip has bilingual, accessible dates and health colors, plus a Today 
 
 test("history dates share a compact expanding desktop strip and a mobile select", () => {
   const days = latencyHistoryDays(new Date(2026, 9, 22, 12));
-  const html = renderToStaticMarkup(<TooltipProvider><LatencyHistoryDayStrip days={days} selectedDay={days[29].date} onSelect={() => {}} samples={[]} /></TooltipProvider>);
+  const html = renderToStaticMarkup(<MotionLevelContext.Provider value="off"><TooltipProvider><LatencyHistoryDayStrip days={days} selectedDay={days[29].date} onSelect={() => {}} samples={[]} /></TooltipProvider></MotionLevelContext.Provider>);
   const blocks = [...html.matchAll(/<button[^>]*data-history-day="([^"]+)"[^>]*>(.*?)<\/button>/g)];
   assert.deepEqual(blocks.map(block => block[1]), days.map(day => day.date));
   for (const block of blocks) {

@@ -12,7 +12,7 @@ import { markHostMetricsWatching, pushAgentRefresh, pushAgentUpgrade } from "../
 import { getMissingBundledAgentAssets } from "../agentAssets";
 import { pushTunnelEndpointRefresh, requireHostAccess, requireHostsAccess } from "./helpers";
 import { AGENT_VERSION, APP_VERSION, REPO_URL } from "../_core/systemRouter";
-import { isAgentUpgradeTargetSatisfied, isAgentVersionAtLeast } from "../agentRouteUtils";
+import { isAgentVersionAtLeast } from "../agentRouteUtils";
 import { scheduleHostGeoRefresh } from "../hostGeo";
 import { hostGeoForDisplay } from "../hostGeoDisplay";
 import { normalizeHostCountryOverride } from "../../shared/hostCountry";
@@ -23,6 +23,8 @@ import { createQueryCache } from "../queryCache";
 import { displayQueries, type DisplayQueryCacheStatus } from "../displayQueryCache";
 import { latencyHistoryQueryCache } from "../ruleLatencyQueryCache";
 import { latencyHistoryWindowInput, resolveLatencyHistoryWindow } from "../latencyHistoryWindow";
+import { probeHistorySettingsSchema } from "../../shared/probeHistory";
+import { readProbeHistorySettings, saveProbeHistorySettings } from "../repositories/probeHistorySettings";
 import { getHostAvailability } from "../repositories/hostAvailabilityRepository";
 import { describePortPolicy, portPolicyFrom, portPolicyHasRestriction } from "../portPolicy";
 import { HOST_PORT_ALLOWLIST_ERROR, parseHostPortAllowlist } from "../../shared/hostPortAllowlist";
@@ -408,27 +410,8 @@ async function assertAgentReleaseAssetsReady(agentVersion: string, releaseVersio
   }
 }
 
-async function clearCompletedHostAgentUpgradeRequests<T extends any[]>(hostRows: T): Promise<T> {
-  const completedIds: number[] = [];
-  const cleanedRows = hostRows.map((host: any) => {
-    const targetVersion = host.agentUpgradeTargetVersion || AGENT_VERSION;
-    if (host.agentUpgradeRequested && host.agentVersion && isAgentUpgradeTargetSatisfied(host.agentVersion, targetVersion, AGENT_VERSION)) {
-      completedIds.push(Number(host.id));
-      return {
-        ...host,
-        agentUpgradeRequested: false,
-        agentUpgradeTargetVersion: null,
-        agentUpgradeReleaseVersion: null,
-      };
-    }
-    return host;
-  }) as T;
-  await Promise.all(completedIds.map((id) => db.clearHostAgentUpgradeRequest(id)));
-  return cleanedRows;
-}
-
 async function getHostsWithUpgradeStateCleanup(userId?: number) {
-  return clearCompletedHostAgentUpgradeRequests(await db.getHosts(userId));
+  return db.getHosts(userId);
 }
 
 async function visibleHostQueryScope(user: { id: number; role: string }) {
@@ -444,12 +427,11 @@ async function visibleHostQueryScope(user: { id: number; role: string }) {
   };
 }
 
-async function getVisibleHostsForUser(user: { id: number; role: string }, options: { scheduleGeoRefresh?: boolean } = {}): Promise<any[]> {
-  const shouldScheduleGeoRefresh = options.scheduleGeoRefresh !== false;
+async function getVisibleHostsForUser(user: { id: number; role: string }): Promise<any[]> {
   const isAdmin = user.role === "admin";
   if (isAdmin) {
     const hosts = await getHostsWithUpgradeStateCleanup();
-    if (shouldScheduleGeoRefresh) scheduleHostGeoRefresh(hosts);
+    scheduleHostGeoRefresh(hosts);
     return hosts;
   }
   // 普通用户可见自己创建、获授权及按量计费授权的主机。
@@ -457,10 +439,8 @@ async function getVisibleHostsForUser(user: { id: number; role: string }, option
     db.getUserEffectiveAllowedHostIds(user.id),
     db.getUserUsableTrafficBillingResourceIds(user.id),
   ]);
-  const visibleHosts = await clearCompletedHostAgentUpgradeRequests(
-    await db.getHosts(user.id, [...allowedHostIds, ...billingResourceIds.hostIds]),
-  );
-  if (shouldScheduleGeoRefresh) scheduleHostGeoRefresh(visibleHosts);
+  const visibleHosts = await db.getHosts(user.id, [...allowedHostIds, ...billingResourceIds.hostIds]);
+  scheduleHostGeoRefresh(visibleHosts);
   return db.orderVisibleHostsForUser(visibleHosts, user.id);
 }
 
@@ -484,6 +464,13 @@ function compactHostStatus(host: any) {
     lastHeartbeat: host?.lastHeartbeat || null,
     connectionStats: getAgentConnectionStats(Number(host?.id)),
     agentVersion: host?.agentVersion || null,
+    agentUpgradeId: host?.agentUpgradeId ?? null,
+    agentUpgradeState: host?.agentUpgradeState ?? null,
+    agentUpgradeFinishedAt: host?.agentUpgradeFinishedAt ?? null,
+    agentRecoveryProgressAt: host?.agentRecoveryProgressAt ?? null,
+    agentPendingActions: host?.agentPendingActions ?? null,
+    agentReadyRules: host?.agentReadyRules ?? null,
+    agentExpectedRules: host?.agentExpectedRules ?? null,
     agentUpgradeRequested: !!host?.agentUpgradeRequested,
     agentUpgradeTargetVersion: host?.agentUpgradeTargetVersion || null,
     agentUpgradeRequestedAt: host?.agentUpgradeRequestedAt || null,
@@ -812,21 +799,7 @@ export const hostsRouter = router({
     }),
     options: protectedProcedure.query(async ({ ctx }) => {
       const scope = await visibleHostQueryScope(ctx.user);
-      let hosts: any[];
-      try {
-        hosts = await db.getHostOptions(scope.ownerUserId, scope.allowedHostIds, scope.sortUserId) as any[];
-      } catch (error) {
-        // Keep compact host consumers usable when a deployment has a transient
-        // projection/order incompatibility. The fallback uses the same scope;
-        // it never broadens a non-admin user's host visibility.
-        console.warn(
-          `[Hosts] options projection failed user=${ctx.user.id}; falling back to list query:`,
-          error instanceof Error ? error.message : String(error),
-        );
-        const visible = await getVisibleHostsForUser(ctx.user, { scheduleGeoRefresh: false });
-        scheduleHostGeoRefresh(visible);
-        return visible.map(host => compactHostForList(host));
-      }
+      const hosts = await db.getHostOptions(scope.ownerUserId, scope.allowedHostIds, scope.sortUserId);
       scheduleHostGeoRefresh(hosts);
       return hosts.map(host => {
         const { geoCountryCodeOverride, ...display } = hostGeoForDisplay(host);
@@ -849,7 +822,7 @@ export const hostsRouter = router({
             () => displayQueries.get(ctx.user, "hosts.groupCounts", null, () => db.getHostGroupCounts(),
               undefined, diagnostic.cache("groupCounts"))) : Promise.resolve({}),
         ]);
-        const items = await diagnostic.measure("agentUpgrades", () => clearCompletedHostAgentUpgradeRequests(pageData.items as any[]));
+        const items = pageData.items as any[];
         diagnostic.counts(items.length);
         scheduleHostGeoRefresh(items);
         let outdatedItems = 0;
@@ -883,7 +856,7 @@ export const hostsRouter = router({
         const candidates = outdated.filter((host: any) => {
           if (!host.isOnline) return false;
           const requestedAt = host.agentUpgradeRequestedAt ? new Date(host.agentUpgradeRequestedAt).getTime() : 0;
-          const timedOut = !!host.agentUpgradeRequested && requestedAt > 0 && Date.now() - requestedAt > 10 * 60 * 1000;
+          const timedOut = host.agentUpgradeState !== "waiting" && !!host.agentUpgradeRequested && requestedAt > 0 && Date.now() - requestedAt > 10 * 60 * 1000;
           return !host.agentUpgradeRequested || timedOut;
         });
         return {
@@ -1013,11 +986,16 @@ export const hostsRouter = router({
         if (!await db.getHostProbeServiceById(input.serviceId)) throw new TRPCError({ code: "NOT_FOUND", message: "服务不存在" });
         return getProbeHealthHook(input.serviceId);
       }),
+    probeHistorySettings: protectedProcedure.query(() => readProbeHistorySettings()),
+    updateProbeHistorySettings: adminProcedure
+      .input(probeHistorySettingsSchema)
+      .mutation(({ input }) => saveProbeHistorySettings(input)),
     availabilityHistory: protectedProcedure
       .input(z.object({ hostId: z.number().int().positive(), ...latencyHistoryWindowInput }))
       .query(async ({ input, ctx }) => {
         await requireHostAccess(ctx, input.hostId);
-        const window = resolveLatencyHistoryWindow(input);
+        const { retentionDays } = await readProbeHistorySettings();
+        const window = resolveLatencyHistoryWindow(input, Date.now(), retentionDays * 24);
         return latencyHistoryQueryCache.get(`hostAvailability:${ctx.user.id}:${input.hostId}:${window.cacheKey}`,
           { ttlMs: 15_000, staleMs: 0 }, () => getHostAvailability(input.hostId, window));
       }),
@@ -1033,7 +1011,8 @@ export const hostsRouter = router({
         const requested = Array.from(new Set((input?.serviceIds || []).map(Number).filter((id) => Number.isInteger(id) && id > 0)));
         const serviceIds = requested.length > 0 ? requested.filter((id) => visibleIds.has(id)) : Array.from(visibleIds);
         if (serviceIds.length === 0) return [];
-        const window = resolveLatencyHistoryWindow(input || {});
+        const { retentionDays } = await readProbeHistorySettings();
+        const window = resolveLatencyHistoryWindow(input || {}, Date.now(), retentionDays * 24);
         return latencyHistoryQueryCache.get(
           `serviceLatency:${ctx.user.id}:${input?.hostId || 0}:${window.cacheKey}:${serviceIds.sort((a, b) => a - b).join(",")}`,
           window.cacheOptions,
@@ -1633,19 +1612,26 @@ export const hostsRouter = router({
           }
           return true;
         });
+        const memberships=await db.upgradeEntryMemberships(upgradeHosts.map(host=>Number(host.id)));
+        const last=new Map<number,db.UpgradeDependency>();
         for (const rollout of planAgentUpgradeWaves(upgradeHosts)) {
           const { host, wave, delayMs, requestedAt } = rollout;
           const currentVersion = normalizeVersion((host as any).agentVersion);
           appendPanelLog("info", `[AgentUpgrade] request host=${host.id} name=${host.name} current=${currentVersion || "-"} target=${targetVersion} batch=true wave=${wave + 1} delayMs=${delayMs}`);
-          await db.requestHostAgentUpgrade(host.id, targetVersion, null, requestedAt);
+          const groups=memberships.filter(row=>row.hostId===host.id).map(row=>row.groupId);
+          const after=groups.flatMap(id=>last.get(id) ?? []);
+          const taskId=await db.requestHostAgentUpgrade(host.id, targetVersion, null, requestedAt, after);
+          if(!taskId) throw new Error("无法创建升级任务");
+          for(const groupId of groups) last.set(groupId,{hostId:host.id,taskId,groupId});
           requested += 1;
+          if(after.length){scheduled+=1;continue;}
           if (delayMs === 0) {
             if (await pushAgentUpgrade(host.id, targetVersion, await resolveAgentAdvertisedPanelUrl(host))) pushed += 1;
           } else {
             scheduled += 1;
             const timer = setTimeout(() => {
               void db.getHostById(Number(host.id)).then(async (currentHost: any) => {
-                if (!currentHost?.agentUpgradeRequested) return;
+                if (!currentHost?.agentUpgradeRequested || currentHost.agentUpgradeId!==taskId || currentHost.agentUpgradeAfter) return;
                 if (normalizeVersion(currentHost.agentUpgradeTargetVersion) !== targetVersion) return;
                 await pushAgentUpgrade(host.id, targetVersion, await resolveAgentAdvertisedPanelUrl(currentHost));
               }).catch((error) => {

@@ -1,6 +1,5 @@
 import { Router, Request, Response, NextFunction } from "express";
 import * as db from "./db";
-import { AGENT_VERSION } from "./_core/systemRouter";
 import { AGENT_ASSET_NAME_SET, getOrFetchAgentAssetPath } from "./agentAssets";
 import { registerMimicBuildCacheRoutes } from "./mimicBuildCache";
 import { registerAgentDiscoveryRoutes } from "./agentDiscovery";
@@ -9,7 +8,7 @@ import { AGENT_UPGRADE_INSTALLER_SETTINGS, agentUpgradeInstaller, generateInstal
 import { registerAgentEventClient, supersedeAgentEventClient } from "./agentEvents";
 import { agentInstallationGate, agentSupersededResponse, claimAgentInstallation, normalizeAgentInstallationId } from "./agentInstallation";
 import { agentEncryptionMiddleware, getAgentTunneledPath } from "./agentEncryptionMiddleware";
-import { AGENT_PANEL_MIGRATION_VERSION, hasAgentVersionChanged, isAgentUpgradeTargetSatisfied, isAgentVersionAtLeast } from "./agentRouteUtils";
+import { supportsRuntimeSync, AGENT_PANEL_MIGRATION_VERSION, hasAgentVersionChanged, isAgentVersionAtLeast } from "./agentRouteUtils";
 import { resolvePanelUrl } from "./agentPanelUrl";
 import { getSeamlessMigrationState } from "./seamlessMigrationState";
 import { decryptPayload, decryptPayloadWithCandidates, encryptPayload, isEncryptedEnvelope, rememberEncryptedEnvelope } from "./agentCrypto";
@@ -47,9 +46,6 @@ import { pruneMapEntries, setBoundedMapValue } from "./boundedCache";
 const agentRouter = Router();
 const agentApiRouter = Router();
 const VERBOSE_AGENT_EVENTS = /^(1|true|yes|on)$/i.test(String(process.env.FORWARDX_VERBOSE_AGENT_EVENTS || ""));
-
-const AGENT_FIREWALL_COUNTER_REFRESH_VERSION = "2.2.178";
-const AGENT_PROTOCOL_GUARD_BACKEND_VERSION = "2.2.127";
 
 agentRouter.use((req, res, next) => {
   res.setHeader("X-ForwardX-Agent-Auth", "challenge-v2");
@@ -199,10 +195,7 @@ async function openOwnedAgentEventStream(input: {
   recordAuthenticatedAgentActivity(host.id);
   observePresenceCapableHostActivity(host.id);
   if (agentVersion && getSeamlessMigrationState()?.phase !== "verifying") {
-    const upgradedFirewallCounterAgent = isAgentVersionAtLeast(agentVersion, AGENT_FIREWALL_COUNTER_REFRESH_VERSION)
-      && !isAgentVersionAtLeast((host as any).agentVersion, AGENT_FIREWALL_COUNTER_REFRESH_VERSION);
-    const upgradedProtocolGuardBackendAgent = isAgentVersionAtLeast(agentVersion, AGENT_PROTOCOL_GUARD_BACKEND_VERSION)
-      && !isAgentVersionAtLeast((host as any).agentVersion, AGENT_PROTOCOL_GUARD_BACKEND_VERSION);
+    const upgradedRuntime = supportsRuntimeSync(agentVersion) && !supportsRuntimeSync(host.agentVersion);
     await db.updateHostHeartbeat(host.id, { agentVersion } as any);
     if (agentVersionChanged) {
       prepareAgentDesiredStateResync(host.id);
@@ -211,18 +204,7 @@ async function openOwnedAgentEventStream(input: {
         `[AgentUpgrade] host=${host.id} version=${String((host as any).agentVersion || "-")} -> ${agentVersion}; desired state marked for resync`,
       );
     }
-    if (upgradedFirewallCounterAgent) {
-      await resetAgentRuntimeStateAfterReconnect(host.id, "agent-firewall-counter-upgrade");
-    }
-    if (upgradedProtocolGuardBackendAgent) {
-      await resetAgentRuntimeStateAfterReconnect(host.id, "agent-protocol-guard-backend-upgrade");
-    }
-    const requestedTargetVersion = (host as any).agentUpgradeTargetVersion || AGENT_VERSION;
-    const agentUpgradeCompleted = (host as any).agentUpgradeRequested
-      && isAgentUpgradeTargetSatisfied(agentVersion, requestedTargetVersion, AGENT_VERSION);
-    if (agentUpgradeCompleted) {
-      await db.clearHostAgentUpgradeRequest(host.id);
-    }
+    if (upgradedRuntime && wasOnline) await resetAgentRuntimeStateAfterReconnect(host.id, "agent-runtime-upgrade");
     if (!wasOnline) {
       await resetAgentRuntimeStateAfterReconnect(host.id, "agent-reconnected");
       void notifyHostOnlineIfNeeded(host).catch((error) => {
@@ -538,7 +520,7 @@ agentApiRouter.post("/api/agent/migration-rollback", async (req: Request, res: R
       res.status(401).json({ error: "Invalid token" });
       return;
     }
-    await db.clearHostAgentUpgradeRequest(Number(host.id));
+    if (host.agentUpgradeTargetVersion==="9999.0.0") await db.clearHostAgentUpgradeRequest(Number(host.id),"rollback",host.agentUpgradeId);
     res.json({ success: true, hostId: Number(host.id) });
   } catch (error) {
     res.status(500).json({ error: error instanceof Error ? error.message : String(error) });

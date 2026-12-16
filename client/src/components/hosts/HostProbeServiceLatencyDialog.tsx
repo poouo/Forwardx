@@ -149,8 +149,11 @@ export default function HostProbeServiceLatencyDialog({
   const hostId = Number(host?.id || 0);
   const [selectedServiceIds, setSelectedServiceIds] = useState<Set<number>>(new Set());
   const [peakCutEnabled, setPeakCutEnabled] = useState(false);
-  const [timeRangeHours, setTimeRangeHours] = useState<LatencyTimeRangeHours>(DEFAULT_LATENCY_TIME_RANGE_HOURS);
-  const history = useLatencyHistoryDays(timeRangeHours, open, pollingInterval("slow", open));
+  const [chosenHours, setTimeRangeHours] = useState<LatencyTimeRangeHours>(DEFAULT_LATENCY_TIME_RANGE_HOURS);
+  const settings = trpc.hosts.probeHistorySettings.useQuery(undefined, { enabled: open, staleTime: 15_000 });
+  const retentionDays = settings.data?.retentionDays ?? 30;
+  const timeRangeHours = chosenHours > retentionDays * 24 ? DEFAULT_LATENCY_TIME_RANGE_HOURS : chosenHours;
+  const history = useLatencyHistoryDays(timeRangeHours, open, pollingInterval("slow", open), retentionDays);
   const hostServices = useMemo(
     () => (services || []).filter((service) => serviceAppliesToHost(service, hostId)),
     [services, hostId],
@@ -167,7 +170,7 @@ export default function HostProbeServiceLatencyDialog({
     { enabled: open && hostId > 0 && serviceIds.length > 0, refetchInterval: history.refetchInterval, refetchOnWindowFocus: false },
   );
   const availability = trpc.hosts.availabilityHistory.useQuery({ hostId, ...history.summaryInput },
-    { enabled: open && hostId > 0, staleTime: 15_000, refetchInterval: open ? 30_000 : false, refetchOnWindowFocus: false });
+    { enabled: open && hostId > 0, staleTime: 15_000, refetchInterval: open && !history.page ? 30_000 : false, refetchOnWindowFocus: false });
   const availabilityDetail = trpc.hosts.availabilityHistory.useQuery({ hostId, ...history.input },
     { enabled: open && hostId > 0 && !!history.selectedDay, staleTime: 15_000, refetchInterval: history.refetchInterval, refetchOnWindowFocus: false });
   const rangedData = useMemo(
@@ -320,7 +323,7 @@ export default function HostProbeServiceLatencyDialog({
           title={translateText("服务延迟图表")}
           description={history.selectedDay ? translateText("{0} 延迟与探测统计。", [history.label]) : host?.name ? translateText("{0} 最近 {1} 服务探测延迟", [host.name, latencyTimeRangeLabel(timeRangeHours)]) : translateText("最近 {0} 服务探测延迟", [latencyTimeRangeLabel(timeRangeHours)])}
         >
-          <LatencyTimeRangeSelect value={timeRangeHours} daySelected={!!history.selectedDay} onChange={(hours) => { setTimeRangeHours(hours); history.setSelectedDay(null); }} />
+          <LatencyTimeRangeSelect value={timeRangeHours} maxHours={retentionDays * 24} daySelected={!!history.selectedDay} onChange={(hours) => { setTimeRangeHours(hours); history.setSelectedDay(null); }} />
           <LatencyHistoryTodayButton onClick={history.today} />
           <LatencyPeakCutToggle id={`host-service-peak-cut-${hostId || "current"}`} checked={peakCutEnabled} onCheckedChange={setPeakCutEnabled} className="shrink-0" />
         </LatencyChartDialogHeader>
@@ -410,7 +413,7 @@ export default function HostProbeServiceLatencyDialog({
             ? translateText("Ping 丢包率") : visibleServices.length > 0 && visibleServices.every((service) => service.method === "url")
               ? translateText("URL 请求失败率") : visibleServices.length > 0 && visibleServices.every((service) => service.method === "tcping")
                 ? translateText("TCP 连接失败率") : translateText("探测失败率")} />
-        <HostAvailabilityHistory days={history.days} selectedDay={history.selectedDay} onSelect={history.setSelectedDay}
+        <HostAvailabilityHistory pager={history} days={history.days} selectedDay={history.selectedDay} onSelect={history.setSelectedDay}
           summaries={availability.data?.days} loading={availability.isLoading} error={availability.isError}
           detail={availabilityDetail.data} detailLoading={availabilityDetail.isLoading} detailError={availabilityDetail.isError} />
         </div>

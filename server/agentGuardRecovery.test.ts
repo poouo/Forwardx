@@ -74,6 +74,26 @@ test("upgrading an online Agent reconciles existing rate Guards and carries thei
       assert.equal(guardedApply.runtimeBackendForwardType,"realm");
       assert.equal(guardedApply.svcName,"forwardx-realm-guard-24012");
       assert.equal(guardedApply.knownRunning,false,"Realm readiness alone cannot acknowledge the Guard");
+
+      for(const [index,forwardType] of ["realm","socat","gost","nginx"].entries()){
+        await insert("forward_rules",{id:index+21,name:forwardType,hostId:1,userId:1,sourcePort:24100+index,targetIp:"192.0.2.10",targetPort:80,protocol:"both",forwardType,isEnabled:1,isRunning:0,listenFamily:"ipv4",targetFamily:"ipv4"});
+      }
+      await runtime.executeRaw("UPDATE forward_rules SET listenFamily='ipv4' WHERE id=12");
+      body=await beat({agentProcessId:202});
+      const actions4=body.desiredState.actions;
+      for(const id of [12,23])assert.equal(body.guardRules.find(g=>g.ruleId===id).bindAddress,"0.0.0.0");
+      const realm=actions4.find(a=>a.ruleId===21 && a.op==="apply");
+      const encoded=realm.preCommands.find(cmd=>cmd.includes("base64 -d")).split("'")[3];
+      assert.match(Buffer.from(encoded,"base64").toString(),/listen = "0\.0\.0\.0:24100"/);
+      const socat=actions4.find(a=>a.ruleId===22 && a.op==="apply");
+      assert.match(socat.unit,/TCP4-LISTEN:24101/);
+      assert.match(socat.unitExtra,/UDP4-LISTEN:24101/);
+      assert.ok(actions4.some(a=>a.ruleId===24 && a.op==="apply"));
+      await runtime.executeRaw("UPDATE forward_rules SET listenFamily=NULL,targetFamily=NULL WHERE id=21");
+      body=await beat({agentProcessId:202});
+      const restored=body.desiredState.actions.find(a=>a.ruleId===21 && a.op==="apply");
+      const config=restored.preCommands.find(cmd=>cmd.includes("base64 -d")).split("'")[3];
+      assert.match(Buffer.from(config,"base64").toString(),/listen = "\[::0\]:24100"/);
     } finally { client.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await runtime.closeDatabase(); }
   `;
   try {

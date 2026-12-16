@@ -1,3 +1,4 @@
+import { stableActionSignature } from "./agentStateSignatures";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -58,6 +59,8 @@ test("heartbeat sync covers already-running rules without applying/restarting th
   assert.match(block, /runtimeBool\(rule.isEnabled\)/);
   assert.match(block, /isRuleProtocolEnabled/);
   assert.doesNotMatch(block, /rule.isRunning|restart|resetForward/);
-  assert.match(source, /portAccessLimits: action\?\.portAccessLimits \|\| \[\]/);
-  assert.match(source, /ipAccessLimits: action\?\.ipAccessLimits \|\| \[\]/);
+  const baseline = stableActionSignature([{}]);
+  assert.equal(stableActionSignature([{ portAccessLimits: [], ipAccessLimits: [] }]), baseline);
+  assert.notEqual(stableActionSignature([{ portAccessLimits: [{ port: 443 }] }]), baseline);
+  assert.notEqual(stableActionSignature([{ ipAccessLimits: [{ ip: "192.0.2.1" }] }]), baseline);
 });

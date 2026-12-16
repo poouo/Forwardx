@@ -1,6 +1,6 @@
 import { z } from "zod";
 import * as db from "../db";
-import { isAgentVersionAtLeast } from "../agentRouteUtils";
+import { supportsRuntimeSync } from "../agentRouteUtils";
 
 export const ruleLimitInputShape = {
   rateLimitMbps: z.number().int().min(0).max(1_000_000).optional(),
@@ -36,6 +36,6 @@ export async function validateRuleRateLimitTargets(rule: Record<string, any>) {
   } else if (rule.hostId) hostIds = [Number(rule.hostId)];
   for (const id of new Set(hostIds)) {
     const host = await db.getHostById(id);
-    if (!isAgentVersionAtLeast(host?.agentVersion, "2.2.187")) throw new Error("单条规则限速需要入口 Agent 2.2.187 或以上，请先升级 Agent");
+    if (!supportsRuntimeSync(host?.agentVersion)) throw new Error("单条规则限速需要入口 Agent 2.2.187 或以上，请先升级 Agent");
   }
 }

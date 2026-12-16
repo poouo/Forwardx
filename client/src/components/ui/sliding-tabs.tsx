@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type 
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { useMotionEnabled } from "@/components/MotionPolicy";
+import { useMotionEnabled, useMotionLevel } from "@/components/MotionPolicy";
 
 /** Only reveal the clipped tab, without scrolling the entire page vertically. */
 export function tabScrollTarget(scrollLeft: number, viewportWidth: number, scrollWidth: number, tabLeft: number, tabWidth: number) {
@@ -54,6 +54,7 @@ export function SlidingTabsList<T extends string>({
 }: SlidingTabsListProps<T>) {
   const count = Math.max(1, items.length);
   const motionEnabled = useMotionEnabled();
+  const motionLevel = useMotionLevel();
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -105,9 +106,9 @@ export function SlidingTabsList<T extends string>({
     const tabLeft = tab.left - scroller.getBoundingClientRect().left - scroller.clientLeft + scroller.scrollLeft;
     const left = tabScrollTarget(scroller.scrollLeft, scroller.clientWidth, scroller.scrollWidth, tabLeft, tab.width);
     if (Math.abs(left - scroller.scrollLeft) > 1) {
-      scroller.scrollTo({ left, behavior: motionEnabled ? "smooth" : "instant" });
+      scroller.scrollTo({ left, behavior: motionEnabled && motionLevel === "enhanced" ? "smooth" : "instant" });
     }
-  }, [activeValue, items.length, indicator.left, indicator.width, motionEnabled, compact]);
+  }, [activeValue, items.length, indicator.left, indicator.width, motionLevel, compact]);
 
   const renderCompactLabel = (item: SlidingTabItem<T>) => {
     const Icon = item.icon;

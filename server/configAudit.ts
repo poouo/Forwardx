@@ -24,6 +24,7 @@ const VOLATILE_KEYS = new Set([
   "lastDdnsValue", "lastDdnsAt", "lastDdnsError", "geoUpdatedAt", "mimicCheckedAt",
   "mimicMessage", "mimicStatus", "mimicRuntimeStatus", "mimicRuntimeMessage",
   "mimicRuntimeCheckedAt", "agentRecoveryStartedAt", "agentRecoveryCompletedAt",
+  "agentRecoveryProgressAt", "agentPendingActions", "agentReadyRules", "agentExpectedRules",
   "agentRecoveryExpected", "agentRecoveryReady", "agentLastReceivedRevision",
   "agentLastAppliedRevision", "agentLastReceivedHash", "agentLastAppliedHash",
 ]);

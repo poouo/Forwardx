@@ -92,3 +92,22 @@ func TestLoadConfigWithFallbackMigratesLegacyWhenCanonicalMissing(t *testing.T) 
 		t.Fatalf("migrated config did not preserve the complete legacy JSON:\n%s", canonicalRaw)
 	}
 }
+
+func TestLoadConfigWithFallbackDoesNotOverwriteInvalidCanonicalConfig(t *testing.T) {
+	root := t.TempDir()
+	canonicalPath := filepath.Join(root, "config.json")
+	legacyPath := filepath.Join(root, "legacy.json")
+	writeConfigTestFile(t, legacyPath, map[string]any{"panelUrl": "https://old.example", "token": "old"})
+	for _, raw := range []string{"{", "{}"} {
+		if err := os.WriteFile(canonicalPath, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		path, cfg, migrated, err := loadConfigWithFallbackPaths(canonicalPath, canonicalPath, legacyPath)
+		if err == nil || migrated || path != canonicalPath || cfg.PanelURL != "" {
+			t.Fatal("invalid current configuration must not activate the legacy panel")
+		}
+		if data, err := os.ReadFile(canonicalPath); err != nil || string(data) != raw {
+			t.Fatal("invalid current configuration must be preserved for repair")
+		}
+	}
+}

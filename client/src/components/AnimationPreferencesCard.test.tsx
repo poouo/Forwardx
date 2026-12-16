@@ -21,7 +21,7 @@ test("missing preferences default on and account switches never inherit another 
   }
 });
 
-test("personal opt-in still respects system reduced motion and hidden tabs", () => {
+test("animation levels respect system reduced motion and hidden tabs", () => {
   for (const enabled of [false, true]) for (const hidden of [false, true]) for (const reduced of [false, true]) {
     assert.equal(canAnimate(enabled, hidden, reduced), enabled && !hidden && !reduced);
   }

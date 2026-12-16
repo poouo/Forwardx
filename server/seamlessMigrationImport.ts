@@ -1,4 +1,4 @@
-import { MIGRATION_TABLES, getDatabaseTableDefs } from "./dbSchema";
+import { retiredColumns, MIGRATION_TABLES, getDatabaseTableDefs } from "./dbSchema";
 import { executeRaw, queryRaw, quoteDbIdentifier as q, withDatabaseTransaction, getDatabaseKind } from "./dbRuntime";
 import { seamlessInternal } from "./seamlessMigrationState";
 import type { MigrationSnapshot } from "./migration";
@@ -27,6 +27,7 @@ export async function importSeamlessSnapshot(snapshot: MigrationSnapshot, target
     const deploymentKeys = ["databaseConfigured", "databaseType", "mysqlConfigured", "mysqlHost", "mysqlDatabase", "postgresqlConfigured", "postgresqlHost", "postgresqlDatabase", "sqlitePath", "panelSslEnabled", "panelSslMode", "panelSslCertPath", "panelSslKeyPath", "panelSslCertPem", "panelSslKeyPem"];
     const deploymentSettings = await queryRaw(`SELECT * FROM ${q("system_settings")} WHERE ${q("key")} IN (${deploymentKeys.map(() => "?").join(",")})`, deploymentKeys);
     await executeRaw(`DELETE FROM ${q("auth_sessions")}`); // new panel requires a fresh login
+    await executeRaw("DELETE FROM rule_task_receipts");
     await executeRaw(`DELETE FROM ${q("users")}`);
     await executeRaw(`DELETE FROM ${q("system_settings")}`);
     for (const table of MIGRATION_TABLES) {
@@ -37,7 +38,7 @@ export async function importSeamlessSnapshot(snapshot: MigrationSnapshot, target
       const rows = snapshot.tables[table] || [];
       for (let index = 0; index < rows.length; index++) {
         const row = rows[index];
-        const columns = Object.keys(row);
+        const columns = Object.keys(row).filter(key => !retiredColumns.get(table)?.includes(key));
         if (!columns.length || columns.some((key) => !allowed.has(key))) throw new Error(`数据表 ${table} 的结构不兼容`);
         const values = columns.map((key) => bools.has(key) && row[key] !== null
           ? row[key] === true || row[key] === 1 || row[key] === "1" || row[key] === "true" : row[key]);

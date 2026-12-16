@@ -1,3 +1,4 @@
+import { dbBool } from "./dbBoolean";
 import { eq } from "drizzle-orm";
 import { forwardRules, forwardRuleTunnelExits, tunnels } from "../drizzle/schema";
 import { boolValue, quoteIdentifier } from "./dbCompat";
@@ -92,14 +93,11 @@ function positiveId(value: unknown) {
   return Number.isInteger(id) && id > 0 ? id : 0;
 }
 
-function databaseBoolean(value: unknown) {
-  return value === true || value === 1 || value === "1" || String(value).toLowerCase() === "true";
-}
 
 function isActiveManagedChild(row: ManagedChildIntegrityRow | undefined): row is ManagedChildIntegrityRow {
   return !!row
-    && !databaseBoolean(row.pendingDelete)
-    && !databaseBoolean(row.isTemplate)
+    && !dbBool(row.pendingDelete)
+    && !dbBool(row.isTemplate)
     && (row.parentRuleId !== null && row.parentRuleId !== undefined
       || row.memberId !== null && row.memberId !== undefined);
 }
@@ -113,13 +111,13 @@ function isValidManagedChild(row: ManagedChildIntegrityRow | undefined) {
     && positiveId(row.groupExists) === groupId
     && parentRuleId > 0
     && positiveId(row.parentExists) === parentRuleId
-    && databaseBoolean(row.parentIsTemplate)
-    && !databaseBoolean(row.parentPendingDelete)
+    && dbBool(row.parentIsTemplate)
+    && !dbBool(row.parentPendingDelete)
     && positiveId(row.parentGroupId) === groupId
     && memberId > 0
     && positiveId(row.memberExists) === memberId
     && positiveId(row.memberGroupId) === groupId
-    && databaseBoolean(row.topologyHostMatches);
+    && dbBool(row.topologyHostMatches);
 }
 
 function normalizedText(value: unknown) {
@@ -135,8 +133,8 @@ function isDefiniteLegacyManagedRule(row: LegacyMemberRuleRow | undefined) {
     || positiveId(row.groupExists) !== groupId
     || ruleId <= 0
     || positiveId(row.ruleExists) !== ruleId
-    || databaseBoolean(row.rulePendingDelete)
-    || databaseBoolean(row.ruleIsTemplate)
+    || dbBool(row.rulePendingDelete)
+    || dbBool(row.ruleIsTemplate)
     || positiveId(row.ruleGroupId) > 0
     || positiveId(row.ruleParentId) > 0
     || positiveId(row.ruleMemberId) > 0
@@ -282,7 +280,7 @@ async function retireRuleIf(
 ) {
   return withKeyedTaskLock(`rule:${ruleId}`, async () => {
     const preview = await getForwardRuleById(ruleId);
-    if (!preview || databaseBoolean((preview as any).pendingDelete) || !(await stillManagedAndInvalid())) return false;
+    if (!preview || dbBool((preview as any).pendingDelete) || !(await stillManagedAndInvalid())) return false;
 
     let before: any = null;
     let billed: any = null;
@@ -290,7 +288,7 @@ async function retireRuleIf(
     await withKeyedTaskLock(trafficBillingUserLockKey((preview as any).userId), async () => {
       await withDatabaseTransaction(async () => {
         const current = await getForwardRuleById(ruleId);
-        if (!current || databaseBoolean((current as any).pendingDelete) || !(await stillManagedAndInvalid())) return;
+        if (!current || dbBool((current as any).pendingDelete) || !(await stillManagedAndInvalid())) return;
         before = current;
         const billingResource = await findTrafficBillingResourceForRule(current);
         const resource = billingResource || trafficBillingResourceCandidatesForRule(current)[0] || null;

@@ -104,6 +104,7 @@ test("history cleanup predicates use time-leading SQLite indexes", async () => {
     const cases = [
       ["tcping_stats", "recordedAt"],
       ["host_probe_service_stats", "recordedAt"],
+      ["host_probe_service_blocks", "endAt"],
       ["host_availability_intervals", "endAt"],
       ["forward_group_events", "createdAt"],
       ["tunnel_latency_stats", "recordedAt"],
@@ -130,6 +131,8 @@ test("service history and latest-status reads use dedicated composite indexes", 
     await ensureDatabaseSchema(sqlite);
     for (const sql of [
       'SELECT * FROM host_probe_service_stats WHERE serviceId = 1 AND hostId = 2 AND recordedAt >= 100 AND recordedAt < 200',
+      'SELECT payload FROM host_probe_service_blocks WHERE hostId = 1 AND endAt >= 100 AND endAt < 200',
+      'SELECT payload FROM host_probe_service_blocks WHERE serviceId = 1 AND endAt >= 100 AND endAt < 200',
       'SELECT id FROM host_probe_service_stats WHERE serviceId = 1 ORDER BY id DESC LIMIT 1',
       'SELECT id FROM host_probe_service_stats WHERE serviceId = 1 AND hostId = 2 ORDER BY id DESC LIMIT 1',
     ]) {

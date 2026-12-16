@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   RULE_TRANSFER_FILE_KIND,
   RULE_TRANSFER_FILE_VERSION,
+  exportRulePolicy, importRulePolicy,
   findRuleTransferPortConflict,
   parseRuleTransferFile,
   parseRuleImportPorts,
@@ -29,7 +30,6 @@ function validRule(overrides: Partial<RuleTransferFileRule> = {}) {
     proxyProtocolExitSend: false,
     proxyProtocolVersion: 1,
     tcpFastOpen: false,
-    zeroCopy: false,
     udpOverTcp: false,
     udpOverTcpPort: 0,
     failoverEnabled: false,
@@ -55,6 +55,12 @@ test("rule transfer parser preserves a valid exported rule", () => {
   const parsed = parseRuleTransferFile(transferFile(rule));
   assert.equal(parsed.ok, true);
   assert.deepEqual(parsed.ok ? parsed.file.rules : [], [rule]);
+});
+
+test("rule transfer discards retired zeroCopy flags", () => {
+  const parsed = parseRuleTransferFile(transferFile({ ...validRule(), zeroCopy: true }));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.ok ? parsed.file.rules : [], [validRule()]);
 });
 
 test("rule transfer parser rejects coercible booleans and unknown enums", () => {
@@ -208,4 +214,18 @@ test("TXT imports enforce limits and report malformed lines without silently dro
   assert.ok(long.ok);
   assert.equal(long.file.rules[0].targetIp, longHost);
   assert.ok(long.file.rules[0].name.length <= 128);
+});
+
+test("native policy round-trip preserves restrictions without exporting counters or granting ownership", () => {
+  const policy = {rateLimitMbps:50, trafficLimit:2000000, trafficMode:"max", createdAt:"2026-01-01T00:00:00.000Z", expiresAt:"2030-01-01T00:00:00.000Z"};
+  const parsed = parseRuleTransferFile(transferFile({...validRule(), ...exportRulePolicy({...policy,quotaUsedIn:123,userId:7})}));
+  assert.ok(parsed.ok);
+  assert.deepEqual(importRulePolicy(parsed.file.rules[0]),policy);
+  assert.deepEqual(exportRulePolicy({createdAt:new Date(), trafficLimit:0, rateLimitMbps:0}),{});
+  const v1 = parseRuleTransferFile({...transferFile(validRule()), version:1});
+  assert.ok(v1.ok);
+  assert.deepEqual(importRulePolicy(v1.file.rules[0]),{});
+  for (const bad of [{trafficLimit:-1},{rateLimitMbps:1.5},{expiresAt:"bad"},{trafficMode:"invalid"}]) {
+    assert.equal(parseRuleTransferFile(transferFile({...validRule(), ...bad})).ok,false);
+  }
 });

@@ -6,7 +6,7 @@ import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import { createGzip } from "zlib";
 import { loadSqliteDriver } from "./databaseDrivers";
-import { MIGRATION_TABLES, ensureDatabaseSchema, getDatabaseTableDefs, affiliateEnabledFromLegacySidebar, supportTicketsEnabledFromLegacySidebar } from "./dbSchema";
+import { retiredColumns, MIGRATION_TABLES, ensureDatabaseSchema, getDatabaseTableDefs, affiliateEnabledFromLegacySidebar, supportTicketsEnabledFromLegacySidebar } from "./dbSchema";
 import { AFFILIATE_TABLES, assertAffiliateImportSafe } from "./affiliateMigration";
 import {
   connectDatabase,
@@ -213,6 +213,7 @@ export const ESSENTIAL_MIGRATION_OMITTED_TABLES = new Set<(typeof MIGRATION_TABL
   "host_metrics",
   "host_availability_intervals",
   "host_probe_service_stats",
+  "host_probe_service_blocks",
   "tunnel_latency_stats",
   "forward_group_latency_stats",
   "traffic_stats",
@@ -474,6 +475,7 @@ const migrationBoolColumns = new Map(
 
 function normalizeImportPayload(table: string, row: Record<string, any>) {
   const normalized = compact(row);
+  for (const key of retiredColumns.get(table) ?? []) delete normalized[key];
   for (const column of migrationBoolColumns.get(table) || []) {
     const value = normalized[column];
     if (value === undefined || value === null) continue;
@@ -733,6 +735,7 @@ const IMPORT_TABLE_ORDER = [
   "host_metrics",
   "host_availability_intervals",
   "host_probe_service_stats",
+  "host_probe_service_blocks",
   "host_traffic_counters",
   "user_traffic_counters",
   "forward_rule_traffic_counters",
@@ -794,6 +797,7 @@ const BEST_EFFORT_MIGRATION_TABLES = new Set<MigrationTableName>([
   "host_metrics",
   "host_availability_intervals",
   "host_probe_service_stats",
+  "host_probe_service_blocks",
   "host_traffic_counters",
   "user_traffic_counters",
   "forward_rule_traffic_counters",
@@ -1160,6 +1164,7 @@ async function prepareImportRow(table: string, source: Record<string, any>, maps
       row.userId = mapRequiredId(maps, "users", source.userId);
       row.isOnline = false;
       row.lastHeartbeat = null;
+      row.agentUpgradeId = row.agentUpgradeState = row.agentUpgradeAfter = row.agentUpgradeFinishedAt = null;
       row.agentUpgradeRequested = false;
       row.agentUpgradeTargetVersion = null;
       row.agentUpgradeReleaseVersion = null;
@@ -1374,6 +1379,7 @@ async function prepareImportRow(table: string, source: Record<string, any>, maps
       return { row };
 
     case "host_probe_service_stats":
+    case "host_probe_service_blocks":
       row.serviceId = mapRequiredId(maps, "host_probe_services", source.serviceId);
       row.hostId = mapRequiredId(maps, "hosts", source.hostId);
       return { row };
@@ -1693,6 +1699,7 @@ async function resetImportedRuntimeState(maps: ImportMaps) {
       mimicStatus: "pending",
       mimicMessage: null,
       mimicCheckedAt: null,
+      agentUpgradeId:null, agentUpgradeState:null, agentUpgradeAfter:null, agentUpgradeFinishedAt:null,
       agentUpgradeRequested: false,
       agentUpgradeTargetVersion: null,
       agentUpgradeReleaseVersion: null,
@@ -1723,7 +1730,7 @@ export async function importDirectSqliteBackup(
     dataScope: "full",
     tables: {},
   };
-  const tableDefs = [...getDatabaseTableDefs()];
+  const tableDefs = getDatabaseTableDefs().filter(table => table.name !== "rule_task_receipts");
 
   await withSqliteExclusive((sqlite) => {
     sqlite.prepare("ATTACH DATABASE ? AS migration_source").run(transfer.filePath);
@@ -1746,6 +1753,7 @@ export async function importDirectSqliteBackup(
       sqlite.exec("BEGIN IMMEDIATE");
       try {
         sqlite.pragma("defer_foreign_keys = ON");
+        sqlite.exec("DELETE FROM main.rule_task_receipts");
         for (const table of [...tableDefs].reverse()) {
           sqlite.exec(`DELETE FROM main.${sqliteIdentifier(table.name)}`);
         }

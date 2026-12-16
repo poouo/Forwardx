@@ -1,3 +1,4 @@
+import { supportsRuntimeSync } from "./agentRouteUtils";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeAgentReportedAddress } from "./agentAddressState";
@@ -58,9 +59,9 @@ test("normalizes legacy database boolean strings before runtime planning", () =>
   assert.equal(normalizeAgentRuntimeBoolean("legacy"), "legacy");
 });
 
-test("Realm legacy transport tuning is normalized off", () => {
+test("only ForwardX tunnels support TCP Fast Open", () => {
   const normalized = normalizeTransportTuningInput(
-    { tcpFastOpen: true, zeroCopy: true },
+    { tcpFastOpen: true },
     "tcp",
     "realm",
     false,
@@ -68,7 +69,7 @@ test("Realm legacy transport tuning is normalized off", () => {
   );
 
   assert.equal(normalized.tcpFastOpen, false);
-  assert.equal(normalized.zeroCopy, false);
+  assert.equal("zeroCopy" in normalized, false);
   assert.throws(
     () => normalizeTransportTuningInput({ tcpFastOpen: true }, "tcp", "realm", false),
     /当前转发方式不支持 TCP Fast Open/,
@@ -86,7 +87,7 @@ test("Realm legacy transport tuning is normalized off", () => {
 
 test("legacy string booleans do not enable tunnel transport options", () => {
   const normalized = normalizeTransportTuningInput(
-    { tcpFastOpen: "0" as any, udpOverTcp: "0" as any, zeroCopy: "0" as any },
+    { tcpFastOpen: "0" as any, udpOverTcp: "0" as any },
     "tcp",
     "gost",
     false,
@@ -94,7 +95,7 @@ test("legacy string booleans do not enable tunnel transport options", () => {
   );
   assert.equal(normalized.tcpFastOpen, false);
   assert.equal(normalized.udpOverTcp, false);
-  assert.equal(normalized.zeroCopy, false);
+  assert.equal("zeroCopy" in normalized, false);
 });
 
 test("retires stale ForwardX Nginx state without requiring or reinstalling Nginx", () => {
@@ -805,4 +806,9 @@ test("retains only the matching reported Guard when removing a rate limit", () =
   assert.equal(hasReportedRuleGuard(rule, [{ ...state, port: 22010 }]), false);
   assert.equal(hasReportedRuleGuard(rule, [{ ...state, protocol: "tcp" }]), false);
   assert.equal(hasReportedRuleGuard(rule, [{ ...state, forwardType: "nginx" }]), false);
+});
+
+test("runtime configuration requires a supported Agent version", () => {
+  for (const version of [null, undefined, "", "unknown", "v2.2.186"]) assert.equal(supportsRuntimeSync(version), false);
+  for (const version of ["v2.2.187", "2.3.1", "3.0.0"]) assert.equal(supportsRuntimeSync(version), true);
 });

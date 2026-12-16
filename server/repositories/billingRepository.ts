@@ -841,7 +841,7 @@ function userSubscriptionsListQuery(db: any, includeRemark = false) {
       userId: userSubscriptions.userId,
       username: users.username,
       name: users.name,
-      ...(includeRemark ? { displayRemark: users.displayRemark } : {}),
+      ...(includeRemark ? { displayRemark: users.displayRemark, userTrafficLimit: users.trafficLimit } : {}),
       userTrafficUsed: users.trafficUsed,
       planId: userSubscriptions.planId,
       planName: subscriptionPlans.name,
@@ -917,7 +917,7 @@ export async function getUserSubscriptionById(id: number) {
 
 export async function listUserSubscriptionsPage(input: PageRequest & {
   userId?: number;
-  status?: "active" | "expired";
+  status?: "active" | "expired" | "exhausted";
   excludeCancelled?: boolean;
   visibility?: SubscriptionListVisibility;
 }) {
@@ -930,7 +930,14 @@ export async function listUserSubscriptionsPage(input: PageRequest & {
   const nowSec = Math.floor(Date.now() / 1000);
   const active = and(eq(userSubscriptions.status, "active"),
     sql`(${userSubscriptions.expiresAt} IS NULL OR ${userSubscriptions.expiresAt} > ${nowSec})`);
-  if (input.status === "active") conditions.push(active);
+  if (input.status === "active" || input.status === "exhausted") conditions.push(active);
+  if (input.status === "exhausted") {
+    // Subscriptions share one effective account quota, including active add-ons.
+    // Filter before counting and paging, without duplicating subscriptions.
+    const exhaustedUsers = db.select({ id: users.id }).from(users)
+      .where(sql`${users.trafficLimit} > 0 AND ${users.trafficUsed} >= ${users.trafficLimit}`);
+    conditions.push(inArray(userSubscriptions.userId, exhaustedUsers));
+  }
   if (input.status === "expired") conditions.push(or(eq(userSubscriptions.status, "expired"),
     and(eq(userSubscriptions.status, "active"), sql`${userSubscriptions.expiresAt} <= ${nowSec}`)));
   const where = conditions.length > 0 ? and(...conditions) : undefined;

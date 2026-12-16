@@ -1,6 +1,6 @@
 {
   "name": "forwardx",
-  "version": "2.3.309",
+  "version": "2.3.310",
   "description": "ForwardX 多主机端口转发与隧道管理面板",
   "license": "AGPL-3.0-only",
   "private": true,
@@ -40,7 +40,7 @@
     "test:port-entry": "node --import tsx --test server/portEntryGroup.test.ts server/portEntryRuntime.test.ts server/portEntryDiagnostics.test.ts client/src/components/PortEntryRuntimeSummary.test.tsx client/src/components/ForwardGroupMembers.test.tsx server/resourceTrafficSummary.test.ts client/src/components/ResourceTrafficSummary.test.tsx client/src/lib/linkAvailability.test.ts server/forwardGroupRuntimeStatus.test.ts server/forwardGroupRename.test.ts server/forwardGroupToggle.test.ts",
     "test:affiliates": "node --import tsx --test server/affiliates.test.ts client/src/pages/Affiliates.test.tsx",
     "test:avatars": "node --import tsx --test shared/avatar.test.ts server/avatars.test.ts client/src/components/AvatarPicker.test.tsx",
-    "test:latency-history": "node --import tsx --test server/latencyHistory.test.ts server/hostAvailability.test.ts server/devHistoryTrendData.test.ts client/src/components/hosts/HostAvailabilityHistory.test.tsx client/src/components/LatencyHistoryDays.test.tsx client/src/lib/historyDayTrend.test.ts server/historyCleanupIndexes.test.ts server/latencySeries.test.ts server/probeCounter.test.ts client/src/lib/latencyChart.test.ts",
+    "test:latency-history": "node --import tsx --test server/probeHistoryBlocks.test.ts server/latencyHistory.test.ts server/hostAvailability.test.ts server/devHistoryTrendData.test.ts client/src/components/hosts/HostAvailabilityHistory.test.tsx client/src/components/LatencyHistoryDays.test.tsx client/src/lib/historyDayTrend.test.ts server/historyCleanupIndexes.test.ts server/latencySeries.test.ts server/probeCounter.test.ts client/src/lib/latencyChart.test.ts",
     "test:support": "node --import tsx --test server/supportTickets.test.ts server/supportTicketNotifications.test.ts client/src/components/SupportTicketMessage.test.tsx client/src/components/SupportTicketManagementSettings.test.tsx client/src/components/NotificationPreferencesCard.test.tsx",
     "test:agent-proxy": "node --import tsx --test server/runtimeBuild.test.ts server/managementProxy.test.ts server/agentToolsManagement.test.ts server/agentInstallScripts.test.ts server/agentTokenOnlineStatus.test.ts server/agentDiscovery.test.ts server/agentDiscoveryScript.test.ts server/mimicBuildCache.test.ts server/panelDockerInstaller.test.ts server/panelInstallerAccelerator.test.ts",
     "test:agent-connectivity": "node --import tsx --test server/agentPanelUrl.test.ts server/hostAgentPanelUrl.test.ts server/hostAgentPanelUrlSchema.test.ts client/src/components/hosts/HostAgentPanelUrlSetting.test.tsx server/telegramApiTimeout.test.ts server/runtimeBuild.test.ts server/runtimeFailoverIntegration.test.ts",

@@ -680,6 +680,7 @@ export const authRouter = router({
       discordAnnouncementSubscribed: z.boolean().optional(),
       supportTicketNotificationSubscribed: z.boolean().optional(),
       animationsEnabled: z.boolean().optional(),
+      animationLevel: z.enum(["off", "standard", "enhanced"]).optional(),
     }))
     .mutation(async ({ input, ctx }) => {
       await db.updateUserProfile(ctx.user.id, {

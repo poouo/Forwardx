@@ -54,6 +54,11 @@ test("local dev seed supplies 30 days of operations fixtures without network cal
         const sources = await ops.getOperationsSources(today, today+86400, 0, "");
         assert.equal(sources.enabled, true);
         assert.equal(sources.totals.ips, 84);
+        const [sample]=await rt.queryRaw("SELECT * FROM operations_source_daily LIMIT 1");
+        const filters={hostId:sample.hostId,ruleId:sample.logicalRuleId,family:sample.ip.includes(":")?"ipv6":"ipv4"};
+        const scoped=await ops.getOperationsSources(sample.dayStart,sample.dayStart+86400,0,"",undefined,"traffic",filters);
+        assert.equal(scoped.totals.sampleHosts,1);assert.equal(scoped.totals.sampleRules,1);assert.ok(scoped.totals.sampledAt);
+        assert.equal((await ops.getOperationsSources(sample.dayStart,sample.dayStart+86400,0,sample.ip,undefined,"traffic",{...filters,family:filters.family==="ipv4"?"ipv6":"ipv4"})).totals.ips,0);
         assert.equal(sources.ips.length, 10);
         assert.equal((await ops.getOperationsSources(today,today+86400,8,"")).ips.length,4);
         const pages = await Promise.all(Array.from({length:9}, (_,page) => ops.getOperationsSources(today,today+86400,page,"")));

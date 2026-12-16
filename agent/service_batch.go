@@ -17,6 +17,7 @@ type managedServiceStartRequest struct {
 	name             string
 	changed          bool
 	signatureMatches bool
+	policyOnly       bool
 	result           chan bool
 }
 
@@ -51,7 +52,7 @@ func newManagedServiceBatcher(window time.Duration, maxBatch int, execute manage
 	}
 }
 
-func (b *managedServiceBatcher) submit(name string, changed bool, signatureMatches bool) bool {
+func (b *managedServiceBatcher) submit(name string, changed bool, signatureMatches bool, policyOnly ...bool) bool {
 	if b == nil || b.execute == nil {
 		return false
 	}
@@ -61,6 +62,7 @@ func (b *managedServiceBatcher) submit(name string, changed bool, signatureMatch
 		name:             name,
 		changed:          changed,
 		signatureMatches: signatureMatches,
+		policyOnly:       len(policyOnly) > 0 && policyOnly[0],
 		result:           result,
 	}
 	return <-result
@@ -119,7 +121,7 @@ func executeSystemdManagedServiceBatch(requests []managedServiceStartRequest) []
 			items = append(items, item)
 		}
 		item.changed = item.changed || request.changed
-		item.canSkip = item.canSkip && !request.changed && request.signatureMatches
+		item.canSkip = item.canSkip && (request.policyOnly || (!request.changed && request.signatureMatches))
 		item.requestIDs = append(item.requestIDs, index)
 	}
 	if len(items) == 0 {
@@ -191,34 +193,83 @@ func executeSystemdManagedServiceBatch(requests []managedServiceStartRequest) []
 	return results
 }
 
+func primeActionServiceActivity(actions []action) {
+	var names []string
+	for _, a := range actions {
+		if a.Op != "apply" || (a.ForwardType != "realm" && a.ForwardType != "socat" && a.ForwardType != "guard") {
+			continue
+		}
+		names = append(names, a.ServiceName, a.ServiceNameExtra)
+	}
+	primeServiceActivity(names)
+}
+
+func primeServiceActivity(names []string) {
+	if len(names) < 2 || !isSystemdHost() {
+		return
+	}
+	primeServiceActivityBatches(names, systemdServicesActive)
+}
+
+func primeServiceActivityBatches(names []string, query func([]string) map[string]bool) {
+	seen := make(map[string]bool, len(names))
+	var pending []string
+	for _, raw := range names {
+		name := sanitizeServiceName(raw)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if _, ok := cachedManagedServiceActivity(name); !ok {
+			pending = append(pending, name)
+		}
+	}
+	for len(pending) > 0 {
+		n := min(len(pending), managedServiceBatchSize)
+		started := time.Now()
+		result := query(pending[:n])
+		managedServiceActivityMu.Lock()
+		for name, active := range result {
+			// A restart may have completed while systemctl was running.
+			if managedServiceActivityCache[name].checkedAt.Before(started) {
+				managedServiceActivityCache[name] = managedServiceActivityEntry{active: active, checkedAt: started}
+			}
+		}
+		managedServiceActivityMu.Unlock()
+		pending = pending[n:]
+	}
+}
+
 func systemdServicesActive(names []string) map[string]bool {
-	active := make(map[string]bool, len(names))
 	if len(names) == 0 {
-		return active
+		return nil
 	}
 	args := make([]string, 0, len(names)+1)
 	args = append(args, "is-active")
 	for _, name := range names {
 		args = append(args, name+".service")
 	}
-	out, err := commandCombinedOutputWithTimeout(10*time.Second, "systemctl", args...)
+	// Keep daemon warnings on stderr separate from ordered service states.
+	out, _ := commandOutputWithTimeout(10*time.Second, "systemctl", args...)
+	return parseSystemdActivity(names, out)
+}
+
+func parseSystemdActivity(names []string, out []byte) map[string]bool {
+	active := make(map[string]bool, len(names))
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	inactiveCount := 0
-	unknownCount := 0
-	for index, name := range names {
-		if index < len(lines) {
-			state := strings.TrimSpace(lines[index])
-			active[name] = state == "active"
-			if state != "active" {
-				inactiveCount++
-			}
-		} else {
-			active[name] = false
-			unknownCount++
-		}
+	// Never attribute diagnostics or a truncated batch to the next unit.
+	if len(lines) != len(names) {
+		return nil
 	}
-	if (err != nil || inactiveCount > 0 || unknownCount > 0) && shouldLogAgentReport("systemd-active-check", agentReportLogInterval) {
-		logf("systemd service check incomplete=%v services=%d inactive=%d unknown=%d error=%v", err != nil, len(names), inactiveCount, unknownCount, err)
+	for i, line := range lines {
+		switch strings.TrimSpace(line) {
+		case "active":
+			active[names[i]] = true
+		case "inactive", "failed", "activating", "deactivating", "reloading", "unknown", "maintenance":
+			active[names[i]] = false
+		default:
+			return nil
+		}
 	}
 	return active
 }
