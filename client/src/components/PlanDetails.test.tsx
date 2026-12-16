@@ -49,7 +49,7 @@ test("new-plan templates and editor use preview and the same character limit wit
   assert.match(editor, /aria-expanded="false"/);
   assert.match(editor, /aria-describedby="plan-description-help"/);
   const source = readFileSync(new URL("../pages/Plans.tsx", import.meta.url), "utf8");
-  assert.match(source, /const openPlanCreate = \(\) => \{\s*setForm\(\{ \.\.\.emptyForm, description: planDescriptionTemplate\(\) \}\)/);
+  assert.match(source, /const openPlanCreate = \(\) => \{\s*setOriginalBindings\(null\);\s*setForm\(\{ \.\.\.emptyForm, description: planDescriptionTemplate\(\) \}\)/);
   assert.match(source, /description: plan.description \|\| ""/);
   const editorSource = readFileSync(new URL("./PlanDescriptionEditor.tsx", import.meta.url), "utf8");
   assert.match(editorSource, /<PlanDetails description=\{value\}/);

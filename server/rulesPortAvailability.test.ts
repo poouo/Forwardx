@@ -79,19 +79,19 @@ test("forward-group port checks cover every entry and exclude the edited templat
       });
       assert.deepEqual(
         await caller.checkPort({ forwardGroupId: 10, sourcePort: 17500, protocol: "tcp" }),
-        { used: true, reason: "Entry agent port 17500 is already used" },
+        { used: true, entries: [{ hostId: 1, conflict: true }], reason: "入口端口已占用" },
       );
       assert.deepEqual(
         await caller.checkPort({ forwardGroupId: 10, sourcePort: 17500, protocol: "udp" }),
-        { used: true, reason: "Entry agent port 17500 is already used" },
+        { used: true, entries: [{ hostId: 1, conflict: true }], reason: "入口端口已占用" },
       );
       assert.deepEqual(
         await caller.checkPort({ forwardGroupId: 10, sourcePort: 17501, protocol: "tcp" }),
-        { used: false },
+        { used: false, entries: [{ hostId: 1, conflict: false }] },
       );
       assert.deepEqual(
         await caller.checkPort({ forwardGroupId: 10, sourcePort: 17500, excludeRuleId: 100, protocol: "tcp" }),
-        { used: false },
+        { used: false, entries: [{ hostId: 1, conflict: false }] },
       );
       assert.deepEqual(
         await caller.checkPort({ forwardGroupId: 10, sourcePort: 16000, protocol: "tcp" }),
@@ -99,7 +99,7 @@ test("forward-group port checks cover every entry and exclude the edited templat
       );
       assert.deepEqual(
         await caller.checkPort({ forwardGroupId: 12, sourcePort: 17650, protocol: "tcp" }),
-        { used: true, reason: "Entry agent port 17650 is already used" },
+        { used: true, entries: [{ hostId: 2, conflict: true }], reason: "入口端口已占用" },
       );
       await assert.rejects(
         () => caller.randomPort({ forwardGroupId: 12, protocol: "tcp" }),
@@ -107,7 +107,7 @@ test("forward-group port checks cover every entry and exclude the edited templat
       );
       assert.deepEqual(
         await caller.checkPort({ forwardGroupId: 13, sourcePort: 17700, excludeRuleId: 130, protocol: "tcp" }),
-        { used: true, reason: "Entry agent port 17700 is already used" },
+        { used: true, entries: [{ hostId: 3, conflict: true }], reason: "入口端口已占用" },
       );
       await assert.rejects(
         () => caller.randomPort({ forwardGroupId: 13, excludeRuleId: 130, protocol: "tcp" }),
@@ -126,7 +126,7 @@ test("forward-group port checks cover every entry and exclude the edited templat
       });
       assert.deepEqual(
         await userCaller.checkPort({ forwardGroupId: 10, sourcePort: 17501, protocol: "tcp" }),
-        { used: false },
+        { used: false, entries: [{ hostId: 1, conflict: false }] },
       );
       assert.deepEqual(
         await userCaller.checkPort({ forwardGroupId: 10, sourcePort: 17700, protocol: "tcp" }),
@@ -257,11 +257,11 @@ test("direct-host create, port lookup, enable, and update paths enforce subscrip
       }
       updateAgentToolInventory(1, { realm: true }, Date.now());
       const availablePort = await limitedCaller.randomPort({ forwardGroupId: 10, protocol: "tcp" });
-      assert.deepEqual(await limitedCaller.checkPort({ forwardGroupId: 10, sourcePort: availablePort.port, protocol: "tcp" }), { used: false });
+      assert.deepEqual(await limitedCaller.checkPort({ forwardGroupId: 10, sourcePort: availablePort.port, protocol: "tcp" }), { used: false, entries: [{ hostId: 1, conflict: false }] });
       updateAgentToolInventory(1, { realm: false }, Date.now());
       await assert.rejects(() => limitedCaller.create({ forwardGroupId: 10, name: "missing-runtime", forwardType: "realm", protocol: "tcp", sourcePort: availablePort.port, targetIp: "203.0.113.20", targetPort: 8080, isEnabled: true }), /缺少转发工具 realm/);
       await insert("forward_rules", ["id", "hostId", "name", "forwardType", "protocol", "sourcePort", "targetIp", "targetPort", "userId", "isEnabled", "isRunning"], [999, 1, "occupied-with-missing-tool", "iptables", "tcp", availablePort.port, "203.0.113.20", 8080, 1, 1, 0]);
-      assert.deepEqual(await limitedCaller.checkPort({ forwardGroupId: 10, sourcePort: availablePort.port, protocol: "tcp" }), { used: true, reason: "Entry agent port " + availablePort.port + " is already used" });
+      assert.deepEqual(await limitedCaller.checkPort({ forwardGroupId: 10, sourcePort: availablePort.port, protocol: "tcp" }), { used: false, configurationError: "所选入口缺少转发工具 realm：entry" });
       await runtime.executeRaw('DELETE FROM "forward_rules" WHERE "id" = ?', [999]);
       await runtime.executeRaw('UPDATE "forward_groups" SET "forwardType" = ? WHERE "id" = ?', ["iptables", 10]);
       await runtime.executeRaw('UPDATE "user_subscriptions" SET "portRangeStart" = ?, "portRangeEnd" = ? WHERE "id" = ?', [17000, 18000, 60]);
