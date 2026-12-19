@@ -8,7 +8,25 @@
 
 - Smoothed desktop sidebar collapse and expansion with a decelerating curve and synchronized rail, workspace spacer and mobile slide timing.
 - Sidebar labels now shrink and expand continuously, reducing icon jumps and layout flicker.
-- USDT direct checkout now shows the gateway expiry, exact transfer amount and a copy-amount action.
+- Unified the host, rule and tunnel view switches, and improved responsive rule-form layout, field alignment and accessible labels. The topology view remains hidden.
+- Simplified host-card upgrade status so upgrade details do not crowd the card. The Pearl theme sidebar indicator no longer produces odd shadows around rounded corners.
+
+### Payments
+
+- USDT collection now supports multiple configured networks, including TRON (TRC20), Ethereum (ERC20), BNB Smart Chain (BEP20), Polygon, Solana, Aptos and Plasma. Customers choose an enabled network at checkout, while older single-network configurations remain compatible.
+- USDT direct checkout shows the gateway expiry, QR code, receiving address, exact token amount and copy actions. The transfer panel displays network-specific warnings, and order queries return the selected network, address and token amount.
+
+### Forwarding and permissions
+
+- Administrators can allow per-rule PROXY Protocol send overrides for GOST, Realm and supported tunnel resources. A rule can inherit the resource setting, disable sending, or select PROXY V1 or V2. Pure UDP, unsupported tunnel modes and unauthorized resources disable the option.
+- PROXY Protocol overrides now synchronize across direct rules, forwarding-group members and tunnel runtime state. Stale rule snapshots no longer survive after the resource permission is disabled.
+- Corrected traffic-billing authorization for chained and parallel forwarding-group members. A revoked member is blocked independently without incorrectly disabling usable parallel members. Permission writes are transactional, and affected Agents and tunnel endpoints are refreshed after a grant changes.
+
+### Administration
+
+- The user traffic and permission dialog no longer overwrites existing grants while data is loading. It submits only edited grant sets, blocks saves after a load failure and waits for all updates before closing.
+
+- Versions are panel `2.3.311`, Android / iOS `2.4.27`, Agent `2.2.220`, and ForwardX FXP runtime `2.2.125`.
 
 ## [2.3.310] - 2026-12-16
 
