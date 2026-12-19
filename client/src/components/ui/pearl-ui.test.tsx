@@ -359,8 +359,8 @@ test("Sidebar animation keeps one geometry transition and avoids large-area blur
   const layout = readFileSync("client/src/components/DashboardLayout.tsx", "utf8");
   const legacyCss = readFileSync("client/src/index.css", "utf8");
   assert.match(sidebar, /data-sidebar="container"/);
-  assert.match(sidebar, /transition-\[width\] ease-linear/);
-  assert.match(sidebar, /transition-\[left,right,width\] ease-linear/);
+  assert.match(sidebar, /transition-\[width\] duration-\[280ms\] ease-\[cubic-bezier\(\.22,1,\.36,1\)\]/);
+  assert.match(sidebar, /transition-\[left,right,width\] duration-\[280ms\] ease-\[cubic-bezier\(\.22,1,\.36,1\)\]/);
   assert.doesNotMatch(sidebar, /backdrop-blur-2xl|supports-\[backdrop-filter\]|transition-\[margin,opa\]/);
   assert.doesNotMatch(sidebar, /transition-\[width,height,padding/);
   assert.doesNotMatch(layout, /transition-\[width,height,padding/);
