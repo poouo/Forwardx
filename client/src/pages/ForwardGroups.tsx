@@ -1,3 +1,4 @@
+import { ProxyOverridePermission } from "@/components/ProxyProtocolFields";
 import {ForwardFamilyFields,supportsFamilies} from "@/components/ForwardFamilyFields";
 import { t as translateText } from "@/i18n";
 import { LinkSpeedTestButton } from "@/components/LinkSpeedTest";
@@ -139,6 +140,7 @@ type GroupForm = {
   forwardType: ForwardType;
   listenFamily:"ipv4"|"ipv6"|null;
   targetFamily:"ipv4"|"ipv6"|null;
+  allowProxyProtocolOverride: boolean;
   proxyProtocolReceive: boolean;
   proxyProtocolSend: boolean;
   proxyProtocolVersion: 1 | 2;
@@ -169,6 +171,7 @@ const makeDefaultForm = (): GroupForm => ({
   protocol: "both",
   forwardType: "iptables",
   listenFamily:null,targetFamily:null,
+  allowProxyProtocolOverride: false,
   proxyProtocolReceive: false,
   proxyProtocolSend: false,
   proxyProtocolVersion: 1,
@@ -1038,6 +1041,7 @@ export function ForwardGroupsContent({
       protocol: normalizeForwardRuleProtocol(group.protocol, "both"),
       forwardType: FORWARD_TYPES.includes(group.forwardType as ForwardType) ? group.forwardType : "iptables",
       listenFamily:group.listenFamily||null,targetFamily:group.targetFamily||null,
+      allowProxyProtocolOverride: !!group.allowProxyProtocolOverride,
       proxyProtocolReceive: !!group.proxyProtocolReceive,
       proxyProtocolSend: !!group.proxyProtocolSend,
       proxyProtocolVersion: Number(group.proxyProtocolVersion) === 2 ? 2 : 1,
@@ -1458,6 +1462,7 @@ export function ForwardGroupsContent({
       protocol: runtimeConfigSupported ? form.protocol : "both",
       forwardType: form.forwardType,
       listenFamily:supportsFamilies(form.forwardType)?form.listenFamily:null,targetFamily:supportsFamilies(form.forwardType)?form.targetFamily:null,
+      allowProxyProtocolOverride: !isChainGroup && runtimeProxyProtocolSupported && form.allowProxyProtocolOverride,
       proxyProtocolReceive: runtimeTcpOptionsSupported && (form.forwardType === "gost" || form.forwardType === "realm") && form.proxyProtocolReceive,
       proxyProtocolSend: runtimeTcpOptionsSupported && (form.forwardType === "gost" || form.forwardType === "realm") && form.proxyProtocolSend,
       proxyProtocolExitReceive: false,
@@ -1685,7 +1690,7 @@ export function ForwardGroupsContent({
   const runtimeTcpOptionsSupported = runtimeConfigMode && form.protocol !== "udp";
   const runtimeProxyProtocolSupported = runtimeTcpOptionsSupported && (form.forwardType === "gost" || form.forwardType === "realm");
   const advancedSettingsConfigured = runtimeProxyProtocolSupported
-    ? (form.proxyProtocolReceive || form.proxyProtocolSend)
+    ? (form.proxyProtocolReceive || form.proxyProtocolSend || form.allowProxyProtocolOverride)
     : false;
   const canManualCheck = activeGroupMode === "failover" || activeGroupMode === "entry";
   const modeMeta: Record<GroupMode, {
@@ -2009,6 +2014,7 @@ export function ForwardGroupsContent({
                   setForm({
                     ...form,
                     forwardType,
+                    allowProxyProtocolOverride: tcpSupported && (forwardType === "gost" || forwardType === "realm") && form.allowProxyProtocolOverride,
                     proxyProtocolReceive: tcpSupported && (forwardType === "gost" || forwardType === "realm") && form.proxyProtocolReceive,
                     proxyProtocolSend: tcpSupported && (forwardType === "gost" || forwardType === "realm") && form.proxyProtocolSend,
                   });
@@ -2117,6 +2123,10 @@ export function ForwardGroupsContent({
                     <Switch checked={runtimeProxyProtocolSupported && form.proxyProtocolSend} disabled={!runtimeProxyProtocolSupported} onCheckedChange={(checked) => setForm({ ...form, proxyProtocolSend: checked })} />
                   </label>
                 </div>
+                {!isChainMode && (
+                  <ProxyOverridePermission checked={form.allowProxyProtocolOverride} disabled={!runtimeProxyProtocolSupported}
+                    onChange={checked => setForm(prev => ({ ...prev, allowProxyProtocolOverride: checked }))} />
+                )}
                 {!runtimeProxyProtocolSupported && <p className="text-xs text-muted-foreground">{translateText("PROXY Protocol 仅支持 TCP 且转发工具为 GOST 或 Realm。")}</p>}
               </div>
 

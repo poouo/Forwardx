@@ -1,6 +1,8 @@
+import { proxyOverrideDisabledReason, proxyOverrideValue, supportsTunnelProxyProtocol } from "../../shared/proxyProtocol";
 import {effectiveFamilies} from "../forwardFamily";
 import { RuleSourcePortError } from "../rulePortError";
 import { dbBool } from "../dbBoolean";
+import { RULE_RESOURCE_AUTHORIZATION_REVOKED_REASON } from "../forwardRuleVisibility";
 import { isIP } from "node:net";
 import { deleteExpiredHistoryRows } from "./historyRetention";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
@@ -160,13 +162,16 @@ async function updateForwardGroupRuntimeIfChanged(db: any, group: any, patch: Re
 }
 
 function managedChildControlState(templateRule: any, existing: any) {
+  // Revocation belongs to the template. Re-enabling it after authorization
+  // must not leave the previous denial stuck on its managed listeners.
+  const previousBlock = nullableString(existing?.protocolBlockReason);
   return {
     disabledByUser: dbBool(templateRule?.disabledByUser),
     disabledByTunnel: dbBool(templateRule?.disabledByTunnel) || dbBool(existing?.disabledByTunnel),
     // Protocol blocks are host-specific. A routine group sync must not clear a
     // real block reported by an Agent just because the visible template is on.
     protocolBlockReason: nullableString(templateRule?.protocolBlockReason)
-      ?? nullableString(existing?.protocolBlockReason),
+      ?? (dbBool(templateRule.isEnabled) && previousBlock === RULE_RESOURCE_AUTHORIZATION_REVOKED_REASON ? null : previousBlock),
   };
 }
 
@@ -2358,6 +2363,10 @@ export function filterForwardGroupFieldsForUse(
     entryGroupId: group.entryGroupId ?? null,
     forwardType: group.forwardType,
     listenFamily: group.listenFamily ?? null,
+    protocol: group.protocol,
+    allowProxyProtocolOverride: dbBool(group.allowProxyProtocolOverride),
+    proxyProtocolSend: dbBool(group.proxyProtocolSend),
+    proxyProtocolVersion: Number(group.proxyProtocolVersion) === 2 ? 2 : 1,
     targetFamily: group.targetFamily ?? null,
     domain: group.domain,
     recordType: group.recordType,
@@ -2800,6 +2809,7 @@ async function ensureMemberRuleForTemplate(group: any, templateRule: any, member
   const directRuntimeSource = preferGroupRuntime ? group : templateRule;
   const failoverRuntimeSource = templateRule;
   const directForwardType = normalizeRuntimeForwardType((directRuntimeSource as any).forwardType);
+  const override = proxyOverrideDisabledReason(group, protocol) ? null : proxyOverrideValue(templateRule.proxyProtocolOverride);
   const directProxySupported = protocolTcpSupported && (directForwardType === "gost" || directForwardType === "realm");
   const templateFailoverEnabled = dbBool((failoverRuntimeSource as any).failoverEnabled) && protocol === "tcp";
   const directFailoverEnabled = templateFailoverEnabled && directForwardType === "gost";
@@ -2807,7 +2817,7 @@ async function ensureMemberRuleForTemplate(group: any, templateRule: any, member
   const tunnelFailoverSupported = member.memberType === "tunnel" && isMainBackupGostTunnelMode(tunnelMode);
   const childFailoverEnabled = member.memberType === "tunnel" ? templateFailoverEnabled && tunnelFailoverSupported : directFailoverEnabled;
   const tunnelProxySupported = member.memberType === "tunnel" && !!tunnel
-    && (tunnelMode === "forwardx" || ["tls", "wss", "tcp", "mtls", "mwss", "mtcp"].includes(tunnelMode));
+    && supportsTunnelProxyProtocol(tunnelMode);
   const tunnelForwardx = member.memberType === "tunnel" && tunnelMode === "forwardx";
   const {
     disabledByUser: childDisabledByUser,
@@ -2838,10 +2848,10 @@ async function ensureMemberRuleForTemplate(group: any, templateRule: any, member
     blockSocks: false,
     blockTls: false,
     proxyProtocolReceive: member.memberType === "tunnel" ? tunnelProxySupported && protocolTcpSupported && dbBool(tunnel.proxyProtocolReceive) : directProxySupported && dbBool((directRuntimeSource as any).proxyProtocolReceive),
-    proxyProtocolSend: member.memberType === "tunnel" ? tunnelProxySupported && protocolTcpSupported && dbBool(tunnel.proxyProtocolSend) : directProxySupported && dbBool((directRuntimeSource as any).proxyProtocolSend),
+    proxyProtocolSend: member.memberType === "tunnel" ? tunnelProxySupported && protocolTcpSupported && dbBool(tunnel.proxyProtocolSend) : directProxySupported && (override === null ? dbBool(directRuntimeSource.proxyProtocolSend) : override !== 0),
     proxyProtocolExitReceive: member.memberType === "tunnel" ? tunnelProxySupported && protocolTcpSupported && dbBool(tunnel.proxyProtocolExitReceive) : false,
     proxyProtocolExitSend: member.memberType === "tunnel" ? tunnelProxySupported && protocolTcpSupported && dbBool(tunnel.proxyProtocolExitSend) : false,
-    proxyProtocolVersion: member.memberType === "tunnel" ? (tunnelProxySupported && Number(tunnel.proxyProtocolVersion) === 2 ? 2 : 1) : (directProxySupported && Number((directRuntimeSource as any).proxyProtocolVersion) === 2 ? 2 : 1),
+    proxyProtocolVersion: member.memberType === "tunnel" ? (tunnelProxySupported && Number(tunnel.proxyProtocolVersion) === 2 ? 2 : 1) : (directProxySupported && (override || Number(directRuntimeSource.proxyProtocolVersion)) === 2 ? 2 : 1),
     tcpFastOpen: member.memberType === "tunnel" && tunnelForwardx && protocolTcpSupported && dbBool(tunnel.tcpFastOpen),
     udpOverTcp: member.memberType === "tunnel" ? tunnelForwardx && protocolUdpSupported && dbBool(tunnel.udpOverTcp) : false,
     udpOverTcpPort: null,
@@ -3623,6 +3633,15 @@ export async function reorderForwardGroups(groupMode: ForwardGroupMode, ids: num
 export async function updateForwardGroup(id: number, data: Partial<InsertForwardGroup>, options: { skipSync?: boolean } = {}) {
   const db = await getDb();
   await db.update(forwardGroups).set({ ...data, updatedAt: nowDate() }).where(eq(forwardGroups.id, id));
+  // Disabled failover groups skip child sync. Clear their templates too, so
+  // re-enabling overrides later never restores a previously revoked choice.
+  if (data.allowProxyProtocolOverride === false) {
+    await db.update(forwardRules).set({ proxyProtocolOverride: null, updatedAt: nowDate() }).where(and(
+      eq(forwardRules.forwardGroupId, id),
+      eq(forwardRules.isForwardGroupTemplate, true),
+      isNotNull(forwardRules.proxyProtocolOverride),
+    ));
+  }
   if (!options.skipSync) {
     await syncForwardGroupRules(id);
     const group = await getForwardGroupById(id);

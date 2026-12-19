@@ -2,6 +2,14 @@
 
 [简体中文](CHANGELOG.md) | [English](CHANGELOG.en.md)
 
+## [2.3.311] - 2026-12-19
+
+### Interface
+
+- Smoothed desktop sidebar collapse and expansion with a decelerating curve and synchronized rail, workspace spacer and mobile slide timing.
+- Sidebar labels now shrink and expand continuously, reducing icon jumps and layout flicker.
+- USDT direct checkout now shows the gateway expiry, exact transfer amount and a copy-amount action.
+
 ## [2.3.310] - 2026-12-16
 
 ### Before upgrading

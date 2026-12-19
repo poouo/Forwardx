@@ -902,6 +902,35 @@
       box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
+  /* Keep labels in the layout while the rail changes width. Removing them with
+     sr-only makes the icon jump halfway through the width transition. */
+  .group[data-collapsible="icon"] [data-sidebar="menu-button"] .sidebar-nav-label {
+    max-width: 0;
+    margin-left: -.5rem;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+    white-space: nowrap;
+    transition:
+      max-width 280ms cubic-bezier(.22, 1, .36, 1),
+      margin-left 280ms cubic-bezier(.22, 1, .36, 1),
+      opacity 140ms ease;
+  }
+
+  .group:not([data-collapsible="icon"]) [data-sidebar="menu-button"] .sidebar-nav-label {
+    max-width: 14rem;
+    margin-left: 0;
+    opacity: 1;
+    transition:
+      max-width 280ms cubic-bezier(.22, 1, .36, 1),
+      margin-left 280ms cubic-bezier(.22, 1, .36, 1),
+      opacity 180ms ease 70ms;
+  }
+
+  .group[data-collapsible="icon"] [data-sidebar="menu-button"] {
+    gap: 0;
+  }
+
   .group[data-collapsible="icon"] [data-sidebar="menu-button"] .sidebar-nav-icon,
   .group[data-collapsible="icon"] .collapsed-sidebar-logo-button svg {
     shape-rendering: geometricPrecision;
@@ -1661,7 +1690,6 @@
   background: color-mix(in srgb, var(--muted) 70%, transparent);
 }
 .panel-view-switch button { border-radius: 8px; color: var(--muted-foreground); }
-.panel-view-switch button.rounded-none { border-radius: 8px; }
 .panel-view-switch button[aria-pressed="true"] {
   color: var(--primary);
   background: var(--card);

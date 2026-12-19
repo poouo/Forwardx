@@ -4,7 +4,8 @@ import { z } from "zod";
 import * as db from "../db";
 import { FORWARD_TYPES } from "../../shared/forwardTypes";
 import { isBuiltinAvatarValue, isValidAvatarValue } from "../../shared/avatar";
-import { ensureAdminOrSelf, refreshUserForwardEndpoints } from "./helpers";
+import { ensureAdminOrSelf, pushTunnelEndpointRefresh, refreshUserForwardEndpoints } from "./helpers";
+import { pushAgentRefresh } from "../agentEvents";
 import { onlyPortAccessLimitChanged } from "../portAccessLimits";
 import { clearLinkAccessScopeCache } from "../linkAccessView";
 import { getEmailConfig, sendMail } from "../email";
@@ -239,7 +240,7 @@ export const usersRouter = router({
       .input(z.object({ userId: z.number(), hostIds: z.array(z.number()) }))
       .mutation(async ({ input, ctx }) => {
         await withKeyedTaskLock(`user-resource-permissions:${input.userId}`, async () => {
-          await db.setUserHostPermissions(input.userId, input.hostIds);
+          await db.withDatabaseTransaction(() => db.setUserHostPermissions(input.userId, input.hostIds));
           clearLinkAccessScopeCache();
           await reconcileUserRuleResourceAuthorization(input.userId);
         });
@@ -256,7 +257,7 @@ export const usersRouter = router({
       .input(z.object({ userId: z.number(), forwardGroupIds: z.array(z.number()) }))
       .mutation(async ({ input, ctx }) => {
         await withKeyedTaskLock(`user-resource-permissions:${input.userId}`, async () => {
-          await db.setUserForwardGroupPermissions(input.userId, input.forwardGroupIds);
+          await db.withDatabaseTransaction(() => db.setUserForwardGroupPermissions(input.userId, input.forwardGroupIds));
           clearLinkAccessScopeCache();
           await reconcileUserRuleResourceAuthorization(input.userId);
         });
@@ -274,9 +275,11 @@ export const usersRouter = router({
         }
         const previous = input.resource === "host" ? await db.getUserAllowedHostIds(input.userId) : input.resource === "tunnel" ? await db.getUserAllowedTunnelIds(input.userId) : await db.getUserManualAllowedForwardGroupIds(input.userId);
         const next = input.operation === "add" ? Array.from(new Set([...previous, ...input.resourceIds])) : previous.filter(id => !input.resourceIds.includes(id));
-        if (input.resource === "host") await db.setUserHostPermissions(input.userId, next);
-        else if (input.resource === "tunnel") await db.setUserTunnelPermissions(input.userId, next);
-        else await db.setUserForwardGroupPermissions(input.userId, next);
+        await db.withDatabaseTransaction(() => {
+          if (input.resource === "host") return db.setUserHostPermissions(input.userId, next);
+          if (input.resource === "tunnel") return db.setUserTunnelPermissions(input.userId, next);
+          return db.setUserForwardGroupPermissions(input.userId, next);
+        });
         clearLinkAccessScopeCache();
         await reconcileUserRuleResourceAuthorization(input.userId);
         console.info(`[Users] Changed resource permissions userId=${input.userId} resource=${input.resource} operation=${input.operation} count=${input.resourceIds.length} ${actorLabel(ctx)}`);
@@ -300,10 +303,26 @@ export const usersRouter = router({
       }))
       .mutation(async ({ input, ctx }) => {
         const recovery = await withKeyedTaskLock(`user-resource-permissions:${input.userId}`, async () => {
-          await db.setUserTrafficBillingPermissions(input.userId, input.hostIds, input.tunnelIds, input.forwardGroupIds);
+          const previous = await db.getUserTrafficBillingPermissions(input.userId);
+          await db.withDatabaseTransaction(() => db.setUserTrafficBillingPermissions(input.userId, input.hostIds, input.tunnelIds, input.forwardGroupIds));
           clearLinkAccessScopeCache();
           const nextRecovery = await db.recoverUserForwardAccessIfEligible(input.userId);
           await reconcileUserRuleResourceAuthorization(input.userId);
+          // A partial revocation keeps the template enabled. Wake the changed
+          // endpoints without resetting unrelated listeners on the same group.
+          if (!nextRecovery.restored) {
+            const changed = (before: number[], after: number[]) => {
+              const ids = new Set(before);
+              for (const id of new Set(after)) if (!ids.delete(id)) ids.add(id);
+              return ids;
+            };
+            const reason = "traffic-billing-member-permission-changed";
+            for (const id of changed(previous.hostIds, input.hostIds)) pushAgentRefresh(id, reason, { urgent: true });
+            for (const id of changed(previous.tunnelIds, input.tunnelIds)) {
+              const tunnel = await db.getTunnelById(id);
+              if (tunnel) await pushTunnelEndpointRefresh(tunnel, reason, { urgent: true });
+            }
+          }
           return nextRecovery;
         });
         if (recovery.restored) {
@@ -322,7 +341,7 @@ export const usersRouter = router({
       .input(z.object({ userId: z.number(), tunnelIds: z.array(z.number()) }))
       .mutation(async ({ input, ctx }) => {
         await withKeyedTaskLock(`user-resource-permissions:${input.userId}`, async () => {
-          await db.setUserTunnelPermissions(input.userId, input.tunnelIds);
+          await db.withDatabaseTransaction(() => db.setUserTunnelPermissions(input.userId, input.tunnelIds));
           clearLinkAccessScopeCache();
           await reconcileUserRuleResourceAuthorization(input.userId);
         });

@@ -1,3 +1,4 @@
+import { supportsTunnelProxyProtocol } from "../../shared/proxyProtocol";
 import { dbBool } from "../dbBoolean";
 import { adminProcedure, protectedProcedure, router } from "../_core/trpc";
 import { z } from "zod";
@@ -204,17 +205,12 @@ async function requireForwardXRelayFailoverAgentVersions(hostIds: number[]) {
   throw new Error(`ForwardX 中转故障转移需要入口 Agent 升级到 v${AGENT_FORWARDX_RELAY_FAILOVER_VERSION} 或更高版本：${labels.join("、")}`);
 }
 
-function isTunnelProxyProtocolSupported(mode: unknown) {
-  const normalized = normalizeTunnelMode(mode);
-  return normalized === "forwardx" || ["tls", "wss", "tcp", "mtls", "mwss", "mtcp"].includes(normalized);
-}
-
 function isTunnelForwardXMode(mode: unknown) {
   return normalizeTunnelMode(mode) === "forwardx";
 }
 
 function normalizeTunnelRuntimeOptions(input: any, mode: unknown) {
-  const proxySupported = isTunnelProxyProtocolSupported(mode);
+  const proxySupported = supportsTunnelProxyProtocol(mode);
   const forwardxMode = isTunnelForwardXMode(mode);
   const proxyAny = proxySupported && (
     dbBool(input.proxyProtocolReceive) ||
@@ -223,6 +219,7 @@ function normalizeTunnelRuntimeOptions(input: any, mode: unknown) {
     dbBool(input.proxyProtocolExitSend)
   );
   return {
+    allowProxyProtocolOverride: proxySupported && dbBool(input.allowProxyProtocolOverride),
     proxyProtocolReceive: proxySupported && dbBool(input.proxyProtocolReceive),
     proxyProtocolSend: proxySupported && dbBool(input.proxyProtocolSend),
     proxyProtocolExitReceive: proxySupported && dbBool(input.proxyProtocolExitReceive),
@@ -1031,6 +1028,7 @@ export const tunnelsRouter = router({
         certKeyPem: z.string().max(MAX_NGINX_CERT_BYTES).nullable().optional(),
         networkType: tunnelNetworkTypeSchema.optional().default("public"),
         connectHost: z.string().max(128).nullable().optional(),
+        allowProxyProtocolOverride: z.boolean().optional(),
         proxyProtocolReceive: z.boolean().optional().default(false),
         proxyProtocolSend: z.boolean().optional().default(false),
         proxyProtocolExitReceive: z.boolean().optional().default(false),
@@ -1304,6 +1302,7 @@ export const tunnelsRouter = router({
         certKeyPem: z.string().max(MAX_NGINX_CERT_BYTES).nullable().optional(),
         networkType: tunnelNetworkTypeSchema.optional(),
         connectHost: z.string().max(128).nullable().optional(),
+        allowProxyProtocolOverride: z.boolean().optional(),
         proxyProtocolReceive: z.boolean().optional(),
         proxyProtocolSend: z.boolean().optional(),
         proxyProtocolExitReceive: z.boolean().optional(),
@@ -1437,6 +1436,7 @@ export const tunnelsRouter = router({
           (data as any).trafficMultiplier = normalizeTrafficMultiplier((data as any).trafficMultiplier);
         }
         const tunnelRuntimeKeys = [
+          "allowProxyProtocolOverride",
           "proxyProtocolReceive",
           "proxyProtocolSend",
           "proxyProtocolExitReceive",

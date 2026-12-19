@@ -3,6 +3,7 @@ import { t as translateText } from "@/i18n";
 import DashboardLayout from "@/components/DashboardLayout";
 import PaymentCheckoutDialog from "@/components/PaymentCheckoutDialog";
 import PaymentFeeBreakdown from "@/components/PaymentFeeBreakdown";
+import UsdtNetworkSelect from "@/components/UsdtNetworkSelect";
 import { PlanPurchaseQuantity, planPurchaseQuote, discountQuoteKey } from "@/components/PlanPurchaseQuantity";
 import { billingCycleLabel, PlanBillingCycleSelect } from "@/components/PlanBillingCycleSelect";
 import { PlanCheckoutBenefits } from "@/components/PlanCheckoutBenefits";
@@ -29,6 +30,7 @@ import { CheckCircle2, Coins, CreditCard, Lock, Package, RefreshCw, Route, Serve
 import { useState } from "react";
 import { toast } from "@/lib/localizedToast";
 import { paymentMethodSupportsCurrency, type PaymentType } from "@shared/paymentMethods";
+import type { GmPayNetwork } from "@shared/paymentNetworks";
 
 function money(cents?: number, currency = "CNY") {
   return new Intl.NumberFormat(getFormatLocale(), { style: "currency", currency }).format((cents || 0) / 100);
@@ -202,6 +204,9 @@ export default function Store() {
   const [billingCycleDays, setBillingCycleDays] = useState<number | undefined>();
   const [preferredPaymentType, setPaymentType] = useState<PaymentType>("stripe");
   const paymentType = paymentMethods.find(method => method.value === preferredPaymentType)?.value ?? paymentMethods[0]?.value ?? preferredPaymentType;
+  const usdtNetworks = (paymentMethods.find(method => method.value === "usdt") as any)?.networks as GmPayNetwork[] | undefined;
+  const [usdtNetwork, setUsdtNetwork] = useState<GmPayNetwork | undefined>();
+  const selectedUsdtNetwork = usdtNetwork && usdtNetworks?.includes(usdtNetwork) ? usdtNetwork : usdtNetworks?.[0];
   const [payMode, setPayMode] = useState<"gateway" | "balance">("gateway");
   const [discountCode, setDiscountCode] = useState("");
   const [discountPreview, setDiscountPreview] = useState<any | null>(null);
@@ -259,6 +264,8 @@ export default function Store() {
   const buy = (plan: any) => {
     const firstMethod = availablePaymentMethods.find(method => paymentMethodSupportsCurrency(method, plan.currency || "CNY"))?.value;
     if (firstMethod) setPaymentType(firstMethod);
+    const firstUsdtNetwork = (availablePaymentMethods.find(method => method.value === "usdt") as any)?.networks?.[0];
+    if (firstUsdtNetwork) setUsdtNetwork(firstUsdtNetwork);
     setPayMode(firstMethod ? "gateway" : "balance");
     setDiscountCode("");
     setDiscountPreview(null);
@@ -280,6 +287,7 @@ export default function Store() {
       quantity: purchaseTotals.quantity,
       billingCycleDays: selectedCycleDays,
       paymentType,
+      ...(paymentType === "usdt" && selectedUsdtNetwork ? { usdtNetwork: selectedUsdtNetwork } : {}),
       planId: selectedPlan.id,
       subscriptionId: selectedPlan.renewalSubscriptionId ?? undefined,
       discountCode: billingFeatures?.discountEnabled ? discountCode.trim() || undefined : undefined,
@@ -485,6 +493,7 @@ export default function Store() {
                     {payMode === "gateway" && paymentType === method.value && <CheckCircle2 className="h-4 w-4" />}
                   </button>
                 ))}
+                {payMode === "gateway" && paymentType === "usdt" && <UsdtNetworkSelect networks={usdtNetworks} value={selectedUsdtNetwork} onChange={setUsdtNetwork} />}
                 {paymentMethods.length === 0 && (
                   <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">{translateText("暂无在线支付方式。")}</div>
                 )}

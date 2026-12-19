@@ -1,3 +1,4 @@
+import { proxyOverrideValue } from "@shared/proxyProtocol";
 import { t as translateText } from "@/i18n";
 import { chunkBatchItems } from "@/lib/batchOperations";
 import { RULE_TRANSFER_FILE_KIND, RULE_TRANSFER_FILE_VERSION, RULE_TRANSFER_MAX_IMPORT_COUNT, exportRulePolicy, serializeRuleTransferText, type RuleTransferFileRule } from "@/lib/ruleTransfer";
@@ -110,6 +111,7 @@ function exportRuleForTransfer(rule: any): RuleTransferFileRule {
     targetPort: Number(rule?.targetPort || 0),
     isEnabled: rule?.isEnabled !== false,
     telegramErrorNotifyEnabled: Boolean(rule?.telegramErrorNotifyEnabled),
+    proxyProtocolOverride: proxyOverrideValue(rule?.proxyProtocolOverride),
     proxyProtocolReceive: Boolean(rule?.proxyProtocolReceive),
     proxyProtocolSend: Boolean(rule?.proxyProtocolSend),
     proxyProtocolExitReceive: Boolean(rule?.proxyProtocolExitReceive),

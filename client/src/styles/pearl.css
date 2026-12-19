@@ -281,8 +281,7 @@
   .pearl-topbar-actions { display: flex; align-items: center; gap: .5rem; flex-shrink: 0; }
   .pearl-topbar-actions select { max-width: 10rem; }
   .pearl-nav-content { position: relative; isolation: isolate; }
-  .pearl-nav-indicator { position: absolute; z-index: -1; pointer-events: none; border: 1px solid color-mix(in srgb, var(--primary) 13%, var(--border)); border-radius: 12px; background: var(--pearl-surface); box-shadow: var(--pearl-shadow); }
-  .pearl-nav-content[data-indicator-ready] [data-sidebar="menu-button"][data-active="true"] { background: transparent; box-shadow: none; }
+  .pearl-nav-indicator { position: absolute; z-index: -1; pointer-events: none; border: 1px solid color-mix(in srgb, var(--primary) 13%, var(--border)); border-radius: 12px; background: var(--pearl-surface); box-shadow: inset 0 1px 0 var(--pearl-highlight); }
   .pearl-nav-content [data-sidebar="menu-button"] { border-radius: 12px; padding-inline: .8rem; font-weight: 500; }
   .pearl-nav-content [data-sidebar="menu-button"][data-active="true"] .sidebar-nav-icon { color: var(--primary); }
   .pearl-nav-content [data-sidebar="group-label"] { font-size: .75rem; letter-spacing: 0; text-transform: none; color: var(--muted-foreground); }
@@ -441,7 +440,7 @@
 
 /* Toolbars share a control rhythm without changing dense card/list controls.
    Unlayered so page-level h-8/h-10 utilities cannot split a single toolbar. */
-.pearl-toolbar :is(.pearl-button, .pearl-field, .pearl-select-trigger, [data-date-picker-trigger]) {
+.pearl-toolbar :is(.pearl-button, .pearl-field, .pearl-select-trigger, [data-date-picker-trigger]):not(.panel-view-switch > *) {
   height: 36px;
   min-height: 36px;
   border-radius: 10px;
@@ -452,7 +451,7 @@
   .rule-traffic-summary .rule-traffic-total { flex-direction: column; align-items: flex-start; gap: 4px; }
 }
 @media (max-width: 767px) and (pointer: coarse) {
-  .pearl-toolbar :is(.pearl-button, .pearl-field, .pearl-select-trigger, [data-date-picker-trigger]) {
+  .pearl-toolbar :is(.pearl-button, .pearl-field, .pearl-select-trigger, [data-date-picker-trigger]):not(.panel-view-switch > *) {
     height: 44px;
     min-height: 44px;
   }
@@ -551,9 +550,14 @@ html[data-forwardx-motion-paused] .pearl-shell .forwardx-icon-spin { animation-p
 .pearl-workspace { min-width: 0; }
 .pearl-nav-content [data-sidebar="menu-button"][data-active="true"] {
   color: var(--primary);
-  background: var(--pearl-surface);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 13%, var(--border)), var(--pearl-shadow);
+  background: transparent;
+  box-shadow: none;
   transition: none;
+}
+/* Once measured, the sliding indicator paints the entire selection. */
+.pearl-nav-content:not([data-indicator-ready]) [data-sidebar="menu-button"][data-active="true"] {
+  background: var(--pearl-surface);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 13%, var(--border));
 }
 .pearl-nav-content [data-sidebar="menu-button"][data-active="true"]:focus-visible {
   outline: 2px solid var(--sidebar-ring);

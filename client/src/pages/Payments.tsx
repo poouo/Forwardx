@@ -24,6 +24,7 @@ import { SlidingTabsList, type SlidingTabItem } from "@/components/ui/sliding-ta
 import { Textarea } from "@/components/ui/textarea";
 import { useUrlTab } from "@/hooks/useUrlTab";
 import { PAYPAL_CURRENCIES, type PayPalCurrency, type PaymentType } from "@shared/paymentMethods";
+import { GM_PAY_NETWORK_LABELS, GM_PAY_NETWORKS } from "@shared/paymentNetworks";
 import { trpc } from "@/lib/trpc";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import {
@@ -102,6 +103,7 @@ type PaymentConfigForm = {
     pid: string;
     secretKey: string;
     network: "tron" | "ethereum" | "bsc" | "polygon" | "solana" | "aptos" | "plasma";
+    networks: Array<"tron" | "ethereum" | "bsc" | "polygon" | "solana" | "aptos" | "plasma">;
     signatureAlgorithm: "md5" | "hmac-sha256";
   };
   fees: Record<PaymentType, { enabled: boolean; rateBps: number; fixedCents: number }>;
@@ -184,6 +186,7 @@ const emptyForm: PaymentConfigForm = {
     pid: "",
     secretKey: "",
     network: "tron",
+    networks: ["tron"],
     signatureAlgorithm: "md5",
   },
   fees: {
@@ -355,6 +358,7 @@ export default function Payments() {
         pid: config.gmpay?.pid || "",
         secretKey: "",
         network: config.gmpay?.network || "tron",
+        networks: (config.gmpay?.networks?.length ? config.gmpay.networks : [config.gmpay?.network || "tron"]) as PaymentConfigForm["gmpay"]["networks"],
         signatureAlgorithm: config.gmpay?.signatureAlgorithm || "md5",
       },
       fees: {
@@ -846,6 +850,25 @@ export default function Payments() {
                     </SelectContent>
                   </Select>
                 </Field>
+                <div className="space-y-2 md:col-span-2">
+                  <Label>{translateText("可用 USDT 网络")}</Label>
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {GM_PAY_NETWORKS.map((network) => {
+                      const selected = form.gmpay.networks.includes(network);
+                      return <button
+                        key={network}
+                        type="button"
+                        className={`rounded-lg border px-3 py-2 text-left text-sm transition-colors ${selected ? "border-primary bg-primary/10 text-primary" : "border-border/60 bg-background/60 hover:bg-muted/60"}`}
+                        onClick={() => setForm((prev) => {
+                          const next = selected ? prev.gmpay.networks.filter((item) => item !== network) : [...prev.gmpay.networks, network];
+                          if (next.length === 0) return prev;
+                          return { ...prev, gmpay: { ...prev.gmpay, networks: next, network: next.includes(prev.gmpay.network) ? prev.gmpay.network : next[0] } };
+                        })}
+                      >{selected ? "✓ " : ""}{GM_PAY_NETWORK_LABELS[network]}</button>;
+                    })}
+                  </div>
+                  <p className="text-xs text-muted-foreground">{translateText("用户下单时可从这些网络中选择，至少保留一个网络。")}</p>
+                </div>
                 <div className="flex min-h-10 flex-wrap items-center justify-between gap-3 rounded-lg border bg-background/70 px-4 py-3 md:col-span-2">
                   <div className="flex min-w-0 items-center gap-2 text-sm">
                     {testGmPayGateway.data ? (
@@ -900,7 +923,7 @@ export default function Payments() {
                   </Select>
                 </Field>
                 <div className="flex items-end">
-                  <Button className="w-full" onClick={() => createOrder.mutate({ amount: Number(amount), paymentType, orderType: "test", returnPath: "/payments" })} disabled={createOrder.isPending}>
+                  <Button className="w-full" onClick={() => createOrder.mutate({ amount: Number(amount), paymentType, ...(paymentType === "usdt" ? { usdtNetwork: form.gmpay.network } : {}), orderType: "test", returnPath: "/payments" })} disabled={createOrder.isPending}>
                     {createOrder.isPending ? <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> : <ExternalLink className="mr-2 h-4 w-4" />}{translateText("创建订单")}</Button>
                 </div>
                 {paymentType === "paypal" && <div className="md:col-span-3">

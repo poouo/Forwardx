@@ -7,6 +7,7 @@ import DataSectionLoading from "@/components/DataSectionLoading";
 import BillingExportButton from "@/components/BillingExportButton";
 import PaymentCheckoutDialog from "@/components/PaymentCheckoutDialog";
 import PaymentFeeBreakdown from "@/components/PaymentFeeBreakdown";
+import UsdtNetworkSelect from "@/components/UsdtNetworkSelect";
 import { PersistentPagination, usePersistentPageRequest, useServerPagination } from "@/components/PersistentPagination";
 import { paymentRemainingSeconds, type CheckoutOrder } from "@/lib/paymentCheckout";
 import { paymentStatusText } from "@/lib/paymentStatus";
@@ -24,6 +25,7 @@ import { CheckCircle2, CreditCard, Gift, Package, ReceiptText, RefreshCw, Wallet
 import { useState } from "react";
 import { toast } from "@/lib/localizedToast";
 import type { PaymentType } from "@shared/paymentMethods";
+import type { GmPayNetwork } from "@shared/paymentNetworks";
 
 function money(cents?: number | null, currency = "CNY") {
   return new Intl.NumberFormat(getFormatLocale(), { style: "currency", currency }).format((Number(cents) || 0) / 100);
@@ -94,6 +96,9 @@ export default function Wallet() {
   const [amount, setAmount] = useState("50");
   const [preferredPaymentType, setPaymentType] = useState<PaymentType>("stripe");
   const paymentType = paymentMethods.find(method => method.value === preferredPaymentType)?.value ?? paymentMethods[0]?.value ?? preferredPaymentType;
+  const usdtNetworks = (paymentMethods.find(method => method.value === "usdt") as any)?.networks as GmPayNetwork[] | undefined;
+  const [usdtNetwork, setUsdtNetwork] = useState<GmPayNetwork | undefined>();
+  const selectedUsdtNetwork = usdtNetwork && usdtNetworks?.includes(usdtNetwork) ? usdtNetwork : usdtNetworks?.[0];
   const [redeemCode, setRedeemCode] = useState("");
 
   const createOrder = trpc.payment.createOrder.useMutation({
@@ -133,6 +138,8 @@ export default function Wallet() {
   const openRecharge = () => {
     const first = paymentMethods[0]?.value;
     if (first) setPaymentType(first);
+    const firstUsdtNetwork = (paymentMethods.find(method => method.value === "usdt") as any)?.networks?.[0];
+    if (firstUsdtNetwork) setUsdtNetwork(firstUsdtNetwork);
     setRechargeOpen(true);
   };
 
@@ -380,13 +387,14 @@ export default function Wallet() {
                     ))}
                   </SelectContent>
                 </Select>
+                {paymentType === "usdt" && <UsdtNetworkSelect networks={usdtNetworks} value={selectedUsdtNetwork} onChange={setUsdtNetwork} />}
               </div>
               <PaymentFeeBreakdown amountCents={Math.max(0, Math.round(Number(amount) * 100) || 0)} paymentType={paymentType} enabled={paymentMethods.length > 0 && Number(amount) > 0} />
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setRechargeOpen(false)}>{translateText("取消")}</Button>
               <Button
-                onClick={() => createOrder.mutate({ amount: Number(amount), paymentType, returnPath: "/wallet" })}
+                onClick={() => createOrder.mutate({ amount: Number(amount), paymentType, ...(paymentType === "usdt" && selectedUsdtNetwork ? { usdtNetwork: selectedUsdtNetwork } : {}), returnPath: "/wallet" })}
                 disabled={!amount || paymentMethods.length === 0 || createOrder.isPending}
               >
                 {createOrder.isPending ? <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> : <CreditCard className="mr-2 h-4 w-4" />}{translateText("去支付")}</Button>

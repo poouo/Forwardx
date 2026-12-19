@@ -44,7 +44,6 @@ import {
   formatUptime,
   HostRegionBadge,
   hostPrimaryAddressText,
-  AgentUpgradeProgress,
   isAgentUpgradeTimedOut,
   isAgentVersionBehind,
   metricUsageProgressClass,
@@ -551,11 +550,10 @@ export default function HostCard({
                   <Badge variant="outline" className="shrink-0 border-amber-500/30 px-1.5 py-0 text-[11px] text-amber-500">{translateText("新版")}</Badge>
                 )}
               </div>
-              <AgentUpgradeProgress host={host} />
-              {!host.agentUpgradeId && host.agentUpgradeRequested && (
+              {host.agentUpgradeRequested && (
                 <div className="mt-1 flex flex-wrap gap-1.5">
                   <Badge variant="outline" className={`shrink-0 px-1.5 py-0 text-[11px] ${agentUpgradeTimedOut ? "border-destructive/30 text-destructive" : "border-primary/25 text-primary"}`}>
-                    {agentUpgradeTimedOut ? translateText("超时未确认") : translateText("升级中")}
+                    {agentUpgradeTimedOut ? translateText("升级失败") : translateText("升级中")}
                   </Badge>
                 </div>
               )}
@@ -582,11 +580,10 @@ export default function HostCard({
                   <Badge variant="outline" className="shrink-0 border-amber-500/30 px-1.5 py-0 text-[11px] text-amber-500">{translateText("新版")}</Badge>
                 )}
               </div>
-              <AgentUpgradeProgress host={host} />
-              {!host.agentUpgradeId && host.agentUpgradeRequested && (
+              {host.agentUpgradeRequested && (
                 <div className="mt-1 flex flex-wrap gap-1.5">
                   <Badge variant="outline" className={`shrink-0 px-1.5 py-0 text-[11px] ${agentUpgradeTimedOut ? "border-destructive/30 text-destructive" : "border-primary/25 text-primary"}`}>
-                    {agentUpgradeTimedOut ? translateText("超时未确认") : translateText("升级中")}
+                    {agentUpgradeTimedOut ? translateText("升级失败") : translateText("升级中")}
                   </Badge>
                 </div>
               )}

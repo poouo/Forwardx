@@ -35,6 +35,7 @@ export type ForwardGroupInput = {
   protocol?: ForwardRuleProtocol;
   forwardType?: "iptables" | "nftables" | "realm" | "socat" | "gost" | "nginx";
   listenFamily?:Family; targetFamily?:Family;
+  allowProxyProtocolOverride?: boolean;
   proxyProtocolReceive?: boolean;
   proxyProtocolSend?: boolean;
   proxyProtocolExitReceive?: boolean;
@@ -210,6 +211,7 @@ async function normalizeForwardGroupInput(input: ForwardGroupInput, userId?: num
     // backfilled with false by the schema migration and become opted in only
     // after an explicit administrator save.
     failoverRuntimeInheritanceEnabled: true,
+    allowProxyProtocolOverride: runtimeProxyProtocolSupported && groupMode !== "chain" && groupType === "host" && !!input.allowProxyProtocolOverride,
     proxyProtocolReceive: runtimeProxyProtocolSupported && !!input.proxyProtocolReceive,
     proxyProtocolSend: runtimeProxyProtocolSupported && !!input.proxyProtocolSend,
     proxyProtocolExitReceive: false,

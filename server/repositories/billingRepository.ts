@@ -4058,7 +4058,7 @@ export async function updatePaymentOrder(outTradeNo: string, data: Partial<Inser
   });
 }
 
-export async function setPaymentOrderCheckout(outTradeNo: string, data: { tradeNo: string | null; payUrl: string | null; qrCode: string | null }) {
+export async function setPaymentOrderCheckout(outTradeNo: string, data: { tradeNo: string | null; payUrl: string | null; qrCode: string | null; paymentNetwork?: string | null; paymentAddress?: string | null; paymentTokenAmount?: string | null }) {
   const db = await getDb();
   if (!db) return undefined;
   // A fast callback can fulfill the order before the create response arrives.

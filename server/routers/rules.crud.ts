@@ -1,3 +1,5 @@
+import { proxyOverrideDisabledReason, proxyOverrideValue, type ProxyProtocolOverride } from "../../shared/proxyProtocol";
+import { resolveRuleProxyProtocolOptions } from "../gostProxyProtocol";
 import {checkFamilyBackend,effectiveFamilies,ruleFamilies} from "../forwardFamily";
 import { RuleSourcePortError } from "../rulePortError";
 import { dbBool } from "../dbBoolean";
@@ -14,6 +16,7 @@ import { forwardTypeSchema } from "./schemas";
 import {
   pushTunnelEndpointRefresh,
   refreshUserForwardEndpoints,
+  requireForwardGroupUseAccess,
   requireHostUseAccess,
   requireTunnelUseOrTrafficBillingAccess,
 } from "./helpers";
@@ -70,6 +73,7 @@ const failoverInputShape = {
 const proxyProtocolVersionSchema = z.union([z.literal(1), z.literal(2)]);
 
 const proxyProtocolInputShape = {
+  proxyProtocolOverride: z.union([z.literal(0), proxyProtocolVersionSchema]).nullable().optional(),
   proxyProtocolReceive: z.boolean().optional(),
   proxyProtocolSend: z.boolean().optional(),
   proxyProtocolExitReceive: z.boolean().optional(),
@@ -143,6 +147,33 @@ export function normalizeFailoverInput(input: FailoverInput, protocol?: string |
     failoverSeconds: input.failoverSeconds ?? 60,
     recoverSeconds: input.recoverSeconds ?? 120,
     autoFailback: input.autoFailback ?? true,
+  };
+}
+
+// Legacy clients can include empty defaults. Only administrators can set
+// raw listener/bridge options, even when the resource allows send overrides.
+function restrictProxyInput(role: string, input: Record<string, unknown>) {
+  if (role === "admin") return;
+  for (const key of ["proxyProtocolReceive", "proxyProtocolSend", "proxyProtocolExitReceive", "proxyProtocolExitSend", "proxyProtocolVersion"]) {
+    if (input[key] === true) throw new TRPCError({ code: "FORBIDDEN", message: "仅管理员可直接配置 PROXY Protocol" });
+    delete input[key];
+  }
+}
+
+function checkedProxyOverride(input: { proxyProtocolOverride?: ProxyProtocolOverride }, resource: any, protocol: string, previous?: unknown) {
+  const reason = proxyOverrideDisabledReason(resource, protocol);
+  if (reason && input.proxyProtocolOverride != null) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: reason });
+  }
+  if (reason) return null;
+  return input.proxyProtocolOverride === undefined ? proxyOverrideValue(previous) : input.proxyProtocolOverride;
+}
+
+function tunnelProxySettings(input: { proxyProtocolOverride?: ProxyProtocolOverride }, tunnel: any, protocol: string, previous?: unknown) {
+  const proxyProtocolOverride = checkedProxyOverride(input, tunnel, protocol, previous);
+  return {
+    proxyProtocolOverride,
+    ...resolveRuleProxyProtocolOptions({ protocol, proxyProtocolOverride }, tunnel),
   };
 }
 
@@ -225,11 +256,6 @@ export function normalizeTransportTuningInput(input: {
 function tunnelRuntimeOptionInput(tunnel: any | null | undefined) {
   if (!tunnel) return {};
   return {
-    proxyProtocolReceive: dbBool(tunnel.proxyProtocolReceive),
-    proxyProtocolSend: dbBool(tunnel.proxyProtocolSend),
-    proxyProtocolExitReceive: dbBool(tunnel.proxyProtocolExitReceive),
-    proxyProtocolExitSend: dbBool(tunnel.proxyProtocolExitSend),
-    proxyProtocolVersion: Number(tunnel.proxyProtocolVersion) === 2 ? 2 : 1,
     tcpFastOpen: dbBool(tunnel.tcpFastOpen),
     udpOverTcp: dbBool(tunnel.udpOverTcp),
     udpOverTcpPort: null,
@@ -433,68 +459,6 @@ async function prepareDirectRuleRouteForActor(
     }
   }
   return { currentUser, hostId, tunnelId, selectedTunnelForRule, isTrafficBillingRule };
-}
-
-async function forwardGroupTrafficBillingCandidates(group: any) {
-  const candidates: Array<{ resourceType: "host" | "tunnel" | "forward_group"; resourceId: number; member: boolean }> = [];
-  const groupId = Number((group as any).id || 0);
-  if (groupId > 0) candidates.push({ resourceType: "forward_group", resourceId: groupId, member: false });
-  const pending = [group];
-  const visited = new Set<number>();
-  while (pending.length > 0) {
-    const current = pending.shift();
-    const currentId = Number(current?.id || 0);
-    if (currentId <= 0 || visited.has(currentId)) continue;
-    visited.add(currentId);
-    const members = Array.isArray(current?.members) ? current.members : [];
-    for (const member of members) {
-      if (!dbBool(member?.isEnabled, true)) continue;
-      const resourceType = member.memberType === "tunnel" ? "tunnel" : member.memberType === "host" ? "host" : null;
-      const resourceId = resourceType === "tunnel" ? Number(member.tunnelId || 0) : resourceType === "host" ? Number(member.hostId || 0) : 0;
-      if (!resourceType || resourceId <= 0) continue;
-      candidates.push({ resourceType, resourceId, member: true });
-    }
-    const entryGroupId = Number(current?.entryGroupId || 0);
-    if (entryGroupId > 0 && !visited.has(entryGroupId)) {
-      const entryGroup = await db.getForwardGroupById(entryGroupId);
-      if (entryGroup) pending.push(entryGroup);
-    }
-  }
-  return Array.from(new Map(candidates.map((candidate) => [
-    `${candidate.resourceType}:${candidate.resourceId}`,
-    candidate,
-  ])).values());
-}
-
-async function requireForwardGroupUseAccess(
-  ctx: { user: { id: number; role: string } },
-  forwardGroupId: number,
-) {
-  if (ctx.user.role === "admin") return { isTrafficBillingResource: false };
-  const [group, snapshot] = await Promise.all([
-    db.getForwardGroupById(forwardGroupId),
-    db.getTrafficBillingAccessSnapshot(ctx.user.id),
-  ]);
-  if (!group) throw new Error("转发组不存在");
-  if (snapshot.status === "failed") throw new Error("流量计费授权状态暂时无法确认，请稍后重试");
-  let isTrafficBillingResource = false;
-  let rootIsTrafficBillingResource = false;
-  for (const candidate of await forwardGroupTrafficBillingCandidates(group)) {
-    const state = db.trafficBillingSnapshotResourceState(snapshot, candidate.resourceType, candidate.resourceId);
-    if (!state.active) continue;
-    isTrafficBillingResource = true;
-    if (!candidate.member) rootIsTrafficBillingResource = true;
-    if (state.usable) continue;
-    if (candidate.member) {
-      throw new Error("转发组包含需要额外授权的流量计费成员，请联系管理员授权");
-    }
-    throw new Error("您没有使用该转发计费资源的权限，请联系管理员授权");
-  }
-  if (!rootIsTrafficBillingResource) {
-    const hasPermission = await db.checkUserForwardGroupPermission(ctx.user.id, forwardGroupId);
-    if (!hasPermission) throw new Error("无权使用该转发组");
-  }
-  return { isTrafficBillingResource };
 }
 
 async function assertRulePortWithinEntryPolicy(options: {
@@ -822,6 +786,7 @@ export async function createDirectForwardRuleForActor(
   input: any,
   options: { reasonPrefix?: string } = {},
 ) {
+  restrictProxyInput(actor.role, input);
   await requireRuleTelegramNotifyReady(!!input.telegramErrorNotifyEnabled);
   const {
     currentUser,
@@ -951,7 +916,9 @@ export async function createDirectForwardRuleForActor(
       }
     }
     const runtimeOptionInput = tunnelId ? tunnelRuntimeOptionInput(selectedTunnelForRule) : input;
-    const proxyProtocol = normalizeProxyProtocolInput(runtimeOptionInput, input.protocol, input.forwardType, false, { tunnelRoute: !!tunnelId, clearUnsupported: !!tunnelId });
+    const proxyProtocol = selectedTunnelForRule
+      ? tunnelProxySettings(input, selectedTunnelForRule, input.protocol)
+      : { ...normalizeProxyProtocolInput(input, input.protocol, input.forwardType), proxyProtocolOverride: checkedProxyOverride(input, null, input.protocol) };
     const transportTuning = normalizeTransportTuningInput(runtimeOptionInput, input.protocol, input.forwardType, false, { tunnelRoute: !!tunnelId, forwardxTunnel: String(selectedTunnelForRule?.mode || "").toLowerCase() === "forwardx", clearUnsupported: !!tunnelId });
     const id = await db.withDatabaseTransaction(async () => {
       const id = await db.createForwardRule({
@@ -1050,6 +1017,7 @@ export const crudRulesRouter = router({
       // 权限检查：管理员或有 canAddRules 权限的用户
       let currentUser = await db.getUserById(ctx.user.id);
       if (input.forwardGroupId) {
+        restrictProxyInput(ctx.user.role, input);
         const forwardGroupId = Number(input.forwardGroupId);
         return withKeyedTaskLock(`forward-group:${forwardGroupId}`, async () => {
         const groupReservations: HostPortReservation[] = [];
@@ -1187,6 +1155,7 @@ export const crudRulesRouter = router({
           blockHttp: false,
           blockSocks: false,
           blockTls: false,
+          proxyProtocolOverride: checkedProxyOverride(input, group, input.protocol),
           ...normalizeProxyProtocolInput(
             input,
             input.protocol,
@@ -1313,6 +1282,7 @@ export const crudRulesRouter = router({
       try {
       const rule = await db.getForwardRuleById(input.id);
       if (!rule) throw new Error("规则不存在");
+      restrictProxyInput(ctx.user.role, input);
       validateRuleLimitInput(ctx.user.role, input, rule);
       if (ctx.user.role !== "admin" && rule.userId !== ctx.user.id) throw new Error("无权操作此规则");
       assertRuleWritable(ctx.user, rule);
@@ -1569,7 +1539,7 @@ export const crudRulesRouter = router({
             blockHttp: false,
             blockSocks: false,
             blockTls: false,
-            ...normalizeProxyProtocolInput({}, nextProtocol, nextForwardType, false, { clearUnsupported: true, tunnelRoute: !!nextTunnelId }),
+            ...tunnelProxySettings(input, selectedTunnelForRule, nextProtocol),
             ...normalizeTransportTuningInput({}, nextProtocol, nextForwardType, false, {
               clearUnsupported: true,
               tunnelRoute: !!nextTunnelId,
@@ -1700,6 +1670,7 @@ export const crudRulesRouter = router({
           ...await validateFamilies(input,nextForwardType,group,groupChanged?{targetIp:rule.targetIp}:rule),
           ...(input.targetIp !== undefined ? { targetIp: normalizeRuleTargetIp(input.targetIp, { tunnelId: !isForwardChain && (group as any).groupType === "tunnel" ? 1 : null }) } : {}),
           forwardType: nextForwardType,
+          proxyProtocolOverride: checkedProxyOverride(input, group, nextProtocol, groupChanged ? null : rule.proxyProtocolOverride),
           ...(groupChanged ? normalizeProxyProtocolInput({}, nextProtocol, nextForwardType, isForwardChain, { clearUnsupported: true, tunnelRoute: !isForwardChain && (group as any).groupType === "tunnel" }) : normalizeProxyProtocolInput(
             { ...rule, ...input },
             nextProtocol,
@@ -1733,7 +1704,7 @@ export const crudRulesRouter = router({
         delete data.blockHttp;
         delete data.blockSocks;
         delete data.blockTls;
-        const watchedFields = ["listenFamily","targetFamily","rateLimitMbps", "sourcePort", "targetIp", "targetPort", "forwardType", "protocol", "proxyProtocolReceive", "proxyProtocolSend", "proxyProtocolExitReceive", "proxyProtocolExitSend", "proxyProtocolVersion", "tcpFastOpen", "udpOverTcp", "udpOverTcpPort", "failoverEnabled", "failoverStrategy", "failoverTargets", "failoverSeconds", "recoverSeconds", "autoFailback"] as const;
+        const watchedFields = ["listenFamily","targetFamily","rateLimitMbps", "sourcePort", "targetIp", "targetPort", "forwardType", "protocol", "proxyProtocolOverride", "proxyProtocolReceive", "proxyProtocolSend", "proxyProtocolExitReceive", "proxyProtocolExitSend", "proxyProtocolVersion", "tcpFastOpen", "udpOverTcp", "udpOverTcpPort", "failoverEnabled", "failoverStrategy", "failoverTargets", "failoverSeconds", "recoverSeconds", "autoFailback"] as const;
         const keyFieldChanged = watchedFields.some((field) => data[field] !== undefined && data[field] !== (rule as any)[field]);
         if (dbBool(data.isEnabled)) {
           data.disabledByUser = false;
@@ -1834,6 +1805,7 @@ export const crudRulesRouter = router({
           blockHttp: false,
           blockSocks: false,
           blockTls: false,
+          proxyProtocolOverride: checkedProxyOverride(input, group, nextProtocol),
           ...normalizeProxyProtocolInput(
             {},
             nextProtocol,
@@ -2014,36 +1986,17 @@ export const crudRulesRouter = router({
           autoFailback: routeChanged ? true : input.autoFailback ?? (rule as any).autoFailback,
         }, nextProtocolForRule));
       }
-      if (
-        input.proxyProtocolReceive !== undefined ||
-        input.proxyProtocolSend !== undefined ||
-        input.proxyProtocolExitReceive !== undefined ||
-        input.proxyProtocolExitSend !== undefined ||
-        input.proxyProtocolVersion !== undefined ||
-        input.tcpFastOpen !== undefined ||
-        input.udpOverTcp !== undefined ||
-        input.udpOverTcpPort !== undefined ||
-        input.protocol !== undefined ||
-        input.forwardType !== undefined ||
-        input.failoverEnabled !== undefined ||
-        routeChanged
-      ) {
-        const proxySource = routeChanged
-          ? {}
-          : nextTunnelIdForRule && selectedTunnelForRule
-          ? tunnelRuntimeOptionInput(selectedTunnelForRule)
-          : {
-              proxyProtocolReceive: input.proxyProtocolReceive ?? (rule as any).proxyProtocolReceive,
-              proxyProtocolSend: input.proxyProtocolSend ?? (rule as any).proxyProtocolSend,
-              proxyProtocolExitReceive: input.proxyProtocolExitReceive ?? (rule as any).proxyProtocolExitReceive,
-              proxyProtocolExitSend: input.proxyProtocolExitSend ?? (rule as any).proxyProtocolExitSend,
-              proxyProtocolVersion: input.proxyProtocolVersion ?? (rule as any).proxyProtocolVersion,
-              failoverEnabled: nextMainBackupEnabled,
-            };
-        Object.assign(data as any, normalizeProxyProtocolInput({
-          ...proxySource,
-          failoverEnabled: nextMainBackupEnabled,
-        }, input.protocol ?? (rule as any).protocol, nextForwardTypeForRule, false, { clearUnsupported: true, tunnelRoute: !!nextTunnelIdForRule }));
+      if (selectedTunnelForRule) {
+        Object.assign(data, tunnelProxySettings(input, selectedTunnelForRule, nextProtocolForRule, routeChanged ? null : rule.proxyProtocolOverride));
+      } else {
+        data.proxyProtocolOverride = checkedProxyOverride(input, null, nextProtocolForRule);
+      }
+      if (!selectedTunnelForRule && (routeChanged || input.protocol !== undefined || input.forwardType !== undefined
+        || input.proxyProtocolReceive !== undefined || input.proxyProtocolSend !== undefined
+        || input.proxyProtocolExitReceive !== undefined || input.proxyProtocolExitSend !== undefined
+        || input.proxyProtocolVersion !== undefined)) {
+        const proxySource = routeChanged ? {} : { ...rule, ...input };
+        Object.assign(data, normalizeProxyProtocolInput(proxySource, nextProtocolForRule, nextForwardTypeForRule, false, { clearUnsupported: true }));
       }
       if (
         input.tcpFastOpen !== undefined ||
@@ -2081,7 +2034,7 @@ export const crudRulesRouter = router({
         }
         (data as any).proxyProtocolExitReceive = false;
         (data as any).proxyProtocolExitSend = false;
-        if (!(data as any).proxyProtocolReceive && !(data as any).proxyProtocolSend) {
+        if ((data as any).proxyProtocolReceive === false && (data as any).proxyProtocolSend === false) {
           (data as any).proxyProtocolVersion = 1;
         }
       } else {
@@ -2201,6 +2154,7 @@ export const crudRulesRouter = router({
         "tunnelId",
         "tunnelExitPort",
         "hostId",
+        "proxyProtocolOverride",
         "proxyProtocolReceive",
         "proxyProtocolSend",
         "proxyProtocolExitReceive",

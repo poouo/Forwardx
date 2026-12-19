@@ -33,7 +33,7 @@ import {
   planExitGroupTunnelEndpoints,
   type ExitGroupTunnelMember,
 } from "../tunnelExitStrategy";
-import { resolveRuleProxyProtocolOptions } from "../gostProxyProtocol";
+import { resolveRuleProxyProtocolOptions, tunnelProxyOverride } from "../gostProxyProtocol";
 import { HOST_ONLINE_TTL_MS } from "../hostHeartbeatPolicy";
 import { LINK_PROBE_FRESH_MS, LINK_PROBE_MAX_FUTURE_SKEW_MS } from "../../shared/linkProbePolicy";
 import { pushAgentRefresh } from "../agentEvents";
@@ -744,6 +744,7 @@ export async function updateForwardRuleRuntimeOptionsByTunnel(tunnelId: number, 
     .select({
       id: forwardRules.id,
       protocol: forwardRules.protocol,
+      proxyProtocolOverride: forwardRules.proxyProtocolOverride,
       proxyProtocolReceive: forwardRules.proxyProtocolReceive,
       proxyProtocolSend: forwardRules.proxyProtocolSend,
       proxyProtocolExitReceive: forwardRules.proxyProtocolExitReceive,
@@ -762,13 +763,15 @@ export async function updateForwardRuleRuntimeOptionsByTunnel(tunnelId: number, 
     const udpSupported = protocol === "udp" || protocol === "both";
     const proxyOptions = resolveRuleProxyProtocolOptions(rule, tunnel);
     const desired = {
+      proxyProtocolOverride: tunnelProxyOverride(rule, tunnel),
       ...proxyOptions,
       tcpFastOpen: forwardx && tcpSupported && dbBool(tunnel.tcpFastOpen),
       udpOverTcp: forwardx && udpSupported && dbBool(tunnel.udpOverTcp),
       udpOverTcpPort: null,
     };
     const changed = (
-      dbBool(rule.proxyProtocolReceive) !== desired.proxyProtocolReceive
+      rule.proxyProtocolOverride !== desired.proxyProtocolOverride
+      || dbBool(rule.proxyProtocolReceive) !== desired.proxyProtocolReceive
       || dbBool(rule.proxyProtocolSend) !== desired.proxyProtocolSend
       || dbBool(rule.proxyProtocolExitReceive) !== desired.proxyProtocolExitReceive
       || dbBool(rule.proxyProtocolExitSend) !== desired.proxyProtocolExitSend

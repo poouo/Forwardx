@@ -1,8 +1,7 @@
 import crypto from "crypto";
+import { GM_PAY_NETWORKS, type GmPayNetwork } from "../shared/paymentNetworks";
 
-export type GmPayNetwork = "tron" | "ethereum" | "bsc" | "polygon" | "solana" | "aptos" | "plasma";
-
-export const GM_PAY_NETWORKS = ["tron", "ethereum", "bsc", "polygon", "solana", "aptos", "plasma"] as const;
+export { GM_PAY_NETWORKS, type GmPayNetwork } from "../shared/paymentNetworks";
 
 export const GM_PAY_SIGNATURE_ALGORITHMS = ["md5", "hmac-sha256"] as const;
 export type GmPaySignatureAlgorithm = typeof GM_PAY_SIGNATURE_ALGORITHMS[number];
@@ -19,6 +18,7 @@ export type GmPayCreateResponse = {
   status: number;
   expirationTime: number;
   paymentUrl: string;
+  network: GmPayNetwork;
 };
 
 export type GmPayGatewayInfo = {
@@ -29,6 +29,13 @@ export type GmPayGatewayInfo = {
     tokens: string[];
   }>;
 };
+
+/** GM Pay/Epusdt has returned both seconds and milliseconds across versions. */
+export function normalizeGmPayExpiration(value: unknown): number {
+  const raw = Number(value);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return raw < 1e12 ? Math.round(raw * 1000) : Math.round(raw);
+}
 
 export function normalizeGmPayBase(value: string): string {
   const raw = String(value || "").trim();
@@ -147,6 +154,7 @@ export async function createGmPayOrder(config: {
   amountCents: number;
   notifyUrl: string;
   returnUrl: string;
+  network?: GmPayNetwork;
 }): Promise<GmPayCreateResponse> {
   if (!config.pid || !config.secretKey || !config.network) throw new Error("USDT 支付配置不完整");
   if (order.amountCents <= 1) throw new Error("GM Pay 支付金额必须大于 0.01 CNY");
@@ -155,7 +163,7 @@ export async function createGmPayOrder(config: {
     order_id: order.outTradeNo,
     currency: "cny",
     token: "usdt",
-    network: config.network,
+    network: order.network || config.network,
     amount: (order.amountCents / 100).toFixed(2),
     notify_url: order.notifyUrl,
     redirect_url: order.returnUrl,
@@ -184,8 +192,9 @@ export async function createGmPayOrder(config: {
     receiveAddress: String(data.receive_address || ""),
     token: String(data.token || "").toUpperCase(),
     status: Number(data.status || 0),
-    expirationTime: Number(data.expiration_time || 0),
+    expirationTime: normalizeGmPayExpiration(data.expiration_time),
     paymentUrl,
+    network: (order.network || config.network) as GmPayNetwork,
   };
 }
 

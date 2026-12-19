@@ -140,7 +140,7 @@ const Sidebar = React.forwardRef<HTMLDivElement, React.ComponentProps<"div"> & {
           data-mobile-sidebar="true"
           data-state={openMobile ? "open" : "closed"}
           className={cn(
-            "fixed inset-y-0 z-50 flex h-dvh max-h-dvh flex-col overflow-hidden bg-sidebar text-sidebar-foreground transition-transform duration-200",
+            "fixed inset-y-0 z-50 flex h-dvh max-h-dvh flex-col overflow-hidden bg-sidebar text-sidebar-foreground transition-transform duration-[280ms] ease-[cubic-bezier(.22,1,.36,1)]",
             side === "left" ? "left-0" : "right-0",
             openMobile ? "translate-x-0" : side === "left" ? "-translate-x-full" : "translate-x-full",
             className
@@ -201,7 +201,7 @@ const Sidebar = React.forwardRef<HTMLDivElement, React.ComponentProps<"div"> & {
       <div
         data-sidebar="spacer"
         className={cn(
-          "duration-200 relative h-svh bg-transparent transition-[width] ease-linear",
+          "relative h-svh bg-transparent transition-[width] duration-[280ms] ease-[cubic-bezier(.22,1,.36,1)]",
           side === "right" && "rotate-180"
         )}
         style={{ width: spacerWidth }}
@@ -211,7 +211,7 @@ const Sidebar = React.forwardRef<HTMLDivElement, React.ComponentProps<"div"> & {
         {...props}
         data-sidebar="container"
         className={cn(
-          "duration-200 fixed inset-y-0 z-10 hidden h-svh transition-[left,right,width] ease-linear md:flex",
+          "fixed inset-y-0 z-10 hidden h-svh transition-[left,right,width] duration-[280ms] ease-[cubic-bezier(.22,1,.36,1)] md:flex",
           side === "left" ? "left-0" : "right-0",
           variant === "floating" || variant === "inset"
             ? "p-2"

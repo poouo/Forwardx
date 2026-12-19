@@ -3,6 +3,7 @@ import { t as translateText } from "@/i18n";
 import DashboardLayout from "@/components/DashboardLayout";
 import PaymentCheckoutDialog from "@/components/PaymentCheckoutDialog";
 import PaymentFeeBreakdown from "@/components/PaymentFeeBreakdown";
+import UsdtNetworkSelect from "@/components/UsdtNetworkSelect";
 import { PlanPurchaseQuantity, planPurchaseQuote, discountQuoteKey } from "@/components/PlanPurchaseQuantity";
 import { PlanBillingCycleSelect } from "@/components/PlanBillingCycleSelect";
 import { PlanCheckoutBenefits } from "@/components/PlanCheckoutBenefits";
@@ -28,6 +29,7 @@ import { CalendarClock, CheckCircle2, CreditCard, Gauge, Minus, Package, Plus, R
 import { useMemo, useState } from "react";
 import { toast } from "@/lib/localizedToast";
 import { paymentMethodSupportsCurrency, type PaymentType } from "@shared/paymentMethods";
+import type { GmPayNetwork } from "@shared/paymentNetworks";
 import { useLocation } from "wouter";
 import { BILLING_DATE_TIME_FORMAT_OPTIONS } from "@shared/billingTime";
 import { MAX_TRAFFIC_ADDON_QUANTITY, trafficAddonPurchaseTotals } from "@shared/trafficAddonPurchase";
@@ -114,6 +116,9 @@ export default function Subscriptions() {
   const [renewalCycleDays, setRenewalCycleDays] = useState<number | undefined>();
   const [preferredPaymentType, setPaymentType] = useState<PaymentType>("stripe");
   const paymentType = paymentMethods.find(method => method.value === preferredPaymentType)?.value ?? paymentMethods[0]?.value ?? preferredPaymentType;
+  const usdtNetworks = (paymentMethods.find(method => method.value === "usdt") as any)?.networks as GmPayNetwork[] | undefined;
+  const [usdtNetwork, setUsdtNetwork] = useState<GmPayNetwork | undefined>();
+  const selectedUsdtNetwork = usdtNetwork && usdtNetworks?.includes(usdtNetwork) ? usdtNetwork : usdtNetworks?.[0];
   const [payMode, setPayMode] = useState<"gateway" | "balance">("gateway");
   const [discountCode, setDiscountCode] = useState("");
   const [discountPreview, setDiscountPreview] = useState<any | null>(null);
@@ -209,6 +214,8 @@ export default function Subscriptions() {
   const openRenew = (sub: any) => {
     const firstMethod = availablePaymentMethods.find(method => paymentMethodSupportsCurrency(method, sub.currency || "CNY"))?.value;
     if (firstMethod) setPaymentType(firstMethod);
+    const firstUsdtNetwork = (availablePaymentMethods.find(method => method.value === "usdt") as any)?.networks?.[0];
+    if (firstUsdtNetwork) setUsdtNetwork(firstUsdtNetwork);
     setPayMode(firstMethod ? "gateway" : "balance");
     setDiscountCode("");
     setDiscountPreview(null);
@@ -236,6 +243,7 @@ export default function Subscriptions() {
       quantity: renewTotals.quantity,
       billingCycleDays: selectedRenewalCycleDays,
       paymentType,
+      ...(paymentType === "usdt" && selectedUsdtNetwork ? { usdtNetwork: selectedUsdtNetwork } : {}),
       planId,
       subscriptionId: Number(renewingSub.id),
       discountCode: code,
@@ -539,6 +547,7 @@ export default function Subscriptions() {
                       {payMode === "gateway" && paymentType === method.value && <CheckCircle2 className="h-4 w-4" />}
                     </button>
                   ))}
+                  {payMode === "gateway" && paymentType === "usdt" && <UsdtNetworkSelect networks={usdtNetworks} value={selectedUsdtNetwork} onChange={setUsdtNetwork} />}
                   {paymentMethods.length === 0 && (
                     <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">{translateText("暂无在线支付方式。")}</div>
                   )}

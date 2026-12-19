@@ -78,6 +78,7 @@ export type RuleTransferFileRule = {
   createdAt?: string;
   expiresAt?: string | null;
   telegramErrorNotifyEnabled?: boolean;
+  proxyProtocolOverride?: import("@shared/proxyProtocol").ProxyProtocolOverride;
   proxyProtocolReceive: boolean;
   proxyProtocolSend: boolean;
   proxyProtocolExitReceive: boolean;
@@ -156,6 +157,7 @@ const ruleTransferRuleSchema = z.object({
   createdAt: z.string().datetime({ offset: true }).optional(),
   expiresAt: z.string().datetime({ offset: true }).nullable().optional(),
   telegramErrorNotifyEnabled: z.boolean().optional().default(false),
+  proxyProtocolOverride: z.union([z.literal(0), z.literal(1), z.literal(2)]).nullable().optional(),
   proxyProtocolReceive: z.boolean().optional().default(false),
   proxyProtocolSend: z.boolean().optional().default(false),
   proxyProtocolExitReceive: z.boolean().optional().default(false),

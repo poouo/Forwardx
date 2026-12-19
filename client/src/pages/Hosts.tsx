@@ -2335,7 +2335,7 @@ function HostsContent() {
                   </>
                 )}
               </div>
-              <div className="hidden sm:block">
+              <div className="hidden sm:flex">
                 <HostViewSelect value={viewMode} onChange={handleViewModeChange} />
               </div>
             </>

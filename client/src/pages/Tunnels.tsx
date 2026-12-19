@@ -1,3 +1,5 @@
+import { supportsTunnelProxyProtocol } from "@shared/proxyProtocol";
+import { ProxyOverridePermission } from "@/components/ProxyProtocolFields";
 import { MapPagination } from "@/components/MapPagination";
 import { t as translateText } from "@/i18n";
 import { LinkSpeedTestButton } from "@/components/LinkSpeedTest";
@@ -5,6 +7,7 @@ import DashboardLayout from "@/components/DashboardLayout";
 import { useAuth } from "@/_core/hooks/useAuth";
 import AnimatedStatValue from "@/components/AnimatedStatValue";
 import { ResourceTrafficSummary } from "@/components/ResourceTrafficSummary";
+import PanelViewSwitch, { type PanelViewOption } from "@/components/PanelViewSwitch";
 import { TunnelCardLatency, TunnelCardRoute } from "@/components/TunnelCardSummary";
 import { LatencyRating } from "@/components/LatencyRating";
 import type { LinkCreateType } from "@/components/LinkCreateTypeSelector";
@@ -126,6 +129,7 @@ type TunnelForm = {
   trafficMultiplier: number;
   networkType: "public" | "private";
   connectHost: string;
+  allowProxyProtocolOverride: boolean;
   proxyProtocolReceive: boolean;
   proxyProtocolSend: boolean;
   proxyProtocolExitReceive: boolean;
@@ -188,6 +192,7 @@ const defaultForm: TunnelForm = {
   trafficMultiplier: 1,
   networkType: "public",
   connectHost: "",
+  allowProxyProtocolOverride: false,
   proxyProtocolReceive: false,
   proxyProtocolSend: false,
   proxyProtocolExitReceive: false,
@@ -344,11 +349,6 @@ function isNginxTunnelModeValue(mode: unknown) {
   return String(mode || "").toLowerCase() === "nginx_stream";
 }
 
-function isTunnelProxyProtocolSupported(mode: unknown) {
-  const normalized = normalizeTunnelModeForForm(mode);
-  return normalized === "forwardx" || gostTunnelModes.includes(normalized);
-}
-
 function isTunnelTransportTuningSupported(mode: unknown) {
   return normalizeTunnelModeForForm(mode) === "forwardx";
 }
@@ -389,6 +389,11 @@ function getTunnelModeDisplay(mode: unknown, showNginxLabel = true, forwardxVers
 }
 
 type TunnelViewMode = "card" | "table" | "globe";
+const tunnelViewOptions: readonly PanelViewOption<TunnelViewMode>[] = [
+  { value: "card", label: "卡片视图", icon: LayoutGrid },
+  { value: "table", label: "列表视图", icon: List },
+  { value: "globe", label: "3D 地球视图", icon: Globe },
+];
 type TunnelGroupMode = "port" | "failover" | "entry" | "exit";
 
 const TUNNEL_SECTION_STORAGE_KEY = "forwardx.tunnels.section";
@@ -1147,7 +1152,7 @@ function TunnelsContent() {
     const exitGroupId = Number(tunnel?.exitGroupId || 0) > 0 ? Number(tunnel.exitGroupId) : null;
     const displayRoute = stripExternalTunnelHosts(hopHostIds, hopConnectHosts, entryGroupId, exitGroupId);
     const mode = normalizeTunnelModeForForm(tunnel.mode || "tls");
-    const proxySupported = isTunnelProxyProtocolSupported(mode);
+    const proxySupported = supportsTunnelProxyProtocol(mode);
     const transportTuningSupported = isTunnelTransportTuningSupported(mode);
     const proxyAnyEnabled = proxySupported && (
       !!tunnel.proxyProtocolReceive ||
@@ -1184,6 +1189,7 @@ function TunnelsContent() {
       trafficMultiplier: trafficMultiplierToInputValue((tunnel as any).trafficMultiplier),
       networkType: tunnel.networkType === "private" ? "private" : "public",
       connectHost: tunnel.connectHost || "",
+      allowProxyProtocolOverride: proxySupported && !!tunnel.allowProxyProtocolOverride,
       proxyProtocolReceive: proxySupported && !!tunnel.proxyProtocolReceive,
       proxyProtocolSend: proxySupported && !!tunnel.proxyProtocolSend,
       proxyProtocolExitReceive: proxySupported && !!tunnel.proxyProtocolExitReceive,
@@ -1516,7 +1522,7 @@ function TunnelsContent() {
         }
       }
     }
-    const proxySupported = isTunnelProxyProtocolSupported(submitForm.mode);
+    const proxySupported = supportsTunnelProxyProtocol(submitForm.mode);
     const proxyAnyEnabled = proxySupported && (
       submitForm.proxyProtocolReceive ||
       submitForm.proxyProtocolSend ||
@@ -1583,6 +1589,7 @@ function TunnelsContent() {
         ? (hasPrivateHop ? "private" : "public")
         : (regularPrivateConnectHost ? "private" : "public"),
       connectHost: reverse || isMultiHopTunnel ? null : (regularPrivateConnectHost || regularIpv6ConnectHost),
+      allowProxyProtocolOverride: proxySupported && submitForm.allowProxyProtocolOverride,
       proxyProtocolReceive: proxySupported && submitForm.proxyProtocolReceive,
       proxyProtocolSend: proxySupported && submitForm.proxyProtocolSend,
       proxyProtocolExitReceive: proxySupported && submitForm.proxyProtocolExitReceive,
@@ -1684,7 +1691,7 @@ function TunnelsContent() {
   };
   const setTunnelMode = (mode: TunnelForm["mode"]) => {
     const nextMode = normalizeTunnelModeForForm(mode);
-    const proxySupported = isTunnelProxyProtocolSupported(nextMode);
+    const proxySupported = supportsTunnelProxyProtocol(nextMode);
     const transportTuningSupported = isTunnelTransportTuningSupported(nextMode);
     if (!proxySupported) setTunnelProxyPanelOpen(false);
     setForm((prev) => ({
@@ -1694,6 +1701,7 @@ function TunnelsContent() {
       relayMode: tunnelRelayFailoverSupported(nextMode) ? prev.relayMode : "chain",
       proxyProtocolReceive: proxySupported ? prev.proxyProtocolReceive : false,
       proxyProtocolSend: proxySupported ? prev.proxyProtocolSend : false,
+      allowProxyProtocolOverride: proxySupported && prev.allowProxyProtocolOverride,
       proxyProtocolExitReceive: proxySupported ? prev.proxyProtocolExitReceive : false,
       proxyProtocolExitSend: proxySupported ? prev.proxyProtocolExitSend : false,
       proxyProtocolVersion: proxySupported ? prev.proxyProtocolVersion : 1,
@@ -2094,11 +2102,11 @@ function TunnelsContent() {
     );
   };
   const renderTunnelRuntimeOptions = () => {
-    const proxySupported = isTunnelProxyProtocolSupported(form.mode);
+    const proxySupported = supportsTunnelProxyProtocol(form.mode);
     const transportTuningSupported = isTunnelTransportTuningSupported(form.mode);
     if (!proxySupported && !transportTuningSupported) return null;
     const proxyAnyEnabled = form.proxyProtocolReceive || form.proxyProtocolSend || form.proxyProtocolExitReceive || form.proxyProtocolExitSend;
-    const advancedConfigured = proxyAnyEnabled || form.tcpFastOpen || form.udpOverTcp;
+    const advancedConfigured = proxyAnyEnabled || form.allowProxyProtocolOverride || form.tcpFastOpen || form.udpOverTcp;
     const renderProxySwitch = (label: string, field: "proxyProtocolReceive" | "proxyProtocolSend" | "proxyProtocolExitReceive" | "proxyProtocolExitSend") => (
       <label className="flex min-h-10 items-center justify-between gap-2 rounded-md border border-border/50 bg-background/60 px-2.5 py-2">
         <span className="min-w-0 break-words text-sm">{label}</span>
@@ -2112,7 +2120,7 @@ function TunnelsContent() {
       <div className="space-y-2">
         <div className="flex min-w-0 items-center justify-between gap-3">
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-            <Label className="text-sm">PROXY Protocol</Label>
+            <Label className="text-sm">{translateText("默认 PROXY Protocol")}</Label>
             <span className={`rounded-full border px-2 py-0.5 text-[11px] leading-none ${proxyAnyEnabled ? "border-primary/25 bg-primary/10 text-primary" : "border-border/50 bg-background/60 text-muted-foreground"}`}>
               {proxyAnyEnabled ? translateText("已配置 V{0}", [form.proxyProtocolVersion]) : tunnelProxyPanelOpen ? translateText("待配置") : translateText("关闭")}
             </span>
@@ -2163,6 +2171,8 @@ function TunnelsContent() {
             </div>
           </div>
         )}
+        <ProxyOverridePermission checked={form.allowProxyProtocolOverride}
+          onChange={checked => setForm(prev => ({ ...prev, allowProxyProtocolOverride: checked }))} />
       </div>
     ) : null;
     const renderTransportSwitch = (
@@ -2654,41 +2664,12 @@ function TunnelsContent() {
               fallbackValue={headerStat.fallback}
             />
           </Badge>
-          <div role="group" aria-label={translateText("视图")} className="panel-view-switch hidden items-center overflow-hidden rounded-md border border-border/40 sm:flex">
-            <Button
-              variant={activeViewMode === "card" ? "secondary" : "ghost"}
-              size="icon"
-              className="h-8 w-8 rounded-none"
-              onClick={() => handleActiveViewModeChange("card")}
-              title={translateText("卡片视图")}
-              aria-label={translateText("卡片视图")}
-              aria-pressed={activeViewMode === "card"}
-            >
-              <LayoutGrid className="h-4 w-4" />
-            </Button>
-            <Button
-              variant={activeViewMode === "table" ? "secondary" : "ghost"}
-              size="icon"
-              className="h-8 w-8 rounded-none"
-              onClick={() => handleActiveViewModeChange("table")}
-              title={translateText("列表视图")}
-              aria-label={translateText("列表视图")}
-              aria-pressed={activeViewMode === "table"}
-            >
-              <List className="h-4 w-4" />
-            </Button>
-            {(activeSection === "tunnels" || activeSection === "chains") && <Button
-              variant={activeViewMode === "globe" ? "secondary" : "ghost"}
-              size="icon"
-              className="h-8 w-8 rounded-none"
-              title={translateText("3D 地球视图")}
-              aria-label={translateText("3D 地球视图")}
-              aria-pressed={activeViewMode === "globe"}
-              onClick={() => handleActiveViewModeChange("globe")}
-            >
-              <Globe className="h-4 w-4" />
-            </Button>}
-          </div>
+          <PanelViewSwitch
+            value={activeViewMode}
+            options={activeSection === "tunnels" || activeSection === "chains" ? tunnelViewOptions : tunnelViewOptions.filter((option) => option.value !== "globe")}
+            onChange={handleActiveViewModeChange}
+            className="hidden sm:flex"
+          />
           <Button
             className="gap-2"
             disabled={!canCreateActive}

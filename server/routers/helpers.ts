@@ -1,4 +1,5 @@
 import * as db from "../db";
+import { groupBillingPolicy } from "../linkAccessView";
 import { pushAgentRefresh, requestHostTcping } from "../agentEvents";
 import { appendPanelLog } from "../_core/panelLogger";
 import { clearTunnelRuntimeStatus } from "../tunnelRuntimeStatus";
@@ -88,6 +89,34 @@ export async function requireTrafficBillingAccessIfConfigured(
     throw new Error("您没有使用该转发计费资源的权限，请联系管理员授权");
   }
   return true;
+}
+
+export async function requireForwardGroupUseAccess(
+  ctx: { user: { id: number; role: string } },
+  forwardGroupId: number,
+) {
+  if (ctx.user.role === "admin") return { isTrafficBillingResource: false };
+  const snapshot = await db.getTrafficBillingAccessSnapshot(ctx.user.id);
+  if (snapshot.status === "failed") throw new Error("流量计费授权状态暂时无法确认，请稍后重试");
+  const root = db.trafficBillingSnapshotResourceState(snapshot, "forward_group", forwardGroupId);
+  if (root.active && !root.usable) throw new Error("您没有使用该转发计费资源的权限，请联系管理员授权");
+  if (!root.active && !await db.checkUserForwardGroupPermission(ctx.user.id, forwardGroupId)) {
+    throw new Error("无权使用该转发组");
+  }
+  let isTrafficBillingResource = root.active;
+  const policy = groupBillingPolicy(snapshot);
+  const visited = new Set<number>();
+  let id = forwardGroupId;
+  while (id > 0 && !visited.has(id)) {
+    visited.add(id);
+    const group = await db.getForwardGroupById(id);
+    if (!group) throw new Error("转发组不存在");
+    const access = policy.evaluate(group.groupMode, group.members);
+    if (access.denied) throw new Error("转发组包含需要额外授权的流量计费成员，请联系管理员授权");
+    isTrafficBillingResource ||= access.billed;
+    id = Number(group.entryGroupId);
+  }
+  return { isTrafficBillingResource };
 }
 
 export async function requireHostUseAccess(ctx: { user: { id: number; role: string } }, hostId: number) {

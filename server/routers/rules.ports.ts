@@ -6,7 +6,7 @@ import * as db from "../db";
 import {
   requireHostUseAccess,
   requireRuleAccess,
-  requireTrafficBillingAccessIfConfigured,
+  requireForwardGroupUseAccess,
   requireTunnelUseOrTrafficBillingAccess,
 } from "./helpers";
 import { combineHostPortPolicyWithRange, combinePortPolicies, describePortPolicy, isPortAllowedByPolicy, portPolicyErrorMessage, portPolicyFrom } from "../portPolicy";
@@ -19,18 +19,6 @@ const randomPortInputSchema = z.object({
   excludeRuleId: z.number().optional(),
   protocol: z.enum(["tcp", "udp", "both"]).optional().default("both"),
 });
-
-async function requireForwardGroupPortAccess(ctx: { user: { id: number; role: string } }, forwardGroupId: number) {
-  if (ctx.user.role === "admin") return;
-  const isTrafficBillingResource = await requireTrafficBillingAccessIfConfigured(
-    ctx,
-    "forward_group",
-    forwardGroupId,
-  );
-  if (isTrafficBillingResource) return;
-  const hasPermission = await db.checkUserForwardGroupPermission(ctx.user.id, forwardGroupId);
-  if (!hasPermission) throw new Error("无权使用该转发组");
-}
 
 export const portsRulesRouter = router({
   effectivePortPolicy: protectedProcedure
@@ -47,7 +35,7 @@ export const portsRulesRouter = router({
       ctx = { ...ctx, user: await resolveRuleOperationOwner(ctx.user, input.userId) };
       let policy;
       if (input.forwardGroupId) {
-        await requireForwardGroupPortAccess(ctx, input.forwardGroupId);
+        await requireForwardGroupUseAccess(ctx, input.forwardGroupId);
         policy = await db.getForwardGroupEntryPortPolicy(input.forwardGroupId);
         if (ctx.user.role !== "admin") {
           const planRange = await db.getUserForwardGroupPlanPortRange(ctx.user.id, input.forwardGroupId);
@@ -99,7 +87,7 @@ export const portsRulesRouter = router({
       }
       if (input.forwardGroupId) {
         if (ctx.user.role !== "admin") {
-          await requireForwardGroupPortAccess(ctx, input.forwardGroupId);
+          await requireForwardGroupUseAccess(ctx, input.forwardGroupId);
           const planRange = await db.getUserForwardGroupPlanPortRange(ctx.user.id, input.forwardGroupId);
           if (planRange && !db.isPortAllowedByUserPlanRange(input.sourcePort, planRange)) {
             const ranges = planRange.ranges.map((range) => `${range.start}-${range.end}`).join(",");
@@ -176,7 +164,7 @@ export const portsRulesRouter = router({
       if (input.forwardGroupId) {
         let planRange: Awaited<ReturnType<typeof db.getUserForwardGroupPlanPortRange>> = null;
         if (ctx.user.role !== "admin") {
-          await requireForwardGroupPortAccess(ctx, input.forwardGroupId);
+          await requireForwardGroupUseAccess(ctx, input.forwardGroupId);
           planRange = await db.getUserForwardGroupPlanPortRange(ctx.user.id, input.forwardGroupId);
         }
         const port = await db.findAvailableForwardGroupPort(input.forwardGroupId, input.excludeRuleId, planRange, input.protocol);

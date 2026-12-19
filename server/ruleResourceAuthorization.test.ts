@@ -200,6 +200,34 @@ test("revoked resource grants stop owned rules without hiding or deleting them",
       assert.ok(!usableGroupIds.includes(24));
       assert.ok(!usableGroupIds.includes(25));
 
+      // A denied default host must not block another independent listener.
+      await insert("forward_groups", ["id", "name", "groupType", "groupMode", "targetIp", "userId", "isEnabled"],
+        [26, "parallel", "host", "failover", "0.0.0.0", 1, 1]);
+      for (const hostId of [4, 2]) {
+        await insert("forward_group_members", ["id", "groupId", "memberType", "hostId", "priority", "isEnabled"],
+          [260 + hostId, 26, "host", hostId, 4 - hostId, 1]);
+      }
+      await insert("user_forward_group_permissions", ["userId", "forwardGroupId"], [2, 26]);
+      await insert("forward_rules",
+        ["id", "hostId", "name", "forwardType", "protocol", "forwardGroupId", "isForwardGroupTemplate", "sourcePort", "targetIp", "targetPort", "userId", "isEnabled"],
+        [112, 4, "parallel-rule", "iptables", "tcp", 26, 1, 12400, "203.0.113.20", 80, 2, 1]);
+      linkAccess.clearLinkAccessScopeCache();
+      assert.equal((await memberRules.getById({ id: 112 })).resourceAccessAllowed, true);
+      const partial = await linkAccess.getLinkAccessScope(member);
+      assert.deepEqual([...partial.groupHostIds.get(26)], [2]);
+      await memberRules.update({ id: 112, forwardGroupId: 26, sourcePort: 12401 });
+      assert.equal(Number((await state(112)).isEnabled), 1);
+      const listeners = (await ruleRepository.getForwardRulesForUserSync(2)).filter(row => row.forwardGroupRuleId === 112);
+      const gated = await linkAccess.gateForwardRulesForRuntime(listeners);
+      assert.equal(gated.find(row => row.hostId === 4)?.resourceAccessDenied, true);
+      assert.equal(Number(gated.find(row => row.hostId === 2)?.isEnabled), 1);
+      assert.equal(Number(gated.find(row => row.hostId === 2)?.sourcePort), 12401);
+      await runtime.executeRaw('UPDATE "forward_groups" SET "groupMode" = ? WHERE "id" = 26', ["chain"]);
+      linkAccess.clearLinkAccessScopeCache();
+      assert.equal((await linkAccess.getLinkAccessScope(member)).useGroupIds.has(26), false);
+      await runtime.executeRaw('UPDATE "forward_groups" SET "groupMode" = ? WHERE "id" = 26', ["failover"]);
+      linkAccess.clearLinkAccessScopeCache();
+
       const hostConfig = await adminTrafficBilling.saveConfig({
         resourceType: "host",
         resourceId: 5,

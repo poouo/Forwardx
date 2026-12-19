@@ -57,6 +57,15 @@ test("rule transfer parser preserves a valid exported rule", () => {
   assert.deepEqual(parsed.ok ? parsed.file.rules : [], [rule]);
 });
 
+test("JSON transfer distinguishes inherit, off and both PROXY versions", () => {
+  for (const proxyProtocolOverride of [null, 0, 1, 2]) {
+    const parsed = parseRuleTransferFile(transferFile({ ...validRule(), proxyProtocolOverride }));
+    assert.ok(parsed.ok);
+    assert.equal(parsed.file.rules[0].proxyProtocolOverride, proxyProtocolOverride);
+  }
+  assert.equal(parseRuleTransferFile(transferFile({ ...validRule(), proxyProtocolOverride: 3 })).ok, false);
+});
+
 test("rule transfer discards retired zeroCopy flags", () => {
   const parsed = parseRuleTransferFile(transferFile({ ...validRule(), zeroCopy: true }));
   assert.equal(parsed.ok, true);

@@ -18,6 +18,7 @@ import { createQueryCache } from "./queryCache";
 import { getActiveUserSubscriptions } from "./repositories/billingRepository";
 import {
   getTrafficBillingAccessSnapshot,
+  type TrafficBillingAccessSnapshot,
 } from "./repositories/trafficBillingRepository";
 
 export type LinkAccessScope = {
@@ -31,6 +32,7 @@ export type LinkAccessScope = {
   /** Resources exposed only while rendering an explicitly authorized group. */
   groupHostIds?: Map<number, Set<number>>;
   groupTunnelIds?: Map<number, Set<number>>;
+  deniedBillingMembers?: { host: Set<number>; tunnel: Set<number> };
 };
 
 type LinkAccessClosureInput = {
@@ -59,6 +61,43 @@ function positiveId(value: unknown) {
   return Number.isInteger(id) && id > 0 ? id : 0;
 }
 
+/** A chain needs every hop. Parallel listeners can run independently, but
+ * the template's default host must never authorize a different listener. */
+export function groupBillingPolicy(snapshot: TrafficBillingAccessSnapshot) {
+  const blockedIds = (active: number[], usable: number[]) => {
+    const ids = new Set(active);
+    for (const id of usable) ids.delete(id);
+    return ids;
+  };
+  const { activeResourceIds: active, usableResourceIds: usable } = snapshot;
+  const denied = {
+    host: blockedIds(active.hostIds, usable.hostIds),
+    tunnel: blockedIds(active.tunnelIds, usable.tunnelIds),
+    forward_group: blockedIds(active.forwardGroupIds, usable.forwardGroupIds),
+  };
+  const billedIds = { host: new Set(usable.hostIds), tunnel: new Set(usable.tunnelIds) };
+  function memberDenied(member: any) {
+    return member.memberType === "tunnel"
+      ? denied.tunnel.has(positiveId(member.tunnelId))
+      : denied.host.has(positiveId(member.hostId));
+  }
+  function evaluate(mode: string, members: any[]) {
+    let blocked = false, allowed = false, billed = false;
+    for (const member of members) {
+      if (!dbBool(member.isEnabled, true)) continue;
+      const type = member.memberType === "tunnel" ? "tunnel" : "host";
+      const id = positiveId(type === "tunnel" ? member.tunnelId : member.hostId);
+      if (!id) continue;
+      if (denied[type].has(id)) blocked = true;
+      else {
+        allowed = true;
+        billed ||= billedIds[type].has(id);
+      }
+    }
+    return { denied: blocked && (!allowed || mode === "chain"), billed };
+  }
+  return { memberDenied, evaluate, denied };
+}
 
 /**
  * Expand resource ACLs to the topology needed to render and use shared links.
@@ -250,7 +289,7 @@ async function loadLinkAccessScope(userId: number): Promise<LinkAccessScope> {
     for (const id of groupIds) seenGroups.add(id);
     for (const id of tunnelIds) seenTunnels.add(id);
     const [groupsResult, membersResult, tunnelRows] = await Promise.all([
-      tracked(inBatches(groupIds, (batch) => db.select({ id: forwardGroups.id, entryGroupId: forwardGroups.entryGroupId }).from(forwardGroups).where(inArray(forwardGroups.id, batch))), []),
+      tracked(inBatches(groupIds, (batch) => db.select({ id: forwardGroups.id, groupMode: forwardGroups.groupMode, entryGroupId: forwardGroups.entryGroupId }).from(forwardGroups).where(inArray(forwardGroups.id, batch))), []),
       tracked(inBatches(groupIds, (batch) => db.select({ groupId: forwardGroupMembers.groupId, memberType: forwardGroupMembers.memberType, hostId: forwardGroupMembers.hostId, tunnelId: forwardGroupMembers.tunnelId, isEnabled: forwardGroupMembers.isEnabled }).from(forwardGroupMembers).where(inArray(forwardGroupMembers.groupId, batch))), []),
       safe(inBatches(tunnelIds, (batch) => db.select({
         id: tunnels.id, entryHostId: tunnels.entryHostId, exitHostId: tunnels.exitHostId,
@@ -282,6 +321,7 @@ async function loadLinkAccessScope(userId: number): Promise<LinkAccessScope> {
     safe(inBatches([...seenTunnels], (batch) => db.select({ tunnelId: tunnelHops.tunnelId, hostId: tunnelHops.hostId }).from(tunnelHops).where(inArray(tunnelHops.tunnelId, batch))), []),
     safe(inBatches([...seenTunnels], (batch) => db.select({ tunnelId: tunnelExitNodes.tunnelId, hostId: tunnelExitNodes.hostId, isEnabled: tunnelExitNodes.isEnabled }).from(tunnelExitNodes).where(inArray(tunnelExitNodes.tunnelId, batch))), []),
   ]);
+  const policy = billingSnapshot.enabled ? groupBillingPolicy(billingSnapshot) : null;
   const scope = expandLinkAccessScope({
     hostIds: [
       ...(ownedHosts as any[]).map((host) => host.id),
@@ -302,21 +342,11 @@ async function loadLinkAccessScope(userId: number): Promise<LinkAccessScope> {
       ...billingResourceIds.forwardGroupIds,
     ],
     groups: topologyGroups as any[],
-    members: topologyMembers as any[],
+    members: policy ? topologyMembers.filter(member => !policy.memberDenied(member)) : topologyMembers,
     tunnels: topologyTunnels as any[],
     tunnelHops: topologyHops as any[],
     tunnelExitNodes: topologyExits as any[],
   });
-  const usableBillingIds = {
-    host: new Set(billingResourceIds.hostIds.map(Number)),
-    tunnel: new Set(billingResourceIds.tunnelIds.map(Number).filter((id) => !reverseTunnelIds.has(id))),
-    forward_group: new Set(billingResourceIds.forwardGroupIds.map(Number)),
-  };
-  const activeBillingIds = {
-    host: new Set(billingSnapshot.activeResourceIds.hostIds.map(Number)),
-    tunnel: new Set(billingSnapshot.activeResourceIds.tunnelIds.map(Number)),
-    forward_group: new Set(billingSnapshot.activeResourceIds.forwardGroupIds.map(Number)),
-  };
   const useIdsByType = {
     host: scope.useHostIds || scope.hostIds,
     tunnel: scope.useTunnelIds || scope.tunnelIds,
@@ -324,14 +354,11 @@ async function loadLinkAccessScope(userId: number): Promise<LinkAccessScope> {
   };
   if (billingSnapshot.status === "failed") {
     for (const useIds of Object.values(useIdsByType)) useIds.clear();
-  } else if (billingSnapshot.enabled) {
-    for (const resourceType of Object.keys(activeBillingIds) as Array<keyof typeof activeBillingIds>) {
-      for (const value of activeBillingIds[resourceType]) {
-        const resourceId = positiveId(value);
-        if (resourceId <= 0) continue;
-        if (usableBillingIds[resourceType].has(resourceId)) useIdsByType[resourceType].add(resourceId);
-        else useIdsByType[resourceType].delete(resourceId);
-      }
+  } else if (policy) {
+    scope.deniedBillingMembers = policy.denied;
+    // The initial scope already contains every usable billing grant.
+    for (const type of ["host", "tunnel", "forward_group"] as const) {
+      for (const id of policy.denied[type]) useIdsByType[type].delete(id);
     }
     if (!topologyGroupsResult.ok || !topologyMembersResult.ok) {
       useIdsByType.forward_group.clear();
@@ -356,12 +383,7 @@ async function loadLinkAccessScope(userId: number): Promise<LinkAccessScope> {
         visited.add(groupId);
         const entryGroupId = positiveId(groupsById.get(groupId)?.entryGroupId);
         if (entryGroupId) pending.push(entryGroupId);
-        for (const member of membersByGroupId.get(groupId) || []) {
-          const hostId = member?.memberType === "host" ? positiveId(member?.hostId) : 0;
-          if (hostId && activeBillingIds.host.has(hostId) && !usableBillingIds.host.has(hostId)) return true;
-          const tunnelId = member?.memberType === "tunnel" ? positiveId(member?.tunnelId) : 0;
-          if (tunnelId && activeBillingIds.tunnel.has(tunnelId) && !usableBillingIds.tunnel.has(tunnelId)) return true;
-        }
+        if (policy.evaluate(groupsById.get(groupId)?.groupMode, membersByGroupId.get(groupId) || []).denied) return true;
       }
       return false;
     };
@@ -388,7 +410,12 @@ export function clearLinkAccessScopeCache() {
 export function canUseForwardRuleResource(rule: any, scope: LinkAccessScope | null) {
   if (!scope) return true;
   const groupId = positiveId(rule?.forwardGroupId);
-  if (groupId > 0) return (scope.useGroupIds || scope.groupIds).has(groupId);
+  if (groupId > 0) {
+    if (!(scope.useGroupIds || scope.groupIds).has(groupId)) return false;
+    if (!scope.deniedBillingMembers || dbBool(rule.isForwardGroupTemplate)) return true;
+    const tunnelId = positiveId(rule.tunnelId);
+    return tunnelId ? !scope.deniedBillingMembers.tunnel.has(tunnelId) : !scope.deniedBillingMembers.host.has(positiveId(rule.hostId));
+  }
   const tunnelId = positiveId(rule?.tunnelId);
   if (tunnelId > 0) return (scope.useTunnelIds || scope.tunnelIds).has(tunnelId);
   const hostId = positiveId(rule?.hostId);

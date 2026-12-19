@@ -6,7 +6,7 @@ import { portsRulesRouter } from "./rules.ports";
 import { selfTestRulesRouter } from "./rules.selfTest";
 import { trafficRulesRouter } from "./rules.traffic";
 import { canUseForwardRuleResource, getLinkAccessScope } from "../linkAccessView";
-import { isManagedForwardGroupChildRule } from "../forwardRuleVisibility";
+import { isManagedForwardGroupChildRule, RULE_RESOURCE_AUTHORIZATION_REVOKED_REASON } from "../forwardRuleVisibility";
 import { assertRuleWritable } from "../../shared/ruleLimits";
 import { personalRuleGroupsRouter } from "./rules.groups";
 import { ruleGroupFilterSchema, personalRuleGroupChangeFilterSchema, type PersonalRuleGroupChangeFilter } from "../../shared/ruleGroups";
@@ -23,11 +23,16 @@ async function withRuleResourceAccess<T extends any>(value: T, user: { id: numbe
   for (let offset = 0; offset < ownIds.length; offset += 400) {
     for (const [id, ids] of await getRulePersonalGroupIds(user.id, ownIds.slice(offset, offset + 400))) groups.set(id, ids);
   }
-  const decorate = (rule: any) => ({
-    ...rule,
-    personalGroupIds: groups.get(Number(rule.id)) || [],
-    ...(scope ? { resourceAccessAllowed: canUseForwardRuleResource(rule, scope) } : {}),
-  });
+  const decorate = (rule: any) => {
+    const result = { ...rule, personalGroupIds: groups.get(Number(rule.id)) || [] };
+    if (scope) {
+      result.resourceAccessAllowed = canUseForwardRuleResource(rule, scope);
+      if (result.resourceAccessAllowed && result.protocolBlockReason === RULE_RESOURCE_AUTHORIZATION_REVOKED_REASON) {
+        result.protocolBlockReason = null;
+      }
+    }
+    return result;
+  };
   if (Array.isArray(value)) return value.map(decorate) as T;
   if (value && Array.isArray((value as any).items)) {
     return { ...value, items: (value as any).items.map(decorate) } as T;

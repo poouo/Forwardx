@@ -1,9 +1,12 @@
+import { RuleProxyField } from "@/components/ProxyProtocolFields";
+import { inheritedProxyVersion, proxyOverrideDisabledReason, proxyOverrideValue, type ProxyProtocolOverride } from "@shared/proxyProtocol";
 import {ForwardFamilyFields,supportsFamilies} from "@/components/ForwardFamilyFields";
 import { MapPagination } from "@/components/MapPagination";
 import { getFormatLocale } from "@/i18n";
 import { t as translateText } from "@/i18n";
 import { HintSwitch } from "@/components/ui/hint-switch";
 import { useAuth } from "@/_core/hooks/useAuth";
+import PanelViewSwitch, { type PanelViewOption } from "@/components/PanelViewSwitch";
 import AnimatedStatValue from "@/components/AnimatedStatValue";
 import { RuleLimitsForm, newRuleLimitsForm, ruleLimitsPayload, type RuleLimitsFormValue } from "@/components/rules/RuleLimitsForm";
 import { RuleUsageSummary } from "@/components/rules/RuleUsageSummary";
@@ -177,7 +180,7 @@ import { buildLinkAvailabilityIndex } from "@/lib/linkAvailability";
 import { useUrlTab } from "@/hooks/useUrlTab";
 import { useIsMobile } from "@/hooks/useMobile";
 import { formatBytes, formatAddressWithPort, normalizeForwardGroupModeForRule, isForwardChainGroup, type RuleTargetGeo, normalizeAddressKey, ruleGlobeRouteHostIds } from "@/lib/ruleDisplay";
-import { type RuleProtocol, type ProxyProtocolVersion, type FailoverStrategy, normalizeFailoverStrategy, isValidPort, isValidTargetHost, normalizeRuleProtocol, normalizeRuleForwardType, getForwardGroupRuleForwardType, normalizePositiveRuleNumber, sanitizeRuleTransferFilePart, parseRuleFailoverTargets, normalizeProxyProtocolVersion, formatFailoverTargetsText, downloadRuleTransferFiles, normalizeFailoverTargetsForSubmit } from "./ruleTransferActions";
+import { type RuleProtocol, type FailoverStrategy, normalizeFailoverStrategy, isValidPort, isValidTargetHost, normalizeRuleProtocol, normalizeRuleForwardType, getForwardGroupRuleForwardType, normalizePositiveRuleNumber, sanitizeRuleTransferFilePart, parseRuleFailoverTargets, formatFailoverTargetsText, downloadRuleTransferFiles, normalizeFailoverTargetsForSubmit } from "./ruleTransferActions";
 
 const RuleTrafficGlobe = lazy(() => import("./RuleTrafficGlobe").then(m => ({ default: m.RuleTrafficGlobe })));
 const SelfTestDialog = lazy(() => import("./RuleSelfTest").then(m => ({ default: m.SelfTestDialog })));
@@ -220,11 +223,7 @@ type RuleFormData = {
   blockHttp: boolean;
   blockSocks: boolean;
   blockTls: boolean;
-  proxyProtocolReceive: boolean;
-  proxyProtocolSend: boolean;
-  proxyProtocolExitReceive: boolean;
-  proxyProtocolExitSend: boolean;
-  proxyProtocolVersion: ProxyProtocolVersion;
+  proxyProtocolOverride: ProxyProtocolOverride;
   tcpFastOpen: boolean;
   udpOverTcp: boolean;
   udpOverTcpPort: number;
@@ -271,11 +270,7 @@ const defaultForm: RuleFormData = {
   blockHttp: false,
   blockSocks: false,
   blockTls: false,
-  proxyProtocolReceive: false,
-  proxyProtocolSend: false,
-  proxyProtocolExitReceive: false,
-  proxyProtocolExitSend: false,
-  proxyProtocolVersion: 1,
+  proxyProtocolOverride: null,
   tcpFastOpen: false,
   udpOverTcp: false,
   udpOverTcpPort: 0,
@@ -354,6 +349,13 @@ function normalizeRuleResourceFilter(value: unknown): RuleResourceFilter {
 
 // Keep the topology preview out of both the dev panel and release builds.
 const RULE_TOPOLOGY_ENABLED = false;
+const ruleViewOptions: PanelViewOption<RuleDisplayMode>[] = [
+  { value: "compact", label: "精简卡片", icon: Rows3, className: "hidden md:inline-flex" },
+  { value: "standard", label: "标准卡片", icon: LayoutGrid },
+  { value: "table", label: "列表", icon: List, className: "hidden md:inline-flex" },
+  { value: "globe", label: "3D 流量转发图", icon: Globe, className: "hidden md:inline-flex" },
+];
+if (RULE_TOPOLOGY_ENABLED) ruleViewOptions.push({ value: "topology", label: "拓扑视图", icon: Network });
 const RuleTopologyView = RULE_TOPOLOGY_ENABLED
   ? lazy(() => import("@/components/topology/RuleTopologyView").then(m => ({ default: m.RuleTopologyView })))
   : null;
@@ -1573,6 +1575,7 @@ function RulesContent() {
     setPortRangeError(null);
     setForm((prev) => ({
       ...prev,
+      proxyProtocolOverride: null,
       routeMode: mode,
       forwardType: nextForwardType,
       tunnelId: mode === "tunnel" && nextTunnel ? Number(nextTunnel.id) : null,
@@ -1799,11 +1802,7 @@ function RulesContent() {
       blockHttp: false,
       blockSocks: false,
       blockTls: false,
-      proxyProtocolReceive: !!rule.proxyProtocolReceive,
-      proxyProtocolSend: !!rule.proxyProtocolSend,
-      proxyProtocolExitReceive: !!rule.proxyProtocolExitReceive,
-      proxyProtocolExitSend: !!rule.proxyProtocolExitSend,
-      proxyProtocolVersion: normalizeProxyProtocolVersion(rule.proxyProtocolVersion),
+      proxyProtocolOverride: proxyOverrideValue(rule.proxyProtocolOverride),
       tcpFastOpen: !!rule.tcpFastOpen,
       udpOverTcp: !!rule.udpOverTcp,
       udpOverTcpPort: Number(rule.udpOverTcpPort || 0),
@@ -2048,6 +2047,8 @@ function RulesContent() {
   const routeModeLocked = false;
   const isForwardGroupRouteMode = isForwardGroupBackedRouteModeValue(form.routeMode, form.forwardGroupId)
     || (isLegacyLocalRuleEdit && form.routeMode === "local");
+  const proxyResource = form.routeMode === "tunnel" ? selectedTunnel : isForwardGroupRouteMode ? selectedForwardGroup : null;
+  const proxyDisabledReason = proxyOverrideDisabledReason(proxyResource, form.protocol);
   const effectiveRouteForwardType = useMemo<ForwardType>(() => {
     if (form.routeMode === "tunnel") return "gost";
     if (isForwardGroupRouteMode) {
@@ -2255,13 +2256,14 @@ function RulesContent() {
     const candidates = form.routeMode === "local" ? availablePortForwardGroups : form.routeMode === "chain" ? availableForwardChainGroups : availableFailoverForwardGroups;
     if (!selectedForwardGroup && candidates.length > 0) {
       if (isLegacyLocalRuleEdit && form.routeMode === "local" && !form.forwardGroupId) return;
-      setForm((prev) => ({ ...prev, forwardGroupId: Number(candidates[0].id) }));
+      setForm((prev) => ({ ...prev, proxyProtocolOverride: null, forwardGroupId: Number(candidates[0].id) }));
       return;
     }
     const expectedGroupMode = form.routeMode === "local" ? "port" : form.routeMode === "chain" ? "chain" : "failover";
     if (selectedForwardGroup && normalizeForwardGroupModeForRule(selectedForwardGroup) !== expectedGroupMode) {
       setForm((prev) => ({
         ...prev,
+        proxyProtocolOverride: null,
         forwardGroupId: candidates[0] ? Number(candidates[0].id) : null,
         failoverEnabled: form.routeMode === "chain" ? false : prev.failoverEnabled,
       }));
@@ -2393,11 +2395,7 @@ function RulesContent() {
       targetIp: String(rule.targetIp || ""),
       targetPort: Number(rule.targetPort || 0),
       telegramErrorNotifyEnabled: telegramBotReady && !!rule.telegramErrorNotifyEnabled,
-      proxyProtocolReceive: !!rule.proxyProtocolReceive,
-      proxyProtocolSend: !!rule.proxyProtocolSend,
-      proxyProtocolExitReceive: !!rule.proxyProtocolExitReceive,
-      proxyProtocolExitSend: !!rule.proxyProtocolExitSend,
-      proxyProtocolVersion: normalizeProxyProtocolVersion(rule.proxyProtocolVersion),
+      proxyProtocolOverride: proxyOverrideDisabledReason(resource, rule.protocol) ? null : proxyOverrideValue(rule.proxyProtocolOverride),
       tcpFastOpen: !!rule.tcpFastOpen,
       udpOverTcp: !!rule.udpOverTcp,
       udpOverTcpPort: Number(rule.udpOverTcpPort || 0),
@@ -2844,6 +2842,7 @@ function RulesContent() {
         hostId: isForwardGroupRouteMode ? undefined : form.hostId!,
         name: form.name,
         forwardType: submitForwardType,
+        proxyProtocolOverride: proxyDisabledReason ? null : form.proxyProtocolOverride,
         protocol: form.protocol,
         gostMode: "direct" as const,
         gostRelayHost: null,
@@ -2866,6 +2865,7 @@ function RulesContent() {
         hostId: isForwardGroupRouteMode ? undefined : form.hostId!,
         name: form.name,
         forwardType: submitForwardType,
+        proxyProtocolOverride: proxyDisabledReason ? null : form.proxyProtocolOverride,
         protocol: form.protocol,
         gostMode: "direct" as const,
         gostRelayHost: null,
@@ -4605,11 +4605,7 @@ function RulesContent() {
       isEnabled: rule.isEnabled,
       ...importRulePolicy(rule),
       telegramErrorNotifyEnabled: telegramBotReady && !!rule.telegramErrorNotifyEnabled,
-      proxyProtocolReceive: rule.proxyProtocolReceive,
-      proxyProtocolSend: rule.proxyProtocolSend,
-      proxyProtocolExitReceive: rule.proxyProtocolExitReceive,
-      proxyProtocolExitSend: rule.proxyProtocolExitSend,
-      proxyProtocolVersion: rule.proxyProtocolVersion,
+      proxyProtocolOverride: proxyOverrideDisabledReason(selectedTunnel || selectedGroup, rule.protocol) ? null : proxyOverrideValue(rule.proxyProtocolOverride),
       tcpFastOpen: rule.tcpFastOpen,
       udpOverTcp: rule.udpOverTcp,
       udpOverTcpPort: rule.udpOverTcpPort || null,
@@ -5797,63 +5793,7 @@ function RulesContent() {
               fallbackValue={translateText("0 / 0 已启用")}
             />
           </Badge>
-          <div role="group" aria-label={translateText("视图")} className="panel-view-switch inline-flex items-center justify-self-end overflow-hidden rounded-md border border-border/40">
-            <Button
-              variant={displayMode === "compact" ? "secondary" : "ghost"}
-              size="icon"
-              className="hidden h-8 w-8 rounded-none md:inline-flex"
-              onClick={() => handleDisplayModeChange("compact")}
-              title={translateText("精简卡片")}
-              aria-label={translateText("精简卡片")}
-              aria-pressed={displayMode === "compact"}
-            >
-              <Rows3 className="h-4 w-4" />
-            </Button>
-            <Button
-              variant={displayMode === "standard" ? "secondary" : "ghost"}
-              size="icon"
-              className="h-8 w-8 rounded-none"
-              onClick={() => handleDisplayModeChange("standard")}
-              title={translateText("标准卡片")}
-              aria-label={translateText("标准卡片")}
-              aria-pressed={displayMode === "standard"}
-            >
-              <LayoutGrid className="h-4 w-4" />
-            </Button>
-            <Button
-              variant={displayMode === "table" ? "secondary" : "ghost"}
-              size="icon"
-              className="hidden h-8 w-8 rounded-none md:inline-flex"
-              onClick={() => handleDisplayModeChange("table")}
-              title={translateText("列表")}
-              aria-label={translateText("列表")}
-              aria-pressed={displayMode === "table"}
-            >
-              <List className="h-4 w-4" />
-            </Button>
-            <Button
-              variant={displayMode === "globe" ? "secondary" : "ghost"}
-              size="icon"
-              className="hidden h-8 w-8 rounded-none md:inline-flex"
-              onClick={() => handleDisplayModeChange("globe")}
-              title={translateText("3D 流量转发图")}
-              aria-label={translateText("3D 流量转发图")}
-              aria-pressed={displayMode === "globe"}
-            >
-              <Globe className="h-4 w-4" />
-            </Button>
-            {RULE_TOPOLOGY_ENABLED && <Button
-              variant={isRuleTopologyView ? "secondary" : "ghost"}
-              size="icon"
-              className="h-8 w-8 rounded-none"
-              onClick={() => handleViewModeChange("topology")}
-              title={translateText("拓扑视图")}
-              aria-label={translateText("拓扑视图")}
-              aria-pressed={isRuleTopologyView}
-            >
-              <Network className="h-4 w-4" aria-hidden="true" />
-            </Button>}
-          </div>
+          <PanelViewSwitch value={displayMode} options={ruleViewOptions} onChange={handleDisplayModeChange} className="justify-self-end" />
           <Button
             variant="outline"
             onClick={() => setResetTrafficTarget({ scope: "all" })}
@@ -7246,6 +7186,9 @@ function RulesContent() {
   );
 
   function renderRuleFormBody() {
+    const showForwardTool = !isForwardGroupRouteMode && form.routeMode === "local";
+    const showAddressFamilies = (isForwardGroupRouteMode ? selectedForwardGroupIsPort : showForwardTool)
+      && supportsFamilies(effectiveRouteForwardType);
     return (
           <div className="min-h-0 touch-pan-y scroll-pb-28 space-y-3 overflow-y-auto overscroll-contain pb-5 pr-1">
             <Tabs
@@ -7279,6 +7222,7 @@ function RulesContent() {
                           const tunnel = nextTunnelId ? tunnels?.find((t: any) => t.id === nextTunnelId) : null;
                           setForm({
                             ...form,
+                            proxyProtocolOverride: null,
                             tunnelId: nextTunnelId,
                             hostId: tunnel ? tunnel.entryHostId : null,
                           });
@@ -7324,6 +7268,7 @@ function RulesContent() {
                           const group = nextGroupId ? forwardGroupById.get(nextGroupId) : null;
                           setForm({
                             ...form,
+                            proxyProtocolOverride: null,
                             forwardGroupId: nextGroupId,
                             forwardType: getForwardGroupRuleForwardType(group, form.forwardType),
                             hostId: null,
@@ -7381,6 +7326,7 @@ function RulesContent() {
                           setPortRangeError(null);
                           setForm({
                             ...form,
+                            proxyProtocolOverride: null,
                             hostId: nextHostId,
                             tunnelId: null,
                             forwardGroupId: null,
@@ -7412,26 +7358,28 @@ function RulesContent() {
                 </div>
               )}
             </RuleRouteTransition>
-            <div className="grid min-w-0 grid-cols-2 gap-3 [&>*]:min-w-0">
-              <div className="col-span-2 space-y-2 sm:col-span-1">
-                <Label>{translateText("规则名称")}</Label>
+            <div className="grid min-w-0 grid-cols-2 gap-3 [&>*]:min-w-0 [&>div>label]:flex [&>div>label]:min-h-5 [&>div>label]:items-center">
+              <div className={showForwardTool ? "col-span-2 space-y-2 sm:col-span-1" : "col-span-2 space-y-2"}>
+                <Label htmlFor="rule-name">{translateText("规则名称")}</Label>
                 <Input
+                  id="rule-name"
                   placeholder={translateText("例如: Web 服务转发")}
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
                 />
               </div>
-              <div className="space-y-2">
-                <Label>{translateText("协议")}</Label>
+              <div className={showForwardTool ? "space-y-2" : "col-span-2 space-y-2 sm:col-span-1"}>
+                <Label htmlFor="rule-protocol">{translateText("协议")}</Label>
                 <Select
                   value={form.protocol}
                   onValueChange={(v) => setForm({
                     ...form,
+                    proxyProtocolOverride: v === "udp" ? null : form.proxyProtocolOverride,
                     protocol: v as any,
                     failoverEnabled: v === "tcp" ? form.failoverEnabled : false,
                   })}
                 >
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger id="rule-protocol"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="tcp">TCP</SelectItem>
                     <SelectItem value="udp">UDP</SelectItem>
@@ -7439,7 +7387,7 @@ function RulesContent() {
                   </SelectContent>
                 </Select>
               </div>
-              {!isForwardGroupRouteMode && form.routeMode === "local" && (
+              {showForwardTool && (
                 <div className="space-y-2">
                   <Label>{translateText("转发工具")}</Label>
                   {!routeModeLocked && form.routeMode === "local" ? (
@@ -7471,11 +7419,9 @@ function RulesContent() {
                   )}
                 </div>
               )}
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                <Label>{translateText("源端口")}</Label>
+              <div className="col-span-2 space-y-2 sm:col-span-1">
+                <div className="flex min-h-5 items-center justify-between gap-2">
+                  <Label htmlFor="rule-source-port" className="shrink-0">{translateText("源端口")}</Label>
                   <span className="truncate text-xs text-muted-foreground" title={translateText("允许端口范围: {0}", [sourcePortRangeText])}>
                     {sourcePortRangeText}
                   </span>
@@ -7483,6 +7429,7 @@ function RulesContent() {
                 <div className="flex gap-2">
                   <div className="relative min-w-0 flex-1">
                     <Input
+                      id="rule-source-port"
                       type="text"
                       pattern="[0-9]*"
                       placeholder={isForwardGroupRouteMode ? translateText("例如 8080") : translateText("0=随机")}
@@ -7518,6 +7465,7 @@ function RulesContent() {
                     size="icon"
                     className="h-10 w-10 shrink-0"
                     onClick={handleRandomPort}
+                    aria-label={translateText("随机分配端口")}
                     title={translateText("随机分配端口")}
                     disabled={isForwardGroupRouteMode ? !form.forwardGroupId : !form.hostId}
                   >
@@ -7530,43 +7478,52 @@ function RulesContent() {
                   </p>
                 )}
               </div>
-              {(isForwardGroupRouteMode ? selectedForwardGroupIsPort : form.routeMode==="local") && supportsFamilies(effectiveRouteForwardType) && <ForwardFamilyFields value={form} resource={isForwardGroupRouteMode?selectedForwardGroup:undefined} onChange={patch=>setForm(prev=>({...prev,...patch}))}/>}
-              <div className="space-y-2">
-                <Label>{translateText("目标地址")}</Label>
+              <div className="col-span-2 space-y-2 sm:col-span-1">
+                <Label htmlFor="rule-target-address">{translateText("目标地址")}</Label>
                 <Input
+                  id="rule-target-address"
                   placeholder={translateText("例如: 10.0.0.1 或 example.com")}
                   value={form.targetIp}
                   onChange={(e) => setForm({ ...form, targetIp: e.target.value })}
                 />
               </div>
-              <div className="space-y-2 sm:col-span-2">
-                <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(220px,0.9fr)] sm:items-end">
-                  <div className="space-y-2">
-                    <Label>{translateText("目标端口 ")}<span className="text-destructive">*</span></Label>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={65535}
-                      step={1}
-                      placeholder={translateText("例如: 80")}
-                      value={form.targetPort || ""}
-                      onChange={(e) => setForm({ ...form, targetPort: parseInt(e.target.value) || 0 })}
-                    />
-                  </div>
-                  <div className="flex min-h-10 flex-col gap-2 rounded-md bg-muted/35 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 space-y-0.5">
-                      <Label className="text-sm font-medium">{translateText("异常通知")}</Label>
-                    </div>
-                    <HintSwitch
-                      aria-label={translateText("异常通知")}
-                      hint={telegramBotReady ? translateText("规则运行异常时提醒已绑定所选通知渠道的管理员。") : translateText("请先在系统设置中配置并启用所选通知渠道。")}
-                      checked={telegramBotReady && form.telegramErrorNotifyEnabled}
-                      disabled={!telegramBotReady}
-                      onCheckedChange={(checked) => setForm({ ...form, telegramErrorNotifyEnabled: checked })}
-                    />
-                  </div>
-                </div>
+              <div className="col-span-2 space-y-2 sm:col-span-1">
+                <Label htmlFor="rule-target-port">{translateText("目标端口 ")}<span className="ml-1 text-destructive">*</span></Label>
+                <Input
+                  id="rule-target-port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  step={1}
+                  placeholder={translateText("例如: 80")}
+                  value={form.targetPort || ""}
+                  onChange={(e) => setForm({ ...form, targetPort: parseInt(e.target.value) || 0 })}
+                />
               </div>
+            </div>
+            {showAddressFamilies && (
+              <ForwardFamilyFields
+                value={form}
+                resource={isForwardGroupRouteMode ? selectedForwardGroup : undefined}
+                onChange={patch => setForm(prev => ({ ...prev, ...patch }))}
+              />
+            )}
+            <RuleProxyField
+              value={form.proxyProtocolOverride}
+              reason={proxyDisabledReason}
+              inherited={inheritedProxyVersion(proxyResource, form.protocol)}
+              onChange={value => setForm(prev => ({ ...prev, proxyProtocolOverride: value }))}
+            />
+            <div className="flex min-h-10 items-center justify-between gap-3 rounded-md bg-muted/35 px-3 py-2">
+              <Label htmlFor="rule-error-notify">{translateText("异常通知")}</Label>
+              <HintSwitch
+                id="rule-error-notify"
+                aria-label={translateText("异常通知")}
+                hint={telegramBotReady ? translateText("规则运行异常时提醒已绑定所选通知渠道的管理员。") : translateText("请先在系统设置中配置并启用所选通知渠道。")}
+                checked={telegramBotReady && form.telegramErrorNotifyEnabled}
+                disabled={!telegramBotReady}
+                onCheckedChange={(checked) => setForm({ ...form, telegramErrorNotifyEnabled: checked })}
+              />
             </div>
             {kernelForwardWarning && (
               <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">

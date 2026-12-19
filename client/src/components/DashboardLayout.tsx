@@ -1319,7 +1319,7 @@ function DashboardLayoutContent({
           ) : (
             <item.icon className={cn("sidebar-nav-icon h-4 w-4", isDesktopCollapsed && "h-[18px] w-[18px]")} />
           )}
-          <span className={cn(isDesktopCollapsed && "sr-only")}>{item.label}</span>
+          <span className="sidebar-nav-label min-w-0">{item.label}</span>
         </SidebarMenuButton>
       </SidebarMenuItem>
     );

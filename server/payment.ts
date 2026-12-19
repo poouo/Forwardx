@@ -65,6 +65,7 @@ type GmPayConfig = {
   pid: string;
   secretKey: string;
   network: GmPayNetwork;
+  networks: GmPayNetwork[];
   signatureAlgorithm: GmPaySignatureAlgorithm;
 };
 
@@ -182,6 +183,7 @@ const defaultPaymentConfig: PaymentConfig = {
     pid: "",
     secretKey: "",
     network: "tron",
+    networks: ["tron"],
     signatureAlgorithm: "md5",
   },
   fees: {
@@ -255,7 +257,8 @@ const paymentConfigInput = z.object({
     apiBase: z.string().trim().max(512),
     pid: z.string().trim().max(128),
     secretKey: z.string().max(256).optional(),
-    network: z.enum(GM_PAY_NETWORKS),
+    network: z.enum(GM_PAY_NETWORKS).optional(),
+    networks: z.array(z.enum(GM_PAY_NETWORKS)).min(1).max(GM_PAY_NETWORKS.length).optional(),
     signatureAlgorithm: z.enum(GM_PAY_SIGNATURE_ALGORITHMS).optional(),
   }).optional(),
   fees: z.object({
@@ -270,6 +273,7 @@ const paymentConfigInput = z.object({
 const createOrderInput = z.object({
   amount: z.number().min(0.01).max(1_000_000),
   paymentType: z.enum(PAYMENT_TYPES),
+  usdtNetwork: z.enum(GM_PAY_NETWORKS).optional(),
   planId: z.number().int().positive().optional(),
   subscriptionId: z.number().int().positive().optional(),
   quantity: z.number().int().min(1).max(MAX_PLAN_PURCHASE_QUANTITY).default(1),
@@ -280,6 +284,15 @@ const createOrderInput = z.object({
 });
 
 function mergeConfig(raw: any): PaymentConfig {
+  // Older installations stored only gmpay.network. Treat it as a one-item list
+  // so existing configurations continue to work without a migration step.
+  const configuredNetworks = Array.isArray(raw?.gmpay?.networks)
+    ? raw.gmpay.networks.filter((value: unknown): value is GmPayNetwork => (GM_PAY_NETWORKS as readonly string[]).includes(String(value)))
+    : raw?.gmpay?.network && (GM_PAY_NETWORKS as readonly string[]).includes(String(raw.gmpay.network))
+      ? [raw.gmpay.network as GmPayNetwork]
+      : defaultPaymentConfig.gmpay.networks;
+  const uniqueNetworks = Array.from(new Set(configuredNetworks)) as GmPayNetwork[];
+  const networks = uniqueNetworks.length > 0 ? uniqueNetworks : [...defaultPaymentConfig.gmpay.networks];
   return {
     ...defaultPaymentConfig,
     ...(raw || {}),
@@ -289,7 +302,12 @@ function mergeConfig(raw: any): PaymentConfig {
     wxpay: { ...defaultPaymentConfig.wxpay, ...(raw?.wxpay || {}) },
     stripe: { ...defaultPaymentConfig.stripe, ...(raw?.stripe || {}) },
     paypal: { ...defaultPaymentConfig.paypal, ...(raw?.paypal || {}) },
-    gmpay: { ...defaultPaymentConfig.gmpay, ...(raw?.gmpay || {}) },
+    gmpay: {
+      ...defaultPaymentConfig.gmpay,
+      ...(raw?.gmpay || {}),
+      networks,
+      network: raw?.gmpay?.network && networks.includes(raw.gmpay.network) ? raw.gmpay.network : networks[0],
+    },
     fees: {
       ...defaultPaymentConfig.fees,
       ...(raw?.fees || {}),
@@ -374,6 +392,7 @@ function sanitizeConfig(config: PaymentConfig) {
     paypal: { ...config.paypal, clientSecret: "", hasClientSecret: !!config.paypal.clientSecret },
     gmpay: {
       ...config.gmpay,
+      networks: [...config.gmpay.networks],
       secretKey: "",
       hasSecretKey: !!config.gmpay.secretKey,
     },
@@ -451,6 +470,13 @@ function normalizeGateway(url: string, fallback: string) {
 
 function formatMoney(amountCents: number) {
   return (amountCents / 100).toFixed(2);
+}
+
+function earlierGatewayExpiry(local: Date | null, gatewayMs: number) {
+  const now = Date.now();
+  if (!gatewayMs || gatewayMs <= now || gatewayMs > now + 7 * 24 * 60 * 60 * 1000) return undefined;
+  const gateway = new Date(gatewayMs);
+  return !local || gateway.getTime() < local.getTime() ? gateway : undefined;
 }
 
 function parseAmountCents(value: string | number | undefined | null) {
@@ -1210,7 +1236,7 @@ export const paymentRouter = router({
   availableMethods: protectedProcedure.query(async () => {
     const config = await getPaymentConfig();
     if (!config.enabled) return [];
-    const methods: Array<{ value: PaymentType; label: string; feeEnabled: boolean; rateBps: number; fixedCents: number; currency?: string }> = [];
+    const methods: Array<{ value: PaymentType; label: string; feeEnabled: boolean; rateBps: number; fixedCents: number; currency?: string; networks?: GmPayNetwork[] }> = [];
     const alipayProvider = config.routes.alipay;
     const wxpayProvider = config.routes.wxpay;
     const usable = (provider: PaymentProvider) => {
@@ -1241,6 +1267,7 @@ export const paymentRouter = router({
     }
     if (usable("gmpay")) {
       addMethod("usdt", "USDT");
+      methods[methods.length - 1] = { ...methods[methods.length - 1], networks: [...config.gmpay.networks] };
     }
     return methods;
   }),
@@ -1285,6 +1312,8 @@ export const paymentRouter = router({
         } : previous.paypal,
         gmpay: input.gmpay ? {
           ...input.gmpay,
+          network: input.gmpay.network ?? previous.gmpay.network,
+          networks: input.gmpay.networks?.length ? input.gmpay.networks : previous.gmpay.networks,
           signatureAlgorithm: input.gmpay.signatureAlgorithm ?? previous.gmpay.signatureAlgorithm,
           apiBase: normalizeGmPayBase(input.gmpay.apiBase),
           secretKey: input.gmpay.secretKey?.trim() || previous.gmpay.secretKey,
@@ -1372,8 +1401,8 @@ export const paymentRouter = router({
       if (expired || order.status !== "pending" || (!order.payUrl && !order.qrCode)) {
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "该订单已无法继续支付" });
       }
-      const { outTradeNo, subject, payUrl, qrCode, amountCents, baseAmountCents, feeAmountCents, currency, expiresAt } = order;
-      return { outTradeNo, subject, payUrl, qrCode, amountCents, baseAmountCents, feeAmountCents, currency, expiresAt };
+      const { outTradeNo, subject, payUrl, qrCode, paymentType, paymentNetwork, paymentAddress, paymentTokenAmount, amountCents, baseAmountCents, feeAmountCents, currency, expiresAt } = order;
+      return { outTradeNo, subject, payUrl, qrCode, paymentType, paymentNetwork, paymentAddress, paymentTokenAmount, amountCents, baseAmountCents, feeAmountCents, currency, expiresAt };
     }),
 
   // queryOrder：前端轮询订单状态（precreate/native 扫码模式等待支付结果使用）。
@@ -1444,6 +1473,12 @@ export const paymentRouter = router({
       if (provider === "easypay" && !config.easypay.enabled) throw new Error("易支付未启用");
       if (provider === "stripe" && !config.stripe.enabled) throw new Error("Stripe 未启用");
       if (provider === "gmpay" && !config.gmpay.enabled) throw new Error("USDT 支付未启用");
+      const usdtNetwork = provider === "gmpay"
+        ? input.usdtNetwork || config.gmpay.networks[0] || config.gmpay.network
+        : undefined;
+      if (provider === "gmpay" && (!usdtNetwork || !config.gmpay.networks.includes(usdtNetwork))) {
+        throw new Error("请选择已配置的 USDT 网络");
+      }
       if (provider === "paypal" && config.paypal.environment === "sandbox" &&
           (ctx.user.role !== "admin" || input.orderType !== "test" || input.planId)) {
         throw new TRPCError({ code: "FORBIDDEN", message: "PayPal 沙盒仅支持管理员测试下单" });
@@ -1499,6 +1534,7 @@ export const paymentRouter = router({
           discountAmountCents,
           clientIp: getClientIp(ctx.req),
           merchantIdentity: merchantIdentity(config, provider),
+          paymentNetwork: provider === "gmpay" ? usdtNetwork : null,
           expiresAt,
         } as any);
         if (!created) throw new Error("创建本地支付订单失败");
@@ -1507,7 +1543,7 @@ export const paymentRouter = router({
       if (!pendingOrder) throw new Error("创建本地支付订单失败");
 
       try {
-        let paymentResult: { tradeNo: string | null; payUrl: string | null; qrCode: string | null };
+        let paymentResult: { tradeNo: string | null; payUrl: string | null; qrCode: string | null; paymentNetwork?: string | null; paymentAddress?: string | null; paymentTokenAmount?: string | null; expiresAt?: Date };
         if (provider === "stripe") {
           paymentResult = await createStripeCheckoutOrder(config, { outTradeNo, subject, amountCents, returnUrl, cancelUrl });
         } else if (provider === "paypal") {
@@ -1517,11 +1553,15 @@ export const paymentRouter = router({
         } else if (provider === "wxpay") {
           paymentResult = await createWxpayOrder(config, { outTradeNo, subject, amountCents, notifyUrl, returnUrl, clientIp: getClientIp(ctx.req) });
         } else if (provider === "gmpay") {
-          const gmPayOrder = await createGmPayOrder(config.gmpay, { outTradeNo, subject, amountCents, notifyUrl, returnUrl });
+          const gmPayOrder = await createGmPayOrder(config.gmpay, { outTradeNo, subject, amountCents, notifyUrl, returnUrl, network: usdtNetwork });
           paymentResult = {
             tradeNo: gmPayOrder.tradeId,
             payUrl: gmPayOrder.paymentUrl,
-            qrCode: null,
+            qrCode: gmPayOrder.receiveAddress || null,
+            paymentNetwork: usdtNetwork,
+            paymentAddress: gmPayOrder.receiveAddress || null,
+            paymentTokenAmount: Number.isFinite(gmPayOrder.actualAmount) && gmPayOrder.actualAmount > 0 ? String(gmPayOrder.actualAmount) : null,
+            expiresAt: earlierGatewayExpiry(expiresAt, gmPayOrder.expirationTime),
           };
         } else {
           paymentResult = await createEasyPayOrder(config, {
@@ -1541,6 +1581,10 @@ export const paymentRouter = router({
           tradeNo: paymentResult.tradeNo,
           payUrl: paymentResult.payUrl,
           qrCode: paymentResult.qrCode,
+          paymentNetwork: paymentResult.paymentNetwork,
+          paymentAddress: paymentResult.paymentAddress,
+          paymentTokenAmount: paymentResult.paymentTokenAmount,
+          ...(paymentResult.expiresAt ? { expiresAt: paymentResult.expiresAt } : {}),
         } as any);
         appendPanelLog("info", `[Payment] order created user=${ctx.user.id} provider=${provider} outTradeNo=${outTradeNo} return=${returnPath}`);
         return order || pendingOrder;

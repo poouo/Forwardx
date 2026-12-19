@@ -53,6 +53,7 @@ const baseSchema = z.object({
   protocol: z.enum(["tcp", "udp", "both"]).optional().default("both"),
   forwardType: z.enum(["iptables", "nftables", "realm", "socat", "gost", "nginx"]).optional(),
   listenFamily:z.enum(["ipv4","ipv6"]).nullish(), targetFamily:z.enum(["ipv4","ipv6"]).nullish(),
+  allowProxyProtocolOverride: z.boolean().optional(),
   proxyProtocolReceive: z.boolean().optional(),
   proxyProtocolSend: z.boolean().optional(),
   proxyProtocolExitReceive: z.boolean().optional(),

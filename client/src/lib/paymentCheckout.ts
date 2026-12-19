@@ -3,12 +3,24 @@ export type CheckoutOrder = {
   subject?: string | null;
   payUrl?: string | null;
   qrCode?: string | null;
+  paymentType?: string | null;
+  paymentNetwork?: string | null;
+  paymentAddress?: string | null;
+  paymentTokenAmount?: string | null;
   amountCents?: number | null;
   baseAmountCents?: number | null;
   feeAmountCents?: number | null;
   currency?: string | null;
   expiresAt?: Date | string | null;
 };
+
+/** Keep the gateway-matched amount intact while always showing at least cents. */
+export function formatUsdtAmount(value: number | string) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return "0.00";
+  const [integer, fraction = ""] = number.toFixed(6).replace(/0+$/, "").split(".");
+  return `${integer}.${fraction.padEnd(2, "0")}`;
+}
 
 export function paymentRemainingSeconds(expiresAt: CheckoutOrder["expiresAt"], now = Date.now()) {
   if (expiresAt == null) return null;

@@ -1,3 +1,6 @@
+import { dbBool } from "./dbBoolean";
+import { proxyOverrideDisabledReason, proxyOverrideValue, supportsTunnelProxyProtocol } from "../shared/proxyProtocol";
+
 export type GostProxyProtocolMetadata = {
   proxyProtocol: "1" | "2";
 };
@@ -33,21 +36,35 @@ export type ResolvedRuleProxyProtocolOptions = {
   proxyProtocolVersion: 1 | 2;
 };
 
-const PROXY_PROTOCOL_TUNNEL_MODES = new Set(["forwardx", "tls", "wss", "tcp", "mtls", "mwss", "mtcp"]);
+export function tunnelProxyOverride(rule: any, tunnel: any) {
+  return proxyOverrideDisabledReason(tunnel, rule.protocol) ? null : proxyOverrideValue(rule.proxyProtocolOverride);
+}
 
 export function resolveRuleProxyProtocolOptions(rule: any, tunnel?: any | null): ResolvedRuleProxyProtocolOptions {
   const protocol = String(rule?.protocol || "").trim().toLowerCase();
   const tcpSupported = protocol === "tcp" || protocol === "both";
-  const tunnelSupported = !tunnel || PROXY_PROTOCOL_TUNNEL_MODES.has(String(tunnel?.mode || "").trim().toLowerCase());
+  const tunnelSupported = !tunnel || supportsTunnelProxyProtocol(tunnel.mode);
   const enabled = tcpSupported && tunnelSupported;
   // Tunnel switches are the source of truth. Rule columns are only a
   // synchronized snapshot and may be stale after upgrading older panels.
   const source = tunnel || rule || {};
+  const override = tunnel && enabled ? tunnelProxyOverride(rule, tunnel) : null;
+  if (override !== null) {
+    // The internal header carries the real source through the tunnel. Consume
+    // it at the bridge so the target sees exactly one header, or none.
+    return {
+      proxyProtocolReceive: dbBool(source.proxyProtocolReceive),
+      proxyProtocolSend: override !== 0,
+      proxyProtocolExitReceive: override !== 0,
+      proxyProtocolExitSend: override !== 0,
+      proxyProtocolVersion: override || (Number(source.proxyProtocolVersion) === 2 ? 2 : 1),
+    };
+  }
   return {
-    proxyProtocolReceive: enabled && !!source.proxyProtocolReceive,
-    proxyProtocolSend: enabled && !!source.proxyProtocolSend,
-    proxyProtocolExitReceive: enabled && !!tunnel && !!source.proxyProtocolExitReceive,
-    proxyProtocolExitSend: enabled && !!tunnel && !!source.proxyProtocolExitSend,
+    proxyProtocolReceive: enabled && dbBool(source.proxyProtocolReceive),
+    proxyProtocolSend: enabled && dbBool(source.proxyProtocolSend),
+    proxyProtocolExitReceive: enabled && !!tunnel && dbBool(source.proxyProtocolExitReceive),
+    proxyProtocolExitSend: enabled && !!tunnel && dbBool(source.proxyProtocolExitSend),
     proxyProtocolVersion: enabled && Number(source.proxyProtocolVersion) === 2 ? 2 : 1,
   };
 }

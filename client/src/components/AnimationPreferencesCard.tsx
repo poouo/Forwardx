@@ -29,7 +29,8 @@ export function AnimationPreferenceControl({ level, checked, disabled, onChange 
     <div role="radiogroup" aria-label={t("界面动画")} className="inline-flex shrink-0 rounded-full border border-border/70 bg-background p-1">
       {options.map(option => <button key={option.value} type="button" role="radio"
         id={groupId + "-" + option.value} aria-checked={level === option.value} disabled={disabled}
-        onClick={() => onChange(option.value)} className={"rounded-full px-3 py-1.5 text-sm transition-colors " + (level === option.value ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}>
+        onClick={() => { if (level !== option.value) onChange(option.value); }}
+        className={"rounded-full px-3 py-1.5 text-sm transition-none " + (level === option.value ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}>
         {option.label}</button>)}
     </div>
   </div>;
