@@ -32,10 +32,12 @@ export function portForwardTemplateHostRepairs(rows: PortForwardTemplateHostRow[
   return repairs;
 }
 
-export async function repairPortForwardRuleHostReferences(groupIdValue?: unknown) {
+export async function repairPortForwardRuleHostReferences(groupIdValue?: unknown, hostIdValue?: unknown) {
   const groupId = Number(groupIdValue || 0);
+  const hostId = Number(hostIdValue || 0);
   const q = quoteIdentifier;
   const groupFilter = Number.isInteger(groupId) && groupId > 0 ? ` AND g.${q("id")} = ?` : "";
+  const hostFilter = Number.isInteger(hostId) && hostId > 0 ? ` AND r.${q("hostId")} = ?` : "";
   const rows = await queryRaw<PortForwardTemplateHostRow>(
     `SELECT
         r.${q("id")} AS ${q("ruleId")},
@@ -51,9 +53,9 @@ export async function repairPortForwardRuleHostReferences(groupIdValue?: unknown
         AND m.${q("memberType")} = 'host'
         AND m.${q("hostId")} IS NOT NULL
         AND r.${q("isForwardGroupTemplate")} = ${boolLiteral(true)}
-        AND r.${q("pendingDelete")} = ${boolLiteral(false)}${groupFilter}
+        AND r.${q("pendingDelete")} = ${boolLiteral(false)}${groupFilter}${hostFilter}
       ORDER BY r.${q("id")} ASC, m.${q("priority")} ASC, m.${q("id")} ASC`,
-    groupFilter ? [groupId] : [],
+    [...(groupFilter ? [groupId] : []), ...(hostFilter ? [hostId] : [])],
   );
   const repairs = portForwardTemplateHostRepairs(rows);
   const updatedAt = Math.floor(Date.now() / 1000);
@@ -64,4 +66,8 @@ export async function repairPortForwardRuleHostReferences(groupIdValue?: unknown
     [repair.toHostId, updatedAt, repair.ruleId],
   ));
   return repairs;
+}
+
+export function repairPortForwardRuleHostReferencesForHost(hostId: number) {
+  return repairPortForwardRuleHostReferences(undefined, hostId);
 }

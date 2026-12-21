@@ -25,6 +25,7 @@
 ### Administration
 
 - The user traffic and permission dialog no longer overwrites existing grants while data is loading. It submits only edited grant sets, blocks saves after a load failure and waits for all updates before closing.
+- Host and probe-service deletion now clears history in small batches to avoid long transactions and heavy database load. Port-forward template repair is scoped to the target host, with supporting history and relationship indexes added.
 
 - Versions are panel `2.3.311`, Android / iOS `2.4.27`, Agent `2.2.220`, and ForwardX FXP runtime `2.2.125`.
 

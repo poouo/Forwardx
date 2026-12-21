@@ -67,7 +67,7 @@ export async function prepareHostDeletion(hostId: number) {
 
 export async function deleteHostWithImpact(hostId: number, confirmOfflineCleanup = false) {
   await prepareHostDeletion(hostId);
-  return withDatabaseTransaction(async () => {
+  const impact = await withDatabaseTransaction(async () => {
     const impact = await getHostDeletionImpact(hostId);
     if (impact.blocked) {
       const names = [...impact.rules.items, ...impact.groups.items, ...impact.tunnels.items]
@@ -79,8 +79,9 @@ export async function deleteHostWithImpact(hostId: number, confirmOfflineCleanup
       if (!confirmOfflineCleanup) throw new Error("主机离线，无法确认规则已停止，请确认离线移除风险后重试");
       await releaseHostPendingRuleCleanup(hostId);
     }
-    await deleteHost(hostId);
-    appendPanelLog("info", `[Host] deleted host=${hostId} offlineCleanup=${impact.pendingCleanupCount > 0} pending=${impact.pendingCleanupCount}`);
-    return { success: true };
+    return impact;
   });
+  await deleteHost(hostId);
+  appendPanelLog("info", `[Host] deleted host=${hostId} offlineCleanup=${impact.pendingCleanupCount > 0} pending=${impact.pendingCleanupCount}`);
+  return { success: true };
 }

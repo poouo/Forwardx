@@ -10,16 +10,11 @@ import {
   forwardRules,
   hostGroupMembers,
   hostGroups,
-  hostMetrics,
-  hostProbeServiceStats,
-  hostProbeServiceBlocks,
   hosts,
   hostTrafficCounters,
   InsertHost,
   subscriptionPlanHosts,
   trafficBillingConfigs,
-  trafficStats,
-  trafficStatBuckets,
   tunnelExitNodes,
   tunnelHops,
   tunnels,
@@ -28,7 +23,8 @@ import {
 } from "../../drizzle/schema";
 import { executeRaw, getDb, insertAndGetId, nowDate, queryRaw, rawAffectedRows, refreshDatabasePoolSettings, withDatabaseTransaction } from "../dbRuntime";
 import { boolValue, inList, quoteIdentifier, sqlCountAll } from "../dbCompat";
-import { repairPortForwardRuleHostReferences } from "../portForwardRuleHosts";
+import { repairPortForwardRuleHostReferences, repairPortForwardRuleHostReferencesForHost } from "../portForwardRuleHosts";
+import { deleteRowsInBatches } from "./historyRetention";
 import { sqlBool } from "./repositoryUtils";
 import { repairForwardGroupRuleIntegrity } from "../forwardGroupRuleIntegrity";
 import { pageResult, pageWindowForTotal, type PageRequest } from "../../shared/pagination";
@@ -682,38 +678,41 @@ export async function deleteHost(id: number) {
   const db = await getDb();
   if (!db) return;
   const before = await getHostById(id).catch(() => undefined);
-  await repairPortForwardRuleHostReferences();
-  // A template's host is only metadata. An empty historical group can have no
-  // replacement host yet; deleting that host must not delete the user's rule.
-  await db.delete(forwardRules).where(and(eq(forwardRules.hostId, id), or(
-    eq(forwardRules.isForwardGroupTemplate, false),
-    eq(forwardRules.pendingDelete, true),
-  )));
-  await db.delete(forwardRuleTunnelExits).where(eq(forwardRuleTunnelExits.exitHostId, id));
-  await db.delete(agentTokens).where(eq(agentTokens.hostId, id));
-  await db.delete(userHostPermissions).where(eq(userHostPermissions.hostId, id));
-  await db.delete(subscriptionPlanHosts).where(eq(subscriptionPlanHosts.hostId, id));
-  await db.delete(hostGroupMembers).where(eq(hostGroupMembers.hostId, id));
-  await db.delete(hostMetrics).where(eq(hostMetrics.hostId, id));
-  await db.delete(hostProbeServiceStats).where(eq(hostProbeServiceStats.hostId, id));
-  await db.delete(hostProbeServiceBlocks).where(eq(hostProbeServiceBlocks.hostId, id));
-  await executeRaw(`DELETE FROM ${quoteIdentifier("host_probe_health")} WHERE ${quoteIdentifier("hostId")} = ?`, [id]);
-  await executeRaw(`DELETE FROM ${quoteIdentifier("resource_alert_service_state")} WHERE ${quoteIdentifier("hostId")} = ?`, [id]);
-  await executeRaw(`DELETE FROM ${quoteIdentifier("operations_alert_state")} WHERE ${quoteIdentifier("hostId")} = ?`, [id]);
+  await repairPortForwardRuleHostReferencesForHost(id);
+  // Remove the potentially large histories with short commits before deleting
+  // the parent. If a batch fails, the host remains available for a safe retry.
+  for (const table of ["host_metrics", "host_probe_service_stats", "host_probe_service_blocks", "host_availability_intervals", "traffic_stats", "traffic_stat_buckets"]) {
+    await deleteRowsInBatches(table, `${quoteIdentifier("hostId")} = ?`, [id]);
+  }
+  await withDatabaseTransaction(async () => {
+    const transactionDb = await getDb();
+    if (!transactionDb) throw new Error("Database not available");
+    // A template's host is only metadata. An empty historical group can have no
+    // replacement host yet; deleting that host must not delete the user's rule.
+    await transactionDb.delete(forwardRules).where(and(eq(forwardRules.hostId, id), or(
+      eq(forwardRules.isForwardGroupTemplate, false),
+      eq(forwardRules.pendingDelete, true),
+    )));
+    await transactionDb.delete(forwardRuleTunnelExits).where(eq(forwardRuleTunnelExits.exitHostId, id));
+    await transactionDb.delete(agentTokens).where(eq(agentTokens.hostId, id));
+    await transactionDb.delete(userHostPermissions).where(eq(userHostPermissions.hostId, id));
+    await transactionDb.delete(subscriptionPlanHosts).where(eq(subscriptionPlanHosts.hostId, id));
+    await transactionDb.delete(hostGroupMembers).where(eq(hostGroupMembers.hostId, id));
+    await executeRaw(`DELETE FROM ${quoteIdentifier("host_probe_health")} WHERE ${quoteIdentifier("hostId")} = ?`, [id]);
+    await executeRaw(`DELETE FROM ${quoteIdentifier("resource_alert_service_state")} WHERE ${quoteIdentifier("hostId")} = ?`, [id]);
+    await executeRaw(`DELETE FROM ${quoteIdentifier("operations_alert_state")} WHERE ${quoteIdentifier("hostId")} = ?`, [id]);
+    await transactionDb.delete(hostTrafficCounters).where(eq(hostTrafficCounters.hostId, id));
+    await transactionDb.delete(trafficBillingConfigs).where(and(
+      eq(trafficBillingConfigs.resourceType, "host"),
+      eq(trafficBillingConfigs.resourceId, id),
+    ));
+    await transactionDb.delete(hosts).where(eq(hosts.id, id));
+    await executeRaw(`DELETE FROM ${quoteIdentifier("agent_installations")} WHERE ${quoteIdentifier("hostId")} = ?`, [id]);
+    if (before) await recordConfigAuditEvent({ resourceType: "host", resourceId: id, hostId: id, action: "delete", before });
+  });
   hostAvailabilityRecorder.forget(id);
-  await executeRaw(`DELETE FROM ${quoteIdentifier("host_availability_intervals")} WHERE ${quoteIdentifier("hostId")} = ?`, [id]);
-  await db.delete(hostTrafficCounters).where(eq(hostTrafficCounters.hostId, id));
-  await db.delete(trafficStats).where(eq(trafficStats.hostId, id));
-  await db.delete(trafficStatBuckets).where(eq(trafficStatBuckets.hostId, id));
-  await db.delete(trafficBillingConfigs).where(and(
-    eq(trafficBillingConfigs.resourceType, "host"),
-    eq(trafficBillingConfigs.resourceId, id),
-  ));
-  await db.delete(hosts).where(eq(hosts.id, id));
-  await executeRaw(`DELETE FROM ${quoteIdentifier("agent_installations")} WHERE ${quoteIdentifier("hostId")} = ?`, [id]);
   removePresenceCapableHost(id);
   invalidateAgentAuthTokenCandidates();
-  if (before) await recordConfigAuditEvent({ resourceType: "host", resourceId: id, hostId: id, action: "delete", before });
   await refreshDatabasePoolSettings().catch(() => undefined);
 }
 

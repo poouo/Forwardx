@@ -48,11 +48,16 @@ test("repairs persisted port-forward hosts before host deletion checks", () => {
     await runtime.executeRaw('INSERT INTO "forward_groups" ("id", "groupMode") VALUES (5, \'port\')');
     await runtime.executeRaw('INSERT INTO "forward_group_members" ("id", "groupId", "memberType", "hostId", "priority", "ruleId") VALUES (20, 5, \'host\', 2, 0, NULL)');
     await runtime.executeRaw('INSERT INTO "forward_rules" ("id", "hostId", "userId", "forwardGroupId", "forwardGroupRuleId", "forwardGroupMemberId", "isForwardGroupTemplate", "isEnabled", "pendingDelete", "isRunning", "updatedAt") VALUES (10, 1, 9, 5, NULL, NULL, 1, 1, 0, 1, 1)');
+    await runtime.executeRaw('INSERT INTO "forward_groups" ("id", "groupMode") VALUES (6, \'port\')');
+    await runtime.executeRaw('INSERT INTO "forward_group_members" ("id", "groupId", "memberType", "hostId", "priority", "ruleId") VALUES (21, 6, \'host\', 4, 0, NULL)');
+    await runtime.executeRaw('INSERT INTO "forward_rules" ("id", "hostId", "userId", "forwardGroupId", "forwardGroupRuleId", "forwardGroupMemberId", "isForwardGroupTemplate", "isEnabled", "pendingDelete", "isRunning", "updatedAt") VALUES (11, 3, 9, 6, NULL, NULL, 1, 1, 0, 1, 1)');
 
-    const repairs = await repairModule.repairPortForwardRuleHostReferences(5);
+    const repairs = await repairModule.repairPortForwardRuleHostReferencesForHost(1);
     assert.deepEqual(repairs, [{ ruleId: 10, groupId: 5, fromHostId: 1, toHostId: 2 }]);
     const rows = await runtime.queryRaw('SELECT "hostId", "isRunning" FROM "forward_rules" WHERE "id" = 10');
     assert.deepEqual(rows, [{ hostId: 2, isRunning: 0 }]);
+    assert.deepEqual(await runtime.queryRaw('SELECT "hostId" FROM "forward_rules" WHERE "id" = 11'), [{ hostId: 3 }],
+      "repairing one host must not scan and rewrite unrelated templates");
 
     const oldHostBlockers = await hostRepository.getHostRuleDeleteBlockers(1);
     assert.deepEqual(oldHostBlockers, { ruleCount: 0, ruleOwners: [], managedRuleCount: 0, managedRuleOwners: [], pendingCleanupCount: 0 });

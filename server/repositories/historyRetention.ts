@@ -6,6 +6,30 @@ const HISTORY_DELETE_MAX_BATCHES = 25;
 const HISTORY_DELETE_BUDGET_MS = 2_000;
 const lastBudgetWarning = new Map<string, number>();
 
+const SCOPED_DELETE_BATCH_SIZE = 1_000;
+
+/** Delete rows for one resource in short, independently committed batches. */
+export async function deleteRowsInBatches(
+  tableName: string,
+  whereSql: string,
+  whereParams: unknown[] = [],
+  batchSize = SCOPED_DELETE_BATCH_SIZE,
+) {
+  const size = Number.isFinite(batchSize) ? Math.max(1, Math.min(10_000, Math.floor(batchSize))) : SCOPED_DELETE_BATCH_SIZE;
+  const selection = `SELECT ${q("id")} FROM ${q(tableName)} WHERE ${whereSql}
+    ORDER BY ${q("id")} ASC LIMIT ${size}`;
+  const selectedIds = getDatabaseKind() === "mysql" ? `SELECT ${q("id")} FROM (${selection}) scoped_delete` : selection;
+  let deleted = 0;
+  while (true) {
+    const affected = rawAffectedRows(await executeRaw(
+      `DELETE FROM ${q(tableName)} WHERE ${q("id")} IN (${selectedIds})`, whereParams,
+    ));
+    deleted += affected;
+    if (affected < size) return deleted;
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 /** Bound both transactions and total work per pass. Remaining rows are retried
  * by scheduled maintenance; the time budget is checked between SQL statements,
  * not a Promise timeout that leaves a destructive query running unattended. */

@@ -1046,7 +1046,7 @@ export const hostsRouter = router({
       .mutation(async ({ input }) => {
         const service = await db.getHostProbeServiceById(input.id);
         if (!service) throw new Error("服务不存在");
-        await withKeyedTaskLock(probeHealthLock(input.id), () => withDatabaseTransaction(() => db.deleteHostProbeService(input.id)));
+        await withKeyedTaskLock(probeHealthLock(input.id), () => db.deleteHostProbeService(input.id));
         return { success: true };
       }),
     acknowledgeProbeHealthAction: adminProcedure.input(z.object({ serviceId: z.number().int().positive() }))

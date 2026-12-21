@@ -117,8 +117,36 @@ test("history cleanup predicates use time-leading SQLite indexes", async () => {
         `EXPLAIN QUERY PLAN DELETE FROM "${table}" WHERE "${column}" < ?`,
       ).all(1) as Array<{ detail?: string }>;
       const detail = plan.map((row) => String(row.detail || "")).join(" | ");
-      assert.match(detail, /USING INDEX/i, `${table}.${column}: ${detail}`);
+      assert.match(detail, /USING (?:COVERING )?INDEX/i, `${table}.${column}: ${detail}`);
       assert.match(detail, new RegExp(column, "i"), `${table}.${column}: ${detail}`);
+    }
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("host deletion and probe cleanup predicates use resource-leading indexes", async () => {
+  const sqlite = new Database(":memory:");
+  try {
+    await ensureDatabaseSchema(sqlite);
+    const cases = [
+      ["host_metrics", "hostId"],
+      ["host_probe_service_stats", "hostId"],
+      ["host_probe_service_stats", "serviceId"],
+      ["host_probe_service_blocks", "hostId"],
+      ["host_probe_service_blocks", "serviceId"],
+      ["host_availability_intervals", "hostId"],
+      ["traffic_stats", "hostId"],
+      ["traffic_stat_buckets", "hostId"],
+      ["agent_tokens", "hostId"],
+      ["subscription_plan_hosts", "hostId"],
+    ] as const;
+    for (const [table, column] of cases) {
+      const plan = sqlite.prepare(
+        `EXPLAIN QUERY PLAN SELECT "id" FROM "${table}" WHERE "${column}" = ? ORDER BY "id" LIMIT 1000`,
+      ).all(1) as Array<{ detail?: string }>;
+      const detail = plan.map((row) => String(row.detail || "")).join(" | ");
+      assert.match(detail, /USING (?:COVERING )?INDEX/i, `${table}.${column}: ${detail}`);
     }
   } finally {
     sqlite.close();

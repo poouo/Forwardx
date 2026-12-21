@@ -11,7 +11,7 @@ import { boolLiteral, bucketExpression, inList, quoteIdentifier } from "../dbCom
 import { clampPositiveInt, epochSeconds } from "./repositoryUtils";
 import { normalizeAgentProbeCounts } from "../../shared/agentDtos";
 import { LATENCY_HISTORY_HOURS } from "../../shared/latencyHistory";
-import { deleteExpiredHistoryRows } from "./historyRetention";
+import { deleteExpiredHistoryRows, deleteRowsInBatches } from "./historyRetention";
 import { latencyDayBucketExpression, queryLatestHistoryRows } from "./latencyHistoryRepository";
 import { normalizeHostProbeMethod, type HostProbeMethod } from "../../shared/urlProbe";
 import { MAX_BLOCK_SECONDS, mergeProbeBuckets, type ProbeBucket } from "./probeHistoryBlocks";
@@ -147,8 +147,8 @@ export async function deleteHostProbeService(id: number) {
   const db = await getDb();
   if (!db) return;
   await executeRaw(`DELETE FROM ${quoteIdentifier("host_probe_health")} WHERE ${quoteIdentifier("serviceId")} = ?`, [id]);
-  await db.delete(hostProbeServiceStats).where(eq(hostProbeServiceStats.serviceId, id));
-  await db.delete(hostProbeServiceBlocks).where(eq(hostProbeServiceBlocks.serviceId, id));
+  await deleteRowsInBatches("host_probe_service_stats", `${quoteIdentifier("serviceId")} = ?`, [id]);
+  await deleteRowsInBatches("host_probe_service_blocks", `${quoteIdentifier("serviceId")} = ?`, [id]);
   await db.delete(hostProbeServices).where(eq(hostProbeServices.id, id));
 }
 
