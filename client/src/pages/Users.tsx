@@ -139,6 +139,10 @@ function userLabel(user: any) {
   return formatUserDisplayLabel(user?.name || user?.username || `#${user?.userId ?? user?.id}`, user?.displayRemark);
 }
 
+function subscriptionUserLabel(subscription: any) {
+  return String(subscription?.email || subscription?.username || `#${subscription?.userId ?? subscription?.id}`).trim();
+}
+
 function formatCurrencyCny(cents: number | string | null | undefined): string {
   return new Intl.NumberFormat(getFormatLocale(), { style: "currency", currency: "CNY" }).format((Number(cents) || 0) / 100);
 }
@@ -709,7 +713,7 @@ function UsersContent() {
   });
 
   const confirmDeleteExpiredSubscription = async (sub: any) => {
-    const user = userLabel(sub);
+    const user = subscriptionUserLabel(sub);
     const plan = sub.planName || translateText("套餐 #{0}", [sub.planId]);
     const confirmed = await confirmDialog({
       title: translateText("删除订阅记录"),
@@ -1092,7 +1096,7 @@ function UsersContent() {
       return;
     }
     setAddonUserId(Number(sub.userId));
-    setAddonUserName(userLabel(sub));
+    setAddonUserName(subscriptionUserLabel(sub));
     setAddonSubscriptionId(String(sub.id));
     setAddonSubscriptionLabel(`${sub.planName || translateText("套餐 #{0}", [sub.planId])} · ${formatBytes(sub.trafficLimit)}`);
     setAddonTrafficGB("");
@@ -1105,7 +1109,7 @@ function UsersContent() {
       return;
     }
     setExtendSubscriptionId(Number(sub.id));
-    setExtendSubscriptionLabel(`${userLabel(sub)} · ${sub.planName || translateText("套餐 #{0}", [sub.planId])}`);
+    setExtendSubscriptionLabel(`${subscriptionUserLabel(sub)} · ${sub.planName || translateText("套餐 #{0}", [sub.planId])}`);
     setExtendExpiresAtInput(formatDateInputValue(sub.expiresAt));
     setShowExtendDialog(true);
   };
@@ -1116,7 +1120,7 @@ function UsersContent() {
       return;
     }
     setCancelSubscriptionId(Number(sub.id));
-    setCancelSubscriptionLabel(userLabel(sub));
+    setCancelSubscriptionLabel(subscriptionUserLabel(sub));
     setCancelSubscriptionPlanLabel(sub.planName || translateText("套餐 #{0}", [sub.planId]));
     setShowCancelSubscriptionDialog(true);
   };
@@ -1734,9 +1738,8 @@ function UsersContent() {
                   const grantedAddonBytes = Number(sub.grantedTrafficAddonBytes || 0);
                   const canAddAddon = active && trafficLimit > 0;
                   const canChangeExpiry = sub.status !== "cancelled";
-                  const account = sub.username?.trim() || sub.name?.trim() || `#${sub.userId}`;
-                  const remark = sub.displayRemark?.trim() || sub.name?.trim();
-                  const label = translateText("用户：{0}", [formatUserDisplayLabel(account, remark === account ? null : remark)]);
+                  const account = sub.email?.trim() || sub.username?.trim() || `#${sub.userId}`;
+                  const label = translateText("用户：{0}", [account]);
                   return (
                     <Card key={sub.id} className="border-border/40 bg-card/60">
                       <CardContent className="space-y-3 p-4">

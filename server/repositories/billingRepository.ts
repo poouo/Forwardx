@@ -840,6 +840,7 @@ function userSubscriptionsListQuery(db: any, includeRemark = false) {
       id: userSubscriptions.id,
       userId: userSubscriptions.userId,
       username: users.username,
+      email: users.email,
       name: users.name,
       ...(includeRemark ? { displayRemark: users.displayRemark, userTrafficLimit: users.trafficLimit } : {}),
       userTrafficUsed: users.trafficUsed,

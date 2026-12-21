@@ -8,6 +8,10 @@
 
 - Host and probe-service deletion now clears history in small batches to avoid long transactions and heavy database load. Port-forward template repair is scoped to the target host, with supporting history and relationship indexes added.
 
+### Administration
+
+- User subscription management now consistently shows the user's email and removes the display-name or remark in parentheses.
+
 ## [2.3.311] - 2026-12-19
 
 ### Interface
