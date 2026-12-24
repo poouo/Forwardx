@@ -4,6 +4,7 @@ import { normalizeForwardXVersion, type WireGuardVariant } from "../shared/forwa
 
 export const AGENT_FORWARDX_WIREGUARD_VERSION = "2.2.154";
 export const AGENT_FORWARDX_WG_VARIANT_VERSION = "2.2.217";
+export const AGENT_FORWARDX_UDP_VARIANT_VERSION = "2.2.221";
 export const FORWARDX_WIREGUARD_DEFAULT_MTU = 1380;
 // Mimic adds 12 bytes to the outer UDP packet. 1280 (IPv6 minimum MTU) keeps
 // the V2 userspace WireGuard path safely below any reasonable path MTU,
@@ -52,12 +53,20 @@ export type ForwardXWireGuardNodePlan = {
 };
 
 export function requiredForwardXWireGuardAgentVersion(variant: unknown) {
+  if (variant === "forwardxudp") return AGENT_FORWARDX_UDP_VARIANT_VERSION;
   return variant === "forwardxwg" ? AGENT_FORWARDX_WG_VARIANT_VERSION : AGENT_FORWARDX_WIREGUARD_VERSION;
 }
 
 export function isForwardXWireGuardV2(tunnel: any) {
   return String(tunnel?.mode || "").trim().toLowerCase() === "forwardx"
-    && normalizeForwardXVersion(tunnel?.forwardxVersion) === "v2";
+    && normalizeForwardXVersion(tunnel?.forwardxVersion) === "v2"
+    && String(tunnel?.wireguardVariant || "standard").trim().toLowerCase() !== "forwardxudp";
+}
+
+export function isForwardXUDPOptimizedV2(tunnel: any) {
+  return String(tunnel?.mode || "").trim().toLowerCase() === "forwardx"
+    && normalizeForwardXVersion(tunnel?.forwardxVersion) === "v2"
+    && String(tunnel?.wireguardVariant || "standard").trim().toLowerCase() === "forwardxudp";
 }
 
 export function isForwardXForwardxV3(tunnel: any) {

@@ -2033,7 +2033,7 @@ export function ForwardGroupsContent({
             {isPortMode && supportsFamilies(form.forwardType) && <ForwardFamilyFields value={form} onChange={patch=>setForm(prev=>({...prev,...patch}))} />}
             <div className="space-y-2">
               <Label htmlFor="forward-group-rate-limit">{translateText("资源限速")}</Label>
-              <div className="flex h-10 min-w-0 overflow-hidden rounded-md border border-input bg-background focus-within:border-ring focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
+              <div className="flex h-10 min-w-0 overflow-hidden rounded-md border border-input bg-background focus-within:border-ring focus-within:ring-1 focus-within:ring-primary/20">
                 <Input
                   id="forward-group-rate-limit"
                   aria-describedby="forward-group-rate-limit-help"

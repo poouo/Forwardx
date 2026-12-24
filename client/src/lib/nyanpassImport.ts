@@ -1,3 +1,4 @@
+import { isValidTargetHost } from "@shared/ruleTarget";
 import { t } from "@/i18n";
 import type { ForwardRuleProtocol } from "@shared/forwardTypes";
 import {
@@ -18,9 +19,7 @@ function target(value: unknown) {
   // first colon or interpret a URL/path as a target address.
   const match = value.trim().match(/^(?:\[([a-fA-F0-9:.]+)\]|([^\s:[\]/?#]+)):(\d+)$/);
   if (!match) return null;
-  if (match[1]) {
-    try {new URL(`http://[${match[1]}]/`);} catch {return null;}
-  } else if (/^\d+\.\d+\.\d+\.\d+$/.test(match[2]) && match[2].split(".").some(part=>Number(part)>255)) return null;
+  if (!isValidTargetHost(match[1] || match[2]) || (match[1] && !match[1].includes(":"))) return null;
   const port = Number(match[3]);
   return Number.isInteger(port) && port >= 1 && port <= 65535
     ? {targetIp:match[1] || match[2],targetPort:port} : null;

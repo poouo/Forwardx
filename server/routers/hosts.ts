@@ -48,6 +48,7 @@ import { normalizeAgentPanelUrl } from "../../shared/agentPanelUrl";
 import { enqueueStreamUnlockAgentTask, getStreamUnlockAgentTaskStatus, latestStreamUnlockAgentTask } from "../streamUnlockAgentTasks";
 import { getDevStreamUnlockResult } from "../devStreamUnlock";
 import { hostRenewalCostSchema, type HostRenewalCost } from "../../shared/hostRenewalCost";
+import { isOpenWrtAgentHost } from "../../shared/agentPlatform";
 
 const agentPanelUrlFields = {
   agentPanelUrlEnabled: z.boolean().optional(),
@@ -854,6 +855,7 @@ export const hostsRouter = router({
           !!host.agentVersion && !isAgentVersionAtLeast(host.agentVersion, AGENT_VERSION)
         ));
         const candidates = outdated.filter((host: any) => {
+          if (isOpenWrtAgentHost(host.osInfo)) return false;
           if (!host.isOnline) return false;
           const requestedAt = host.agentUpgradeRequestedAt ? new Date(host.agentUpgradeRequestedAt).getTime() : 0;
           const timedOut = host.agentUpgradeState !== "waiting" && !!host.agentUpgradeRequested && requestedAt > 0 && Date.now() - requestedAt > 10 * 60 * 1000;
@@ -862,7 +864,8 @@ export const hostsRouter = router({
         return {
           ids: candidates.map((host: any) => Number(host.id)),
           totalItems: candidates.length,
-          offlineItems: outdated.filter((host: any) => !host.isOnline).length,
+          offlineItems: outdated.filter((host: any) => !isOpenWrtAgentHost(host.osInfo) && !host.isOnline).length,
+          openWrtItems: outdated.filter((host: any) => isOpenWrtAgentHost(host.osInfo)).length,
         };
       }),
     mapPoints: protectedProcedure
@@ -1562,6 +1565,9 @@ export const hostsRouter = router({
       .mutation(async ({ input }) => {
         const host = await db.getHostById(input.hostId);
         if (!host) throw new Error("主机不存在");
+        if (isOpenWrtAgentHost((host as any).osInfo)) {
+          return { success: false, pushed: false, alreadyLatest: false, skippedOffline: false, skippedOpenWrt: true };
+        }
         if (!(host as any).isOnline) {
           return { success: true, pushed: false, alreadyLatest: false, skippedOffline: true };
         }
@@ -1585,6 +1591,7 @@ export const hostsRouter = router({
         let pushed = 0;
         let skippedLatest = 0;
         let skippedOffline = 0;
+        let skippedOpenWrt = 0;
         let scheduled = 0;
         const missing: number[] = [];
         const uniqueHostIds = Array.from(new Set(input.hostIds.map((id) => Number(id)).filter((id) => id > 0)));
@@ -1597,6 +1604,10 @@ export const hostsRouter = router({
           }
           if (!(host as any).isOnline) {
             skippedOffline += 1;
+            continue;
+          }
+          if (isOpenWrtAgentHost((host as any).osInfo)) {
+            skippedOpenWrt += 1;
             continue;
           }
           onlineHosts.push(host);
@@ -1641,6 +1652,6 @@ export const hostsRouter = router({
             timer.unref?.();
           }
         }
-        return { success: true, requested, pushed, scheduled, missing, skippedLatest, skippedOffline };
+        return { success: true, requested, pushed, scheduled, missing, skippedLatest, skippedOffline, skippedOpenWrt };
       }),
   });

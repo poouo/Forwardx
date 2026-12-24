@@ -28,7 +28,7 @@ export default function HostReminderSettings(props: {
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <Label htmlFor={`${id}-${reminder.key}-threshold`} className="shrink-0 text-xs text-muted-foreground">{reminder.prefix}</Label>
-          <div className="flex h-8 w-20 shrink-0 overflow-hidden rounded-md border border-input bg-background focus-within:ring-2 focus-within:ring-ring">
+          <div className="flex h-8 w-20 shrink-0 overflow-hidden rounded-md border border-input bg-background focus-within:ring-1 focus-within:ring-primary/20">
             <Input id={`${id}-${reminder.key}-threshold`} aria-label={reminder.label} className="h-8 min-w-0 rounded-none border-0 px-2 text-right focus-visible:ring-0" type="number" min={1} max={reminder.max} step={1} value={reminder.value} onChange={event => reminder.onValue(Number(event.target.value))} />
             <span className="flex shrink-0 items-center border-l border-border/60 bg-muted/50 px-1.5 text-sm text-muted-foreground">{reminder.unit}</span>
           </div>

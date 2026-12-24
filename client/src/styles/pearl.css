@@ -213,8 +213,9 @@
     box-shadow: inset 0 1px 2px rgb(20 34 28 / 3%), 0 1px 0 var(--pearl-highlight);
     transition: border-color 180ms, box-shadow 180ms, background-color 180ms;
   }
-  .pearl-field:focus-visible, .pearl-select-trigger:focus-visible {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 15%, transparent);
+  .pearl-field:focus, .pearl-select-trigger:focus, .pearl-select-trigger[data-state="open"] {
+    border-color: var(--ring);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 22%, transparent);
   }
   .pearl-table-scroll { border-radius: 14px; border: 1px solid var(--border); background: var(--card); }
   .pearl-table { font-variant-numeric: tabular-nums; }

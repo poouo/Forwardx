@@ -14,6 +14,7 @@ type AgentAuthTokenSnapshot = {
   tokens: string[];
   tokenSet: Set<string>;
   hostIdentityByToken: Map<string, AgentAuthHostIdentity>;
+  registrationModeByToken: Map<string, string>;
 };
 
 let agentAuthTokenCache: (AgentAuthTokenSnapshot & { expiresAt: number; loadedAt: number }) | null = null;
@@ -57,11 +58,16 @@ export function invalidateAgentAuthTokenCandidates() {
 
 async function loadAgentAuthTokenCandidates() {
   const db = await getDb();
-  if (!db) return { tokens: [], tokenSet: new Set<string>(), hostIdentityByToken: new Map<string, AgentAuthHostIdentity>() };
+  if (!db) return {
+    tokens: [],
+    tokenSet: new Set<string>(),
+    hostIdentityByToken: new Map<string, AgentAuthHostIdentity>(),
+    registrationModeByToken: new Map<string, string>(),
+  };
   // Ordinary accounts could formerly mint tokens. Reject those historical
   // credentials as well as new requests, without deleting incident evidence.
   const trustedIssuer = and(eq(users.role, "admin"), eq(users.accountEnabled, true));
-  const tokenRows = await db.select({ token: agentTokens.token }).from(agentTokens)
+  const tokenRows = await db.select({ token: agentTokens.token, registrationMode: agentTokens.registrationMode }).from(agentTokens)
     .innerJoin(users, eq(agentTokens.userId, users.id)).where(trustedIssuer);
   const hostRows = await db.select({ id: hosts.id, name: hosts.name, token: hosts.agentToken, agentInstallationId: hosts.agentInstallationId }).from(hosts)
     .innerJoin(users, eq(hosts.userId, users.id)).where(trustedIssuer);
@@ -70,13 +76,18 @@ async function loadAgentAuthTokenCandidates() {
     ...hostRows.map((row: any) => row.token),
   ].map((token) => String(token || "").trim()).filter(Boolean)));
   const hostIdentityByToken = new Map<string, AgentAuthHostIdentity>();
+  const registrationModeByToken = new Map<string, string>();
+  for (const row of tokenRows as any[]) {
+    const token = String(row?.token || "").trim();
+    if (token) registrationModeByToken.set(token, String(row?.registrationMode || "single"));
+  }
   for (const row of hostRows as any[]) {
     const token = String(row?.token || "").trim();
     const id = Number(row?.id || 0);
     if (!token || !Number.isInteger(id) || id <= 0) continue;
     hostIdentityByToken.set(token, { id, name: String(row?.name || ""), agentInstallationId: String(row?.agentInstallationId || "") });
   }
-  return { tokens, tokenSet: new Set(tokens), hostIdentityByToken };
+  return { tokens, tokenSet: new Set(tokens), hostIdentityByToken, registrationModeByToken };
 }
 
 async function getAgentAuthTokenSnapshot(options: { force?: boolean } = {}) {
@@ -136,7 +147,15 @@ export async function getAgentAuthHostIdentity(tokenValue: unknown, options: { f
     }
     return host?.id ? { id: Number(host.id), name: String(host.name || ""), agentInstallationId: String(host.agentInstallationId || "") } : undefined;
   }
-  return (await getAgentAuthTokenSnapshot(options)).hostIdentityByToken.get(token);
+  const snapshot = await getAgentAuthTokenSnapshot(options);
+  if (snapshot.registrationModeByToken.get(token) === "batch") return undefined;
+  return snapshot.hostIdentityByToken.get(token);
+}
+
+export async function isBatchAgentAuthToken(tokenValue: unknown) {
+  const token = String(tokenValue || "").trim();
+  if (!token) return false;
+  return (await getAgentAuthTokenSnapshot()).registrationModeByToken.get(token) === "batch";
 }
 
 export async function getAgentTokenById(id: number) {

@@ -4,12 +4,12 @@
 
 | 组件 | 版本 |
 | --- | --- |
-| 面板 | 2.3.311 |
+| 面板 | 2.3.312 |
 | Android / iOS | 2.4.27 |
-| Agent | 2.2.220 |
+| Agent | 2.2.221 |
 | FXP 运行时 | 2.2.125 |
 
-`2.3.311` 于 2026-12-19 发布，优化侧边栏收起展开动画，补充多网络 USDT 收款和支付提示，增加按规则覆盖 PROXY Protocol 的权限控制，并修正转发组授权与用户权限保存流程。升级前请阅读[升级与备份](./upgrade-backup.md)。完整记录见 [中文 changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.md) / [English changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.en.md)。
+`2.3.312` 于 2026-12-24 发布，包含 V2 UDP 优化、套餐自动续费与一次性流量包、OpenWrt 插件和安装体验改进，以及主机和支付功能修复。OpenWrt 主机需通过匹配架构的 `.ipk` 软件包手动升级。升级前请阅读[升级与备份](./upgrade-backup.md)。完整记录见 [中文 changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.md) / [English changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.en.md)。
 
 表中是仓库源码里的版本号。各平台安装包由 GitHub Actions 分别构建，完成时间有先后，升级前请确认 [GitHub Releases](https://github.com/poouo/Forwardx/releases) 里已经有对应附件。Android 和 iOS 共用一个 App 版本号，与面板、Agent、FXP 的版本号各自独立；iOS 包需要 [自行签名](./mobile-app.md)。
 
@@ -17,7 +17,7 @@
 
 - 限制端口转发的入口监听地址族需要 Agent `2.2.220` 或更高版本。使用 ForwardX 隧道时请在同一维护窗口更新整条链路。
 - Guard 限速接管修复需要升级到 Agent `2.2.218`。
-- 可选的 ForwardxWG 和新版 ForwardX V2 转发及链路测速需要升级到 Agent `2.2.217`。
+- ForwardxWG 和新版 ForwardX V2 转发及链路测速需要升级到 Agent `2.2.217`。ForwardX UDP 混淆优化需要链路内所有节点使用 Agent `2.2.221` 或更高版本及配套的 FXP 运行时。
 - GOST TLS 反向隧道需要入口和出口都使用 Agent `2.2.216` 或更高版本。新版流媒体检测也需要 Agent `2.2.216`。
 
 - 主机实时速率上报、Guard 限速恢复、GOST 控制接口同步和流媒体地区判定的改进需要 Agent `2.2.215`。
@@ -27,7 +27,7 @@
 - 日志轮转、连接数上报、原生流量统计回退和 Agent 队列优化需要相应版本的 Agent；GOST 统计回退还要同时更新面板并重新应用规则配置。
 - 同一 Token 换机接管需要同时升级 Agent 和 FXP，旧版 Agent 不会停止同步。
 - 转发运行时仍为 `3.2.6-forwardx.2`。运行时文件通过 Agent 升级流程更新，正在运行的旧进程重启后才使用新文件，建议放在维护窗口进行。
-- V3 隧道暂未在面板开放；它要求入口和出口同时升级，不兼容旧 V3。
+- V3 隧道已在面板开放，要求入口和出口同时升级到支持 V3 的 Agent，不兼容旧 V3 运行时。
 
 升级 Agent 时，更新二进制、首次启用控制接口或修改已有监听都可能重启转发运行时，已有连接会中断。升级前先 [备份](./upgrade-backup.md)，升级后用真实的 TCP/UDP 业务验证。相关说明见 [Agent](./agent.md) 和 [数据库](./database.md)。
 

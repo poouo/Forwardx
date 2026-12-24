@@ -573,7 +573,7 @@ export const tunnels = table("tunnels", {
   mode: varchar("mode", { length: 32 }).notNull().default("tls"), // forwardx | tls | wss | tcp | mtls | mwss | mtcp | nginx_stream
   relayMode: varchar("relayMode", { length: 16 }).notNull().default("chain"), // chain | failover
   forwardxVersion: varchar("forwardxVersion", { length: 8 }).notNull().default("v1"),
-  wireguardVariant: varchar("wireguardVariant", { length: 10 }).notNull().default("standard"),
+  wireguardVariant: varchar("wireguardVariant", { length: 16 }).notNull().default("standard"),
   connectionDirection: varchar("connectionDirection", { length: 8 }).notNull().default("forward"),
   reverseConnectHost: text("reverseConnectHost"),
   reverseListenPort: int("reverseListenPort").notNull().default(0),
@@ -1047,6 +1047,8 @@ export const subscriptionPlans = table("subscription_plans", {
   portCount: int("portCount").notNull().default(20),
   trafficLimit: bigint("trafficLimit", { mode: "number" }).notNull().default(0),
   trafficMode: varchar("trafficMode", { length: 16 }).notNull().default("both"),
+  trafficResetMode: varchar("trafficResetMode", { length: 16 }).notNull().default("periodic"),
+  allowAutoRenew: boolean("allowAutoRenew").notNull().default(false),
   rateLimitMbps: int("rateLimitMbps").notNull().default(0),
   dynamicRateLimit: text("dynamicRateLimit"),
   maxRules: int("maxRules").notNull().default(20),
@@ -1110,6 +1112,7 @@ export const userSubscriptions = table("user_subscriptions", {
   source: varchar("source", { length: 32 }).notNull().default("admin"), // admin | payment | balance | redeem
   // Administrative grants may explicitly allow the owner to renew at the plan price.
   allowSelfRenew: boolean("allowSelfRenew").notNull().default(false),
+  autoRenew: boolean("autoRenew").notNull().default(false),
   paymentOrderNo: text("paymentOrderNo"),
   planSnapshot: text("planSnapshot"),
   portRangeStart: int("portRangeStart"),

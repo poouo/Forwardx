@@ -15,6 +15,7 @@ import {
   deriveForwardXWireGuardKeyPair,
   forwardXWireGuardMTU,
   isForwardXForwardxV3,
+  isForwardXUDPOptimizedV2,
   isForwardXWireGuardV2,
   requiredForwardXWireGuardAgentVersion,
 } from "./forwardXWireGuard";
@@ -265,4 +266,11 @@ test("V3 tunnels are recognised separately from WireGuard V2", () => {
 
   assert.equal(isForwardXWireGuardV2({ mode: "forwardx", forwardxVersion: "v3" }), false);
   assert.equal(isForwardXWireGuardV2({ mode: "forwardx", forwardxVersion: "v2" }), true);
+});
+
+test("ForwardX UDP optimized V2 is independent from WireGuard planning", () => {
+  const tunnel = { mode: "forwardx", forwardxVersion: "v2", wireguardVariant: "forwardxudp" };
+  assert.equal(isForwardXUDPOptimizedV2(tunnel), true);
+  assert.equal(isForwardXWireGuardV2(tunnel), false);
+  assert.equal(requiredForwardXWireGuardAgentVersion("forwardxudp"), "2.2.221");
 });

@@ -7,10 +7,10 @@ import DataSectionLoading from "@/components/DataSectionLoading";
 import BillingExportButton from "@/components/BillingExportButton";
 import PaymentCheckoutDialog from "@/components/PaymentCheckoutDialog";
 import PaymentFeeBreakdown from "@/components/PaymentFeeBreakdown";
-import UsdtNetworkSelect from "@/components/UsdtNetworkSelect";
 import { PersistentPagination, usePersistentPageRequest, useServerPagination } from "@/components/PersistentPagination";
 import { paymentRemainingSeconds, type CheckoutOrder } from "@/lib/paymentCheckout";
 import { paymentStatusText } from "@/lib/paymentStatus";
+import { buildPaymentChoices } from "@/lib/paymentChoices";
 import { pollingInterval } from "@/lib/polling";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -91,6 +91,7 @@ export default function Wallet() {
     pageSize: 20, isReady: !!paymentPage.data,
   });
   const { data: paymentMethods = [] } = trpc.payment.availableMethods.useQuery(undefined, { placeholderData: (previousData) => previousData });
+  const paymentChoices = buildPaymentChoices(paymentMethods as Array<{ value: string; label: string; networks?: GmPayNetwork[] }>);
   const [rechargeOpen, setRechargeOpen] = useState(false);
   const [checkoutOrder, setCheckoutOrder] = useState<CheckoutOrder | null>(null);
   const [amount, setAmount] = useState("50");
@@ -99,6 +100,7 @@ export default function Wallet() {
   const usdtNetworks = (paymentMethods.find(method => method.value === "usdt") as any)?.networks as GmPayNetwork[] | undefined;
   const [usdtNetwork, setUsdtNetwork] = useState<GmPayNetwork | undefined>();
   const selectedUsdtNetwork = usdtNetwork && usdtNetworks?.includes(usdtNetwork) ? usdtNetwork : usdtNetworks?.[0];
+  const selectedPaymentChoiceId = paymentType === "usdt" && selectedUsdtNetwork ? `usdt:${selectedUsdtNetwork}` : paymentType;
   const [redeemCode, setRedeemCode] = useState("");
 
   const createOrder = trpc.payment.createOrder.useMutation({
@@ -375,19 +377,23 @@ export default function Wallet() {
               </div>
               <div className="space-y-2">
                 <Label>{translateText("支付方式")}</Label>
-                <Select value={paymentType} onValueChange={(value: PaymentType) => setPaymentType(value)}>
+                <Select value={selectedPaymentChoiceId} onValueChange={(value) => {
+                  const choice = paymentChoices.find((item) => item.id === value);
+                  if (!choice) return;
+                  setPaymentType(choice.paymentType as PaymentType);
+                  if (choice.network) setUsdtNetwork(choice.network);
+                }}>
                   <SelectTrigger>
                     <SelectValue placeholder={translateText("选择支付方式")} />
                   </SelectTrigger>
                   <SelectContent>
-                    {paymentMethods.map((method: any) => (
-                      <SelectItem key={method.value} value={method.value}>
-                        {method.label}
+                    {paymentChoices.map((choice) => (
+                      <SelectItem key={choice.id} value={choice.id}>
+                        {choice.label}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-                {paymentType === "usdt" && <UsdtNetworkSelect networks={usdtNetworks} value={selectedUsdtNetwork} onChange={setUsdtNetwork} />}
               </div>
               <PaymentFeeBreakdown amountCents={Math.max(0, Math.round(Number(amount) * 100) || 0)} paymentType={paymentType} enabled={paymentMethods.length > 0 && Number(amount) > 0} />
             </div>

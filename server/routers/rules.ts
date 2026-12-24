@@ -1,3 +1,5 @@
+import { isValidTargetHost } from "../../shared/ruleTarget";
+import { nginxIssuesForRules } from "../nginxTargetIssues";
 import { protectedProcedure, router } from "../_core/trpc";
 import { z } from "zod";
 import * as db from "../db";
@@ -23,8 +25,11 @@ async function withRuleResourceAccess<T extends any>(value: T, user: { id: numbe
   for (let offset = 0; offset < ownIds.length; offset += 400) {
     for (const [id, ids] of await getRulePersonalGroupIds(user.id, ownIds.slice(offset, offset + 400))) groups.set(id, ids);
   }
+  const nginxIssues = nginxIssuesForRules(rules);
   const decorate = (rule: any) => {
     const result = { ...rule, personalGroupIds: groups.get(Number(rule.id)) || [] };
+    if (rule.targetIp && !isValidTargetHost(rule.targetIp)) result.nginxTargetIssue = "invalid";
+    else if (rule.isEnabled && nginxIssues.has(rule.id)) result.nginxTargetIssue = nginxIssues.get(rule.id);
     if (scope) {
       result.resourceAccessAllowed = canUseForwardRuleResource(rule, scope);
       if (result.resourceAccessAllowed && result.protocolBlockReason === RULE_RESOURCE_AUTHORIZATION_REVOKED_REASON) {

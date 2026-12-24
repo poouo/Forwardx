@@ -15,6 +15,28 @@ func testV3EntrySpec(tunnelID, ruleID, port int) fxpSpec {
 	return spec
 }
 
+func TestFXPOptimizedUDPGroupValidation(t *testing.T) {
+	entry := testV1EntrySpec(305, 1, 23001)
+	entry.TransportVersion = forwardXUDPOptimizedVersion
+	group, ok := buildSharedFXPEntryGroup([]fxpSpec{entry}, 305, forwardXUDPOptimizedVersion)
+	if !ok || !isFXPEntryGroup(group) || len(group.Entries) != 1 || group.Entries[0].TransportVersion != "v2udp" {
+		t.Fatal("optimized UDP entry lost during grouping")
+	}
+	if err := validateFXPTransport(group); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		if fxpEntryGroupKey(version, 305) == fxpEntryGroupKey(group.TransportVersion, 305) ||
+			fxpRemovalMatchesEntry(fxpSpec{TransportVersion: version, TunnelID: 305, RuleID: 1}, entry) {
+			t.Fatal("transport identity collision", version)
+		}
+	}
+	group.Entries[0].V3Transport = "tls"
+	if validateFXPTransport(group) == nil {
+		t.Fatal("V3 options accepted for optimized UDP")
+	}
+}
+
 func TestFXPV3NormalizationAndSerializationPreserveTransport(t *testing.T) {
 	no := false
 	spec := testV3EntrySpec(301, 1, 23001)

@@ -3,7 +3,6 @@ import { t as translateText } from "@/i18n";
 import DashboardLayout from "@/components/DashboardLayout";
 import PaymentCheckoutDialog from "@/components/PaymentCheckoutDialog";
 import PaymentFeeBreakdown from "@/components/PaymentFeeBreakdown";
-import UsdtNetworkSelect from "@/components/UsdtNetworkSelect";
 import { PlanPurchaseQuantity, planPurchaseQuote, discountQuoteKey } from "@/components/PlanPurchaseQuantity";
 import { PlanBillingCycleSelect } from "@/components/PlanBillingCycleSelect";
 import { PlanCheckoutBenefits } from "@/components/PlanCheckoutBenefits";
@@ -11,7 +10,7 @@ import { planBillingCycles } from "@shared/planPurchase";
 import { SubscriptionStatusTabs, type SubscriptionListStatus } from "@/components/SubscriptionStatusTabs";
 import type { CheckoutOrder } from "@/lib/paymentCheckout";
 import AnimatedStatValue from "@/components/AnimatedStatValue";
-import { PlanTrafficModeBadge } from "@/components/PlanTrafficMode";
+import { PlanTrafficModeBadge, PlanTrafficResetBadge } from "@/components/PlanTrafficMode";
 import { planRateLimitText, planResourceText, planTrafficQuotaText as bytes, subscriptionPortRangeText } from "@/lib/planDisplay";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,10 +19,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import DataSectionLoading from "@/components/DataSectionLoading";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { pollingInterval } from "@/lib/polling";
 import { trafficQuotaBreakdown, type TrafficQuotaSourceKind } from "@/lib/trafficQuota";
+import { buildPaymentChoices } from "@/lib/paymentChoices";
 import { trpc } from "@/lib/trpc";
 import { CalendarClock, CheckCircle2, CreditCard, Gauge, Minus, Package, Plus, RefreshCw, ShoppingBag, TicketPercent, WalletCards } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -112,6 +113,7 @@ export default function Subscriptions() {
   const renewalPlan = renewalPlanQuery.data;
   const renewalCurrency = renewalPlan?.currency || renewingSub?.currency || "CNY";
   const paymentMethods = availablePaymentMethods.filter(method => paymentMethodSupportsCurrency(method, renewalCurrency));
+  const paymentChoices = buildPaymentChoices(paymentMethods as Array<{ value: string; label: string; networks?: GmPayNetwork[] }>);
   const [renewQuantity, setRenewQuantity] = useState("1");
   const [renewalCycleDays, setRenewalCycleDays] = useState<number | undefined>();
   const [preferredPaymentType, setPaymentType] = useState<PaymentType>("stripe");
@@ -119,6 +121,7 @@ export default function Subscriptions() {
   const usdtNetworks = (paymentMethods.find(method => method.value === "usdt") as any)?.networks as GmPayNetwork[] | undefined;
   const [usdtNetwork, setUsdtNetwork] = useState<GmPayNetwork | undefined>();
   const selectedUsdtNetwork = usdtNetwork && usdtNetworks?.includes(usdtNetwork) ? usdtNetwork : usdtNetworks?.[0];
+  const selectedPaymentChoiceId = paymentType === "usdt" && selectedUsdtNetwork ? `usdt:${selectedUsdtNetwork}` : paymentType;
   const [payMode, setPayMode] = useState<"gateway" | "balance">("gateway");
   const [discountCode, setDiscountCode] = useState("");
   const [discountPreview, setDiscountPreview] = useState<any | null>(null);
@@ -198,6 +201,14 @@ export default function Subscriptions() {
       utils.dashboard.userTraffic.invalidate();
     },
     onError: (error) => toast.error(error.message || translateText("续费失败")),
+  });
+
+  const setAutoRenew = trpc.plans.setSubscriptionAutoRenewal.useMutation({
+    onSuccess: () => {
+      toast.success(translateText("自动续费设置已更新"));
+      utils.plans.mySubscriptions.invalidate();
+    },
+    onError: (error) => toast.error(error.message || translateText("自动续费设置失败")),
   });
 
   const previewDiscount = trpc.billing.previewDiscount.useMutation({
@@ -375,6 +386,16 @@ export default function Subscriptions() {
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
                       <Badge variant={isActive ? "default" : "secondary"}>{statusLabel(subscriptionStatus)}</Badge>
+                      {isActive && sub.allowAutoRenew && canRenew && (
+                        <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                          {translateText("自动续费")}
+                          <Switch
+                            checked={sub.autoRenew === true || Number(sub.autoRenew) === 1}
+                            disabled={setAutoRenew.isPending}
+                            onCheckedChange={(enabled) => setAutoRenew.mutate({ id: Number(sub.id), enabled })}
+                          />
+                        </label>
+                      )}
                       {canRenew && (
                         <Button
                           type="button"
@@ -403,7 +424,7 @@ export default function Subscriptions() {
                     </div>
                     <div className="min-w-0">
                       <div className="text-xs">{translateText("套餐额度")}</div>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 font-medium text-foreground">{bytes(sub.trafficLimit)}<PlanTrafficModeBadge mode={sub.trafficMode} /></div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 font-medium text-foreground">{bytes(sub.trafficLimit)}<PlanTrafficModeBadge mode={sub.trafficMode} /><PlanTrafficResetBadge mode={sub.trafficResetMode} /></div>
                     </div>
                     <div className="min-w-0">
                       <div className="text-xs">{translateText("限速")}</div>
@@ -449,7 +470,7 @@ export default function Subscriptions() {
                   <div className="space-y-2 border-t border-border/50 pt-3 text-xs text-muted-foreground">
                     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                       <span className="flex items-center gap-1.5"><Gauge className="h-3.5 w-3.5 shrink-0" />{translateText("下次流量周期：")}</span>
-                      <span className="tabular-nums">{billingDateTime(sub.nextTrafficResetAt)}</span>
+                      <span className="tabular-nums">{sub.trafficResetMode === "one_time" ? translateText("到期时清零") : billingDateTime(sub.nextTrafficResetAt)}</span>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                       <span className="flex items-center gap-1.5"><CalendarClock className="h-3.5 w-3.5 shrink-0" />{translateText("到期：")}</span>
@@ -532,22 +553,21 @@ export default function Subscriptions() {
                     </span>
                     {payMode === "balance" && <CheckCircle2 className="h-4 w-4" />}
                   </button>
-                  {paymentMethods.map((method: any) => (
+                  {paymentChoices.map((choice) => (
                     <button
-                      key={method.value}
+                      key={choice.id}
                       type="button"
-                      onClick={() => { setPayMode("gateway"); setPaymentType(method.value); }}
+                      onClick={() => { setPayMode("gateway"); setPaymentType(choice.paymentType as PaymentType); if (choice.network) setUsdtNetwork(choice.network); }}
                       className={`flex items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors ${
-                        payMode === "gateway" && paymentType === method.value
+                        payMode === "gateway" && selectedPaymentChoiceId === choice.id
                           ? "border-primary bg-primary/10 text-primary"
                           : "border-border/60 bg-background/60 hover:bg-muted/60"
                       }`}
                     >
-                      <span className="font-medium">{method.label}</span>
-                      {payMode === "gateway" && paymentType === method.value && <CheckCircle2 className="h-4 w-4" />}
+                      <span className="font-medium">{choice.label}</span>
+                      {payMode === "gateway" && selectedPaymentChoiceId === choice.id && <CheckCircle2 className="h-4 w-4" />}
                     </button>
                   ))}
-                  {payMode === "gateway" && paymentType === "usdt" && <UsdtNetworkSelect networks={usdtNetworks} value={selectedUsdtNetwork} onChange={setUsdtNetwork} />}
                   {paymentMethods.length === 0 && (
                     <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">{translateText("暂无在线支付方式。")}</div>
                   )}

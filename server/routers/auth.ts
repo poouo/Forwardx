@@ -509,7 +509,7 @@ export const authRouter = router({
         throw error;
       }
       console.info(`[Auth] Register success userId=${id} username=${maskIdentifier(usernameEmail)} emailVerified=${verifiedEmail} ip=${getRequestIp(ctx)}`);
-      return { id, message: "注册成功，请联系管理员开通权限" };
+      return { id, message: "注册成功，请直接登录" };
     }),
 
   logout: publicProcedure.mutation(async ({ ctx }) => {

@@ -43,7 +43,7 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "@/lib/localizedToast";
 import { isTokenHostOnline } from "@/lib/agentTokenStatus";
 import { wrapAgentInstallPipelines } from "@/lib/agentInstallCommand";
@@ -320,28 +320,33 @@ function CommandRow({
   command,
   onCopy,
   copyDisabled,
+  placeholder,
 }: {
   label: string;
   command: string;
   onCopy: () => void;
   copyDisabled?: boolean;
+  placeholder?: ReactNode;
 }) {
   return (
-    <div className="space-y-2">
-      <Label className="text-xs text-muted-foreground">{label}</Label>
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-        <div className="min-w-0 overflow-hidden rounded border bg-muted/30">
-          <div className="h-12 overflow-x-scroll overflow-y-hidden">
-            <code className="flex h-full w-max min-w-full items-center whitespace-nowrap px-3 pb-3 pt-2 font-mono text-xs leading-5">
+    <div className="min-w-0 space-y-1">
+      <div className="text-xs font-medium text-muted-foreground">{label}</div>
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+        <div className="flex h-10 min-w-0 items-center overflow-hidden rounded-md border bg-muted/30">
+          {command ? (
+            <code className="block w-full min-w-0 select-all overflow-x-auto whitespace-nowrap px-3 font-mono text-xs leading-5">
               {command}
             </code>
-          </div>
+          ) : (
+            <div role="status" className="min-w-0 px-3 text-xs leading-4 text-muted-foreground">{placeholder}</div>
+          )}
         </div>
         <Button
           variant="ghost"
           size="icon"
           className="h-10 w-10 shrink-0"
-          aria-label={translateText("复制")}
+          aria-label={translateText("复制{0}", [label])}
+          title={translateText("复制{0}", [label])}
           disabled={copyDisabled}
           onClick={onCopy}
         >
@@ -361,7 +366,6 @@ function InstallAddressSelector({
   selectedId: InstallAddressMode;
   onChange: (value: InstallAddressMode) => void;
 }) {
-  if (options.length <= 1) return null;
   return (
     <div className="space-y-2 rounded-lg border border-border/50 bg-muted/20 p-3">
       <div className="flex items-center justify-between gap-3">
@@ -380,7 +384,7 @@ function InstallAddressSelector({
               aria-pressed={active}
               onClick={() => onChange(option.id)}
               className={cn(
-                "min-w-0 rounded-md border px-3 py-2 text-left transition-colors",
+                "min-w-0 min-h-[84px] rounded-md border px-3 py-2 text-left transition-colors",
                 active
                   ? "border-primary/50 bg-primary/10 text-primary"
                   : "border-border/50 bg-background/70 hover:bg-muted/50",
@@ -390,7 +394,7 @@ function InstallAddressSelector({
               <span className="mt-1 block truncate font-mono text-[11px] text-muted-foreground" title={option.url}>
                 {option.url}
               </span>
-              <span className="mt-1 block text-[11px] text-muted-foreground">
+              <span className="mt-1 block min-h-7 text-[11px] leading-3.5 text-muted-foreground">
                 {option.description}
               </span>
             </button>
@@ -432,17 +436,19 @@ export default function AgentTokenManager({
   const viewMode = controlledViewMode ?? internalViewMode;
   const confirm = useConfirmDialog();
   const [discovery, setDiscovery] = useState<{ enabled: boolean; key: string } | null>(null);
-
   const discoveryMutation = trpc.agentTokens.configureDiscovery.useMutation({
-    onSuccess: setDiscovery,
     onError: (err) => toast.error(err.message || translateText("获取统一安装指令失败")),
   });
+  const configureDiscovery = (options: { enabled?: boolean; rotate?: boolean }) => {
+    discoveryMutation.mutate(options, { onSuccess: setDiscovery });
+  };
   const openCreateDialog = () => {
     setShowScript(false);
     setScriptPanelUrl("");
+    setScriptToken("");
     setShowCreate(true);
     setDiscovery(null);
-    discoveryMutation.mutate({});
+    configureDiscovery({});
   };
 
   const handleViewModeChange = (nextViewMode: AgentTokenViewMode) => {
@@ -582,7 +588,7 @@ export default function AgentTokenManager({
   const openScriptDialog = async (tokenId: number) => {
     try {
       setLoadingScriptTokenId(tokenId);
-      const data = await utils.agentTokens.getInstallToken.fetch({ id: tokenId });
+      const data = await utils.agentTokens.getInstallToken.fetch({ id: tokenId }, { staleTime: 0 });
       installTokenIds.current.set(data.token, tokenId);
       setScriptPanelUrl(data.agentPanelUrl || "");
       setScriptToken(data.token);
@@ -659,6 +665,10 @@ export default function AgentTokenManager({
   };
 
   if (user?.role !== "admin") return null;
+  const enrollmentLoading = !discovery && discoveryMutation.isPending;
+  const enrollmentKey = discovery?.key || "";
+  const enrollmentReady = !!discovery?.enabled && !!enrollmentKey && !discoveryMutation.isPending;
+  const enrollmentCommand = enrollmentReady ? getDiscoveryCommand() : "";
 
   return (
     <div className={dialogOnly ? "contents" : `space-y-4 ${className || ""}`}>
@@ -837,7 +847,7 @@ export default function AgentTokenManager({
       )}
 
       <Dialog open={showCreate} onOpenChange={setShowCreate}>
-        <DialogContent className="w-[calc(100vw-2rem)] max-w-[42rem] sm:w-[calc(100vw-2rem)]">
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-[42rem] grid-cols-1 sm:w-[calc(100vw-2rem)]">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><Terminal className="h-5 w-5" />{translateText("安装命令")}</DialogTitle>
             <DialogDescription>
@@ -845,14 +855,24 @@ export default function AgentTokenManager({
               <span className="mt-1 block">{translateText("可在完整安装命令末尾追加 --mimic y 自动安装 Mimic，或 --mimic n 跳过；不传则询问。")}</span>
             </DialogDescription>
           </DialogHeader>
-          <div className="min-w-0 space-y-4">
+          <div className="min-w-0 space-y-3">
             <InstallAddressSelector options={installAddressOptions} selectedId={installAddressMode} onChange={setInstallAddressMode} />
-            {discoveryMutation.isPending && !discovery ? <DataSectionLoading label={translateText("正在获取安装指令")} /> : discovery?.enabled ? (
-              <CommandRow label={translateText("安装命令")} command={getDiscoveryCommand()}
-                onCopy={() => copyToClipboard(getDiscoveryCommand())} />
-            ) : discovery ? <p className="text-sm text-muted-foreground">{translateText("自动发现已关闭，开启后可复制安装指令。")}</p> : (
-              <Button variant="outline" onClick={() => discoveryMutation.mutate({})}>{translateText("重试")}</Button>
-            )}
+            <CommandRow
+              label={translateText("安装命令")}
+              command={enrollmentCommand}
+              copyDisabled={!enrollmentReady}
+              onCopy={() => enrollmentReady && copyToClipboard(enrollmentCommand)}
+              placeholder={enrollmentLoading ? translateText("正在获取安装指令")
+                : !discovery || !enrollmentKey ? <Button size="sm" variant="ghost" onClick={() => configureDiscovery({})}>{translateText("重试")}</Button>
+                : !discovery.enabled ? translateText("自动发现已关闭，开启后可复制安装指令。") : "…"}
+            />
+            <CommandRow
+              label={translateText("OpenWrt 接入密钥")}
+              command={enrollmentKey}
+              copyDisabled={!enrollmentReady}
+              onCopy={() => enrollmentReady && copyToClipboard(enrollmentKey)}
+              placeholder={enrollmentLoading ? "…" : "—"}
+            />
             <CommandRow label={translateText("卸载命令")} command={getUninstallCommand()} onCopy={() => copyToClipboard(getUninstallCommand())} />
             <CommandRow label={translateText("升级命令")} command={getUpgradeCommand()} onCopy={() => copyToClipboard(getUpgradeCommand())} />
             {panelUrlUsesLoopback && <Alert><AlertTriangle className="h-4 w-4" /><AlertTitle>{translateText("当前安装地址是本机回环地址")}</AlertTitle>
@@ -865,10 +885,10 @@ export default function AgentTokenManager({
                     <Label className="min-w-0 leading-5">{translateText("允许新机器自动注册")}</Label>
                     <Switch checked={!!discovery?.enabled} disabled={!discovery || discoveryMutation.isPending}
                       aria-label={translateText("允许新机器自动注册")}
-                      onCheckedChange={(enabled) => discoveryMutation.mutate({ enabled })} />
+                      onCheckedChange={(enabled) => configureDiscovery({ enabled })} />
                   </div>
                   <Button className="shrink-0" size="sm" variant="outline" disabled={!discovery || discoveryMutation.isPending} onClick={async () => {
-                    if (await confirmDiscoveryRotation()) discoveryMutation.mutate({ rotate: true });
+                    if (await confirmDiscoveryRotation()) configureDiscovery({ rotate: true });
                   }}>{translateText("更换接入密钥")}</Button>
                 </div>
                 <p>{translateText("关闭或更换接入密钥不影响已注册 Agent。恢复已有机器请使用该 Agent 的专属安装命令。")}</p>
@@ -946,7 +966,7 @@ export default function AgentTokenManager({
         if (!open) setScriptPanelUrl("");
         if (!open) setScriptToken("");
       }}>
-        <DialogContent className="w-[calc(100vw-2rem)] max-w-[42rem] sm:w-[calc(100vw-2rem)]">
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-[42rem] grid-cols-1 sm:w-[calc(100vw-2rem)]">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Terminal className="h-5 w-5" />{translateText("安装命令")}</DialogTitle>
@@ -955,13 +975,8 @@ export default function AgentTokenManager({
               <span className="mt-1 block">{translateText("可在完整安装命令末尾追加 --mimic y 自动安装 Mimic，或 --mimic n 跳过；不传则询问。")}</span>
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4">
-            {scriptPanelUrl ? (
-              <div className="min-w-0 space-y-1 rounded-md bg-muted/35 px-3 py-2 text-sm">
-                <span className="text-muted-foreground">{translateText("Agent 面板连接地址")}</span>
-                <div className="break-all font-mono text-xs">{scriptPanelUrl}</div>
-              </div>
-            ) : <InstallAddressSelector options={installAddressOptions} selectedId={installAddressMode} onChange={setInstallAddressMode} />}
+          <div className="min-w-0 space-y-3">
+            {!scriptPanelUrl && <InstallAddressSelector options={installAddressOptions} selectedId={installAddressMode} onChange={setInstallAddressMode} />}
             {panelUrlUsesLoopback && (
               <Alert className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300">
                 <AlertTriangle className="h-4 w-4" />
@@ -974,6 +989,12 @@ export default function AgentTokenManager({
               command={scriptToken ? getInstallCommand(scriptToken) : ""}
               copyDisabled={!scriptToken}
               onCopy={() => scriptToken && copyInstallCommand(scriptToken)}
+            />
+            <CommandRow
+              label={translateText("Agent 令牌")}
+              command={scriptToken}
+              copyDisabled={!scriptToken}
+              onCopy={() => scriptToken && copyToClipboard(scriptToken)}
             />
             <CommandRow
               label={translateText("卸载命令")}

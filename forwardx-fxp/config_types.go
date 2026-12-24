@@ -21,6 +21,7 @@ type config struct {
 	ControlSocket            string `json:"controlSocket,omitempty"`
 	udpTargetsLive           *liveUDPTargets
 	Role                     string         `json:"role"`
+	Reverse                  bool           `json:"reverse,omitempty"`
 	TransportVersion         string         `json:"transportVersion,omitempty"`
 	V3Transport              string         `json:"v3Transport,omitempty"`
 	V3Host                   string         `json:"v3Host,omitempty"`
@@ -65,4 +66,10 @@ type config struct {
 	UDPRelayExitPort         int            `json:"udpRelayExitPort,omitempty"`
 	RelayKey                 string         `json:"relayKey,omitempty"`
 	DNSGeneration            int            `json:"dnsGeneration,omitempty"`
+	// Reverse tunnels let the private-side Agent dial the public entry. The
+	// control listener is separate from per-rule listeners so one entry can
+	// serve multiple rules without exposing the private host.
+	ReverseConnectHost string `json:"reverseConnectHost,omitempty"`
+	ReverseListenPort  int    `json:"reverseListenPort,omitempty"`
+	ReverseConnectPort int    `json:"reverseConnectPort,omitempty"`
 }

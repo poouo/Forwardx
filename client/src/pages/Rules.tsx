@@ -181,6 +181,8 @@ import { useUrlTab } from "@/hooks/useUrlTab";
 import { useIsMobile } from "@/hooks/useMobile";
 import { formatBytes, formatAddressWithPort, normalizeForwardGroupModeForRule, isForwardChainGroup, type RuleTargetGeo, normalizeAddressKey, ruleGlobeRouteHostIds } from "@/lib/ruleDisplay";
 import { type RuleProtocol, type FailoverStrategy, normalizeFailoverStrategy, isValidPort, isValidTargetHost, normalizeRuleProtocol, normalizeRuleForwardType, getForwardGroupRuleForwardType, normalizePositiveRuleNumber, sanitizeRuleTransferFilePart, parseRuleFailoverTargets, formatFailoverTargetsText, downloadRuleTransferFiles, normalizeFailoverTargetsForSubmit } from "./ruleTransferActions";
+import { isReverseTunnel, tunnelConnectionLabel, tunnelConnectionMethod } from "@shared/tunnelDirection";
+import { tunnelConnectionBadgeClass } from "@/lib/tunnelConnectionBadge";
 
 const RuleTrafficGlobe = lazy(() => import("./RuleTrafficGlobe").then(m => ({ default: m.RuleTrafficGlobe })));
 const SelfTestDialog = lazy(() => import("./RuleSelfTest").then(m => ({ default: m.SelfTestDialog })));
@@ -1471,7 +1473,7 @@ function RulesContent() {
   const manuallyPaused = (user as any)?.forwardAccessPauseReason === "manual";
   const hasTrafficBillingBalance = !manuallyPaused && !!trafficBilling?.enabled && !!trafficBilling?.hasUsableResources && walletBalanceKnown && Number(wallet?.balanceCents || 0) > 0;
   // 权限检查：管理员、有 canAddRules 权限，或本地已确认流量计费余额可用
-  const canAdd = user?.role === "admin" || user?.canAddRules === true || hasTrafficBillingBalance;
+  const canAdd = user?.role === "admin" || (!manuallyPaused && (user?.canAddRules === true || hasTrafficBillingBalance));
   const rulePermissionLoading = user?.role !== "admin" && user?.canAddRules !== true && (!secondaryQueriesReady || walletLoading || trafficBillingLoading);
 
   const createMutation = trpc.rules.create.useMutation({
@@ -2728,6 +2730,10 @@ function RulesContent() {
       toast.error(translateText("请填写所有必填字段（目标端口必须填写）"));
       return;
     }
+    if (!isValidTargetHost(form.targetIp)) {
+      toast.error(translateText("请输入有效的目标地址"));
+      return;
+    }
     if (isForwardGroupRouteMode && !form.forwardGroupId) {
       toast.error(form.routeMode === "local" ? translateText("请选择端口转发") : form.routeMode === "chain" ? translateText("请选择转发链") : translateText("请选择转发组"));
       return;
@@ -2852,7 +2858,7 @@ function RulesContent() {
         sourcePort: form.sourcePort,
         isEnabled: portStatus === "available" ? true : undefined,
         listenFamily:supportsFamilies(submitForwardType)?form.listenFamily:null,targetFamily:supportsFamilies(submitForwardType)?form.targetFamily:null,
-        targetIp: form.targetIp,
+        targetIp: form.targetIp.trim(),
         targetPort: form.targetPort,
         telegramErrorNotifyEnabled: form.telegramErrorNotifyEnabled,
         ...failoverPayload,
@@ -2874,7 +2880,7 @@ function RulesContent() {
         forwardGroupId: isForwardGroupRouteMode ? form.forwardGroupId : null,
         sourcePort: form.sourcePort,
         listenFamily:supportsFamilies(submitForwardType)?form.listenFamily:null,targetFamily:supportsFamilies(submitForwardType)?form.targetFamily:null,
-        targetIp: form.targetIp,
+        targetIp: form.targetIp.trim(),
         targetPort: form.targetPort,
         telegramErrorNotifyEnabled: form.telegramErrorNotifyEnabled,
         ...failoverPayload,
@@ -3620,6 +3626,7 @@ function RulesContent() {
   const getTunnelSelectText = (tunnel: any) => [
     getTunnelSelectName(tunnel),
     getTunnelSelectModeLabel(tunnel),
+    isReverseTunnel(tunnel) ? translateText(tunnelConnectionLabel(tunnel)) : "",
     getPortRangeText(tunnel),
     formatTrafficMultiplier((tunnel as any)?.trafficMultiplier),
     trafficBillingTunnelIds.has(Number(tunnel?.id)) ? translateText("按量计费资源") : "",
@@ -3649,6 +3656,11 @@ function RulesContent() {
       {renderTunnelSelectStatusDot(tunnel)}
       <span className="min-w-0 truncate">{getTunnelSelectName(tunnel)}</span>
       {renderTunnelModeBadge(tunnel)}
+      {isReverseTunnel(tunnel) && (
+        <span className={cn("shrink-0 rounded border px-1.5 py-0.5 text-[11px] font-medium leading-none", tunnelConnectionBadgeClass(tunnelConnectionMethod(tunnel)))}>
+          {translateText(tunnelConnectionLabel(tunnel))}
+        </span>
+      )}
       {getPortRangeText(tunnel) && <span className="shrink-0 rounded border border-border/50 bg-background/60 px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground">{getPortRangeText(tunnel)}</span>}
       {renderTrafficMultiplierBadge((tunnel as any).trafficMultiplier)}
       {renderTrafficBillingResourceBadge(trafficBillingTunnelIds.has(Number(tunnel?.id)))}
@@ -4950,7 +4962,28 @@ function RulesContent() {
     return <span title={visual.title} className="h-2.5 w-2.5 rounded-full bg-muted-foreground/30" />;
   };
 
+  const targetWarning = (rule: any) => {
+    switch (rule.nginxTargetIssue) {
+      case "invalid": return translateText("目标地址格式错误，请修改");
+      case "cached": return translateText("DNS 解析异常，暂用上次的 IP，正在重试");
+      case "dns": return translateText("目标域名解析失败，已暂停该目标，正在重试");
+      case "entry": return translateText("隧道出口地址异常，已暂停该出口，正在重试");
+      default: return "";
+    }
+  };
+
+  const renderTargetWarning = (rule: any) => {
+    const warning = targetWarning(rule);
+    if (!warning) return null;
+    const writable = user?.role === "admin" || !isAdminManagedRule(rule);
+    return <button type="button" disabled={!writable} title={warning}
+      className="mt-1 block max-w-full truncate text-left text-[11px] leading-4 text-amber-600 enabled:hover:underline dark:text-amber-400"
+      onClick={event => { event.stopPropagation(); openEdit(rule); }}>{warning}</button>;
+  };
+
   const renderStatusDot = (rule: any) => {
+    const warning = targetWarning(rule);
+    if (warning) return <span title={warning} aria-label={warning} className="inline-block h-2.5 w-2.5 rounded-full bg-amber-500" />;
     const visual = ruleVisualStatuses.get(Number(rule.id))?.display || resolveRuleVisualStatus(rule);
     return renderResolvedStatusDot(visual);
   };
@@ -5172,6 +5205,8 @@ function RulesContent() {
     const routeLabel = rule.forwardGroupId ? groupRouteLabel
       : tunnel ? getTunnelDisplay(tunnel, nginxTunnelEnabled).badgeLabel
       : forwardTypeDisplayLabel(rule.forwardType);
+    const reverseTunnel = !rule.forwardGroupId && isReverseTunnel(tunnel);
+    const routeTitle = reverseTunnel ? `${routeLabel} / ${translateText(tunnelConnectionLabel(tunnel))}` : routeLabel;
     const RouteIcon = rule.forwardGroupId ? GroupRouteIcon
       : tunnel || rule.forwardType === "gost" ? Network
       : rule.forwardType === "iptables" || rule.forwardType === "nftables" ? Shield
@@ -5179,7 +5214,7 @@ function RulesContent() {
     const badge = (
       <Badge
         variant="outline"
-        title={routeLabel}
+        title={routeTitle}
         className={`h-5 min-w-0 w-fit whitespace-nowrap px-1.5 text-[11px] ${
           rule.forwardGroupId
             ? "border-emerald-500/30 text-emerald-600"
@@ -5192,7 +5227,12 @@ function RulesContent() {
             : "border-chart-3/30 text-chart-3"
         }`}
       >
-        <RouteIcon className="mr-1 h-3 w-3 shrink-0" /><span className="truncate">{routeLabel}</span>
+        <RouteIcon className="mr-1 h-3 w-3 shrink-0" /><span className="min-w-0 truncate">{routeLabel}</span>
+        {reverseTunnel && (
+          <span className={cn("ml-1 shrink-0 rounded border px-1 py-0.5 text-[10px] font-medium leading-none", tunnelConnectionBadgeClass(tunnelConnectionMethod(tunnel)))}>
+            {translateText(tunnelConnectionLabel(tunnel))}
+          </span>
+        )}
       </Badge>
     );
     if (badgesOnly) return <>{badge}{!!rule.forwardGroupId && renderForwardToolBadge(rule, group)}</>;
@@ -5563,7 +5603,7 @@ function RulesContent() {
       case "status": return <div className="flex justify-center">{isRuleSupported(rule) ? renderStatusDot(rule) : <span className="h-2.5 w-2.5 rounded-full bg-destructive/60" />}</div>;
       case "name": {
         const warning = [!isRuleSupported(rule) && `${protocolUnsupportedLabel(getRuleProtocolKey(rule))}${translateText(" 当前不支持")}`, rule.protocolBlockReason || (rule.resourceAccessAllowed === false && revokedResourceTitle)].filter(Boolean).join(" · ");
-        return <><span className="block truncate font-medium" title={rule.name}>{rule.name}</span>{warning && <span className="mt-1 block truncate text-[11px] leading-4 text-destructive" title={warning}>{warning}</span>}</>;
+        return <><span className="block truncate font-medium" title={rule.name}>{rule.name}</span>{warning && <span className="mt-1 block truncate text-[11px] leading-4 text-destructive" title={warning}>{warning}</span>}{renderTargetWarning(rule)}</>;
       }
       case "owner": return <span className="block truncate text-sm text-muted-foreground" title={getRuleOwnerName(rule)}>{getRuleOwnerName(rule)}</span>;
       case "resource": return <span className="block truncate text-sm text-muted-foreground" title={getRuleResourceName(rule)}>{getRuleResourceName(rule)}</span>;
@@ -5661,6 +5701,7 @@ function RulesContent() {
 
             {renderRuleCardMetadata(rule)}
 
+            {renderTargetWarning(rule)}
             {(rule.protocolBlockReason || rule.resourceAccessAllowed === false) && (
               <div className="line-clamp-2 text-[11px] leading-4 text-destructive">
                 {rule.protocolBlockReason || revokedResourceTitle}
@@ -5720,6 +5761,7 @@ function RulesContent() {
                   <div className="mt-1 text-[11px] text-destructive">
                     {protocolUnsupportedLabel(protocolKey)}{translateText(" 当前不支持")}</div>
                 )}
+                {renderTargetWarning(rule)}
                 {(rule.protocolBlockReason || rule.resourceAccessAllowed === false) && (
                   <div className="mt-1 text-[11px] leading-4 text-destructive">
                     {rule.protocolBlockReason || revokedResourceTitle}
@@ -5832,7 +5874,7 @@ function RulesContent() {
       {!canAdd && !rulePermissionLoading && (
         <div className="flex items-center gap-2 p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-sm text-amber-700 dark:text-amber-400">
           <AlertCircle className="h-4 w-4 flex-shrink-0" />
-          <span>{translateText("当前账号没有添加转发规则的权限")}</span>
+          <span>{translateText(manuallyPaused ? "无转发权限，请联系管理员" : "当前账号没有添加转发规则的权限")}</span>
         </div>
       )}
 
@@ -7482,10 +7524,14 @@ function RulesContent() {
                 <Label htmlFor="rule-target-address">{translateText("目标地址")}</Label>
                 <Input
                   id="rule-target-address"
+                  aria-invalid={!!form.targetIp && !isValidTargetHost(form.targetIp)}
                   placeholder={translateText("例如: 10.0.0.1 或 example.com")}
                   value={form.targetIp}
                   onChange={(e) => setForm({ ...form, targetIp: e.target.value })}
                 />
+                {form.targetIp && !isValidTargetHost(form.targetIp) && (
+                  <p role="alert" className="text-xs text-destructive">{translateText("地址格式错误，请填写 IP 或域名，IPv4 每段应为 0–255")}</p>
+                )}
               </div>
               <div className="col-span-2 space-y-2 sm:col-span-1">
                 <Label htmlFor="rule-target-port">{translateText("目标端口 ")}<span className="ml-1 text-destructive">*</span></Label>

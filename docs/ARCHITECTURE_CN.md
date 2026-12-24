@@ -127,7 +127,7 @@ Agent 主流程：
 1. 读取 `/etc/forwardx/agent/config.json`。
 2. 注册并建立 SSE 连接。
 3. 通过心跳取得完整或增量期望状态。
-4. 对共享 GOST、隧道、Nginx、WireGuard 和 mimic 运行时进行对账。
+4. 对共享 GOST、隧道、Nginx、ForwardX UDP、WireGuard 和 mimic 运行时进行对账。
 5. 执行端口规则动作。
 6. 上报监听状态、流量、延迟、自测和主机指标。
 
@@ -139,6 +139,13 @@ Agent 主流程：
 | `agent/actions.go` | 动作执行与并发阶段 |
 | `agent/metrics.go` | 流量、延迟和主机指标 |
 | `agent/wireguard_runtime.go` | ForwardX V2 userspace WireGuard |
+| `forwardx-fxp/udp_direct.go` | FXP UDP 直连传输和会话运行时 |
+| `forwardx-fxp/udp_fec.go` | V2 独立 UDP 方案的 Reed-Solomon 编解码、重组、去重与乱序交付 |
+| `forwardx-fxp/udp_fec_link.go` | 逐跳双向反馈、增量纠错、缓存预算和包长探测 |
+| `forwardx-fxp/udp_fec_paths.go` | 最多四个源端口的路径探测、包长确认与选择 |
+| `forwardx-fxp/udp_fec_batch.go` | 高负载时的小批量合包与原始报文边界恢复 |
+| `forwardx-fxp/udp_fec_pacer.go` | 结合丢包和往返延迟的发送速率控制 |
+| `forwardx-fxp/udp_optimized_socket_*.go` | 仅 V2 UDP 优化方案的 per-socket 缓冲设置，失败时回退系统默认值 |
 | `agent/plugin_tasks.go` | 插件任务执行和结果 |
 | `agent/panel_migration.go` | 面板迁移切换保护 |
 

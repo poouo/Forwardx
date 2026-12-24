@@ -41,7 +41,7 @@ import { getUserUsableTrafficBillingResourceIds } from "./trafficBillingReposito
 import { getSetting, setSetting } from "./settingsRepository";
 import { pageResult, pageWindowForTotal, type PageRequest } from "../../shared/pagination";
 import { withKeyedTaskLock, withTrafficBillingUserLock } from "../keyedTaskLock";
-import { normalizePlanTrafficMode, rulePlanTrafficMode, type PlanTrafficMode, type PlanTrafficEntitlement } from "../../shared/planTraffic";
+import { normalizePlanTrafficMode, normalizePlanTrafficResetMode, rulePlanTrafficMode, type PlanTrafficMode, type PlanTrafficEntitlement, type PlanTrafficResetMode } from "../../shared/planTraffic";
 import { trafficAddonPurchaseTotals, validateTrafficAddonQuantity } from "../../shared/trafficAddonPurchase";
 import { MAX_PLAN_PURCHASE_AMOUNT_CENTS, planBillingCycles, planCyclePurchaseTotals, type RenewalPrice } from "../../shared/planPurchase";
 import { CHECK_IN_MB_BYTES, DEFAULT_TRAFFIC_CHECK_IN_SETTINGS, trafficCheckInSettingsSchema, type TrafficCheckInSettings } from "../../shared/trafficCheckIn";
@@ -363,6 +363,11 @@ function buildPlanSnapshot(plan: any, customTerms?: SubscriptionTerms) {
     portCount: customTerms?.portCount ?? Number(plan?.portCount ?? 20),
     trafficLimit: customTerms?.trafficLimit ?? Number(plan?.trafficLimit || 0),
     trafficMode: normalizePlanTrafficMode(plan?.trafficMode),
+    trafficResetMode: normalizePlanTrafficResetMode(plan?.trafficResetMode),
+    allowAutoRenew: plan?.allowAutoRenew === true || Number(plan?.allowAutoRenew) === 1,
+    billingDurationDays: Number.isFinite(Number(plan?.billingDurationDays)) && Number(plan?.billingDurationDays) > 0
+      ? Math.floor(Number(plan.billingDurationDays))
+      : null,
     rateLimitMbps: Number(plan?.rateLimitMbps || 0),
     dynamicRateLimit: parseDynamicRateLimit(plan?.dynamicRateLimit),
     maxRules: Number(plan?.maxRules ?? 20),
@@ -385,6 +390,11 @@ function parsePlanSnapshot(value: unknown) {
       portCount: Number(parsed.portCount ?? 20),
       trafficLimit: Number(parsed.trafficLimit || 0),
       trafficMode: normalizePlanTrafficMode(parsed.trafficMode),
+      trafficResetMode: normalizePlanTrafficResetMode(parsed.trafficResetMode),
+      allowAutoRenew: parsed.allowAutoRenew === true || Number(parsed.allowAutoRenew) === 1,
+      billingDurationDays: Number.isFinite(Number(parsed.billingDurationDays)) && Number(parsed.billingDurationDays) > 0
+        ? Math.floor(Number(parsed.billingDurationDays))
+        : null,
       rateLimitMbps: Number(parsed.rateLimitMbps || 0),
       dynamicRateLimit: normalizeDynamicRateLimit(parsed.dynamicRateLimit),
       maxRules: Number(parsed.maxRules ?? 20),
@@ -453,6 +463,13 @@ async function attachSubscriptionSnapshots<T extends { planId: number; planSnaps
       trafficLimit: snapshot?.trafficLimit ?? subscription.trafficLimit,
       renewalPrices: snapshot?.customTerms?.renewalPrices ?? [],
       trafficMode: snapshot?.trafficMode ?? normalizePlanTrafficMode(subscription.trafficMode),
+      trafficResetMode: snapshot?.trafficResetMode ?? normalizePlanTrafficResetMode(subscription.trafficResetMode),
+      // Auto-renew availability is a live administrator setting. Contract
+      // snapshots retain pricing and quota terms, but must not keep a revoked
+      // renewal toggle visible or actionable.
+      allowAutoRenew: subscription.allowAutoRenew == null
+        ? Boolean(snapshot?.allowAutoRenew)
+        : Boolean(subscription.allowAutoRenew),
       rateLimitMbps: snapshot?.rateLimitMbps ?? subscription.rateLimitMbps,
       dynamicRateLimit: snapshot?.dynamicRateLimit ?? normalizeDynamicRateLimit(subscription.dynamicRateLimit),
       maxRules: snapshot?.maxRules ?? subscription.maxRules,
@@ -854,6 +871,8 @@ function userSubscriptionsListQuery(db: any, includeRemark = false) {
       portCount: subscriptionPlans.portCount,
       trafficLimit: subscriptionPlans.trafficLimit,
       trafficMode: subscriptionPlans.trafficMode,
+      trafficResetMode: subscriptionPlans.trafficResetMode,
+      allowAutoRenew: subscriptionPlans.allowAutoRenew,
       rateLimitMbps: subscriptionPlans.rateLimitMbps,
       maxRules: subscriptionPlans.maxRules,
       maxConnections: subscriptionPlans.maxConnections,
@@ -861,6 +880,7 @@ function userSubscriptionsListQuery(db: any, includeRemark = false) {
       status: userSubscriptions.status,
       source: userSubscriptions.source,
       allowSelfRenew: userSubscriptions.allowSelfRenew,
+      autoRenew: userSubscriptions.autoRenew,
       paymentOrderNo: userSubscriptions.paymentOrderNo,
       planSnapshot: userSubscriptions.planSnapshot,
       portRangeStart: userSubscriptions.portRangeStart,
@@ -987,7 +1007,7 @@ async function getActiveTrafficAddonBreakdowns(subscriptionIds: number[]) {
       .select({
         subscriptionId: userTrafficAddons.subscriptionId,
         total: sql<number>`COALESCE(SUM(${userTrafficAddons.trafficBytes}), 0)`,
-        purchased: sql<number>`COALESCE(SUM(CASE WHEN ${userTrafficAddons.source} = 'user' THEN ${userTrafficAddons.trafficBytes} ELSE 0 END), 0)`,
+        purchased: sql<number>`COALESCE(SUM(CASE WHEN ${userTrafficAddons.source} IN ('user', 'plan_purchase') THEN ${userTrafficAddons.trafficBytes} ELSE 0 END), 0)`,
         granted: sql<number>`COALESCE(SUM(CASE WHEN ${userTrafficAddons.source} = 'admin' THEN ${userTrafficAddons.trafficBytes} ELSE 0 END), 0)`,
         checkIn: sql<number>`COALESCE(SUM(CASE WHEN ${inArray(userTrafficAddons.source, CHECK_IN_SOURCES)} THEN ${userTrafficAddons.trafficBytes} ELSE 0 END), 0)`,
       })
@@ -1078,6 +1098,7 @@ export async function getActiveUserSubscriptions(userId?: number) {
         status: userSubscriptions.status,
         source: userSubscriptions.source,
         allowSelfRenew: userSubscriptions.allowSelfRenew,
+        autoRenew: userSubscriptions.autoRenew,
         paymentOrderNo: userSubscriptions.paymentOrderNo,
         planSnapshot: userSubscriptions.planSnapshot,
         portRangeStart: userSubscriptions.portRangeStart,
@@ -1090,6 +1111,8 @@ export async function getActiveUserSubscriptions(userId?: number) {
         portCount: subscriptionPlans.portCount,
         trafficLimit: subscriptionPlans.trafficLimit,
         trafficMode: subscriptionPlans.trafficMode,
+        trafficResetMode: subscriptionPlans.trafficResetMode,
+        allowAutoRenew: subscriptionPlans.allowAutoRenew,
         rateLimitMbps: subscriptionPlans.rateLimitMbps,
         dynamicRateLimit: subscriptionPlans.dynamicRateLimit,
         maxRules: subscriptionPlans.maxRules,
@@ -1126,7 +1149,7 @@ export async function getPlanTrafficModesForRules(rules: Array<Parameters<typeof
   for (let offset = 0; offset < userIds.length; offset += 400) {
     rows.push(...await db.select({
       userId: userSubscriptions.userId, planId: userSubscriptions.planId,
-      planSnapshot: userSubscriptions.planSnapshot, trafficMode: subscriptionPlans.trafficMode, portCount: subscriptionPlans.portCount,
+      planSnapshot: userSubscriptions.planSnapshot, trafficMode: subscriptionPlans.trafficMode, trafficResetMode: subscriptionPlans.trafficResetMode, portCount: subscriptionPlans.portCount,
       portRangeStart: userSubscriptions.portRangeStart, portRangeEnd: userSubscriptions.portRangeEnd,
     }).from(userSubscriptions).leftJoin(subscriptionPlans, eq(subscriptionPlans.id, userSubscriptions.planId))
       .where(and(inArray(userSubscriptions.userId, userIds.slice(offset, offset + 400)),
@@ -1180,6 +1203,24 @@ export async function setUserSubscriptionSelfRenewal(id: number, enabled: boolea
   if (subscription.status === "cancelled") throw new Error("已取消的订阅不能修改续费权限");
   await updateUserSubscription(id, { allowSelfRenew: Boolean(enabled) } as any);
   return (await getUserSubscriptionById(id)) || { ...subscription, allowSelfRenew: Boolean(enabled) };
+}
+
+/** Let a subscriber renew this subscription from their wallet at expiry. */
+export async function setUserSubscriptionAutoRenewal(id: number, viewerUserId: number, enabled: boolean) {
+  return withUserSubscriptionLock(id, () => withDatabaseTransaction(async () => {
+    const subscription = await getUserSubscriptionById(id);
+    if (!subscription || Number(subscription.userId) !== Number(viewerUserId)) throw new Error("订阅不存在或无权操作");
+    if (subscription.status === "cancelled") throw new Error("已取消的订阅不能设置自动续费");
+    if (enabled) {
+      const plan = await getSubscriptionPlanById(Number(subscription.planId));
+      if (!plan?.allowAutoRenew) throw new Error("该套餐未开放自动续费");
+      if (!isUserRenewableSubscriptionSource(subscription.source, Boolean(subscription.allowSelfRenew), planAllowsSubscriberRenewal(plan))) {
+        throw new Error("当前订阅不支持自动续费");
+      }
+    }
+    await updateUserSubscription(id, { autoRenew: Boolean(enabled) } as any);
+    return (await getUserSubscriptionById(id)) || { ...subscription, autoRenew: Boolean(enabled) };
+  }));
 }
 
 function validDate(value: unknown): Date | null {
@@ -1244,6 +1285,18 @@ function subscriptionTrafficLimit(row: any) {
   return Number(parsePlanSnapshot(row?.planSnapshot)?.trafficLimit ?? row?.planTrafficLimit ?? row?.trafficLimit ?? 0);
 }
 
+function subscriptionTrafficResetMode(row: any): PlanTrafficResetMode {
+  return normalizePlanTrafficResetMode(
+    parsePlanSnapshot(row?.planSnapshot)?.trafficResetMode
+      ?? row?.planTrafficResetMode
+      ?? row?.trafficResetMode,
+  );
+}
+
+function usesOneTimeTraffic(row: any) {
+  return subscriptionTrafficLimit(row) > 0 && subscriptionTrafficResetMode(row) === "one_time";
+}
+
 function sameEpochSecond(left: unknown, right: unknown) {
   const leftDate = validDate(left);
   const rightDate = validDate(right);
@@ -1302,6 +1355,7 @@ async function subscriptionCycleRows(input: { userId?: number; autoResetOnly?: b
     startedAt: userSubscriptions.startedAt,
     expiresAt: userSubscriptions.expiresAt,
     planTrafficLimit: subscriptionPlans.trafficLimit,
+    planTrafficResetMode: subscriptionPlans.trafficResetMode,
     trafficAutoReset: users.trafficAutoReset,
     trafficResetDay: users.trafficResetDay,
   })
@@ -1323,7 +1377,7 @@ async function alignSubscriptionTrafficCycles(
       continue;
     }
     const expiresAt = validDate(row.expiresAt);
-    const nextTrafficResetAt = subscriptionTrafficLimit(row) > 0
+    const nextTrafficResetAt = subscriptionTrafficLimit(row) > 0 && !usesOneTimeTraffic(row)
       ? row.trafficAutoReset
         ? nextConfiguredSubscriptionTrafficReset(row, row, reference, expiresAt)
         : nextAnchoredSubscriptionTrafficReset(row.startedAt, reference, expiresAt)
@@ -1357,6 +1411,65 @@ async function expireTrafficAddonsForSubscriptionIds(subscriptionIds: number[]) 
     inArray(userTrafficAddons.subscriptionId, ids),
   ));
   return Array.from(new Set((rows as any[]).map((row: any) => Number(row.userId)).filter((id: number) => id > 0)));
+}
+
+async function tryAutoRenewDueSubscription(userId: number, subscriptionId: number, now: Date, renewalDeadlineSec: number) {
+  const db = await getDb();
+  if (!db) return false;
+  const rows = await db.select({
+    id: userSubscriptions.id,
+    userId: userSubscriptions.userId,
+    planId: userSubscriptions.planId,
+    status: userSubscriptions.status,
+    source: userSubscriptions.source,
+    allowSelfRenew: userSubscriptions.allowSelfRenew,
+    autoRenew: userSubscriptions.autoRenew,
+    planSnapshot: userSubscriptions.planSnapshot,
+    expiresAt: userSubscriptions.expiresAt,
+    startedAt: userSubscriptions.startedAt,
+  }).from(userSubscriptions).where(and(
+    eq(userSubscriptions.id, subscriptionId),
+    eq(userSubscriptions.userId, userId),
+    eq(userSubscriptions.status, "active"),
+    eq(userSubscriptions.autoRenew, true),
+    isNotNull(userSubscriptions.expiresAt),
+    sql`${userSubscriptions.expiresAt} <= ${renewalDeadlineSec}`,
+  )).limit(1);
+  const subscription = rows[0] as any;
+  if (!subscription) return false;
+  const plan = await getSubscriptionPlanById(Number(subscription.planId));
+  if (!plan?.allowAutoRenew || !isUserRenewableSubscriptionSource(subscription.source, Boolean(subscription.allowSelfRenew), planAllowsSubscriberRenewal(plan))) return false;
+  const savedDurationDays = Number(parsePlanSnapshot(subscription.planSnapshot)?.billingDurationDays || 0);
+  const durationDays = Math.max(1, Math.floor(savedDurationDays || Number(plan.durationDays) || 30));
+  const renewalPlan = planWithSubscriptionTerms(plan as any, subscription);
+  const totals = planCyclePurchaseTotals(renewalPlan as any, 1, durationDays);
+  const balance = await getUserBalance(userId);
+  if (balance < totals.priceCents) return false;
+  if (totals.priceCents > 0) {
+    await addUserBalanceInTransaction(userId, -totals.priceCents, {
+      type: "purchase",
+      description: `自动续费套餐：${plan.name}`,
+    } as any);
+  }
+  const user = await getUserById(userId);
+  const snapshot = parsePlanSnapshot(subscription.planSnapshot) || buildPlanSnapshot(plan);
+  const previousExpiresAt = validDate(subscription.expiresAt);
+  const renewalStartedAt = previousExpiresAt && previousExpiresAt.getTime() > now.getTime() ? previousExpiresAt : now;
+  const expiresAt = addSubscriptionDays(renewalStartedAt, durationDays);
+  const nextTrafficResetAt = snapshot.trafficLimit > 0 && snapshot.trafficResetMode !== "one_time"
+    ? (user as any)?.trafficAutoReset
+      ? nextConfiguredSubscriptionTrafficReset(user as any, { startedAt: renewalStartedAt }, renewalStartedAt, expiresAt)
+      : nextBillingMonthlyTrafficReset(renewalStartedAt, expiresAt)
+    : null;
+  await updateUserSubscription(subscriptionId, {
+    status: "active",
+    expiresAt,
+    nextTrafficResetAt,
+    planSnapshot: JSON.stringify({ ...snapshot, billingDurationDays: durationDays }),
+  } as any);
+  await updateActiveTrafficAddonCycleEnd(subscriptionId, nextTrafficResetAt, expiresAt);
+  if (snapshot.trafficLimit > 0 && snapshot.trafficResetMode === "one_time") await resetUserTraffic(userId);
+  return true;
 }
 
 async function expireTrafficAddonsForSubscriptionCycles(
@@ -1580,9 +1693,10 @@ export async function updateUserSubscriptionTerms(id: number, changes: Subscript
       patch.portRangeStart = block.start;
       patch.portRangeEnd = block.end;
     }
-    if (active && (snapshot.trafficLimit > 0) !== (current.trafficLimit > 0)) {
+    if (active && ((snapshot.trafficLimit > 0) !== (current.trafficLimit > 0)
+      || snapshot.trafficResetMode !== current.trafficResetMode)) {
       const user = await getUserById(userId);
-      patch.nextTrafficResetAt = snapshot.trafficLimit === 0 ? null
+      patch.nextTrafficResetAt = snapshot.trafficLimit === 0 || snapshot.trafficResetMode === "one_time" ? null
         : user?.trafficAutoReset ? nextConfiguredSubscriptionTrafficReset(user, subscription, now, expiresAt)
         : nextBillingMonthlyTrafficReset(now, expiresAt);
     }
@@ -1611,7 +1725,7 @@ async function setUserSubscriptionExpiresAtUnlocked(id: number, expiresAt: Date 
   const user = await getUserById(Number(subscription.userId));
   const subscriptionSnapshot = parsePlanSnapshot((subscription as any).planSnapshot);
   const subscriptionTrafficLimit = Number(subscriptionSnapshot?.trafficLimit ?? plan?.trafficLimit ?? 0);
-  if (subscriptionTrafficLimit > 0 && !expired) {
+  if (subscriptionTrafficLimit > 0 && !expired && subscriptionTrafficResetMode({ planSnapshot: subscription.planSnapshot, trafficResetMode: plan?.trafficResetMode }) !== "one_time") {
     if ((user as any)?.trafficAutoReset) {
       nextTrafficResetAt = nextConfiguredSubscriptionTrafficReset(user as any, subscription, now, nextExpiresAt);
     } else if (
@@ -1674,7 +1788,7 @@ async function extendUserSubscriptionUnlocked(id: number, days: number) {
   const user = await getUserById(Number(subscription.userId));
   const subscriptionSnapshot = parsePlanSnapshot((subscription as any).planSnapshot);
   const subscriptionTrafficLimit = Number(subscriptionSnapshot?.trafficLimit ?? plan?.trafficLimit ?? 0);
-  if (subscriptionTrafficLimit > 0) {
+  if (subscriptionTrafficLimit > 0 && subscriptionTrafficResetMode({ planSnapshot: subscription.planSnapshot, trafficResetMode: plan?.trafficResetMode }) !== "one_time") {
     if ((user as any)?.trafficAutoReset) {
       nextTrafficResetAt = nextConfiguredSubscriptionTrafficReset(user as any, subscription, now, expiresAt);
     } else if (!nextTrafficResetAt || !Number.isFinite(nextTrafficResetAt.getTime()) || nextTrafficResetAt.getTime() <= now.getTime()) {
@@ -1706,13 +1820,26 @@ export async function expireUserSubscriptions() {
   if (!db) return 0;
   const now = nowDate();
   const nowSec = Math.floor(now.getTime() / 1000);
-  const [subscriptionCandidates, addonCandidates] = await Promise.all([
+  // Renew shortly before the boundary so normal scheduler jitter does not
+  // leave an automatically renewing subscription temporarily expired.
+  const renewalDeadlineSec = nowSec + 120;
+  const [subscriptionCandidates, autoRenewCandidates, addonCandidates] = await Promise.all([
     db.select({ userId: userSubscriptions.userId })
       .from(userSubscriptions)
       .where(and(
         eq(userSubscriptions.status, "active"),
         isNotNull(userSubscriptions.expiresAt),
         sql`${userSubscriptions.expiresAt} <= ${nowSec}`,
+      )),
+    db.select({ userId: userSubscriptions.userId })
+      .from(userSubscriptions)
+      .innerJoin(subscriptionPlans, eq(userSubscriptions.planId, subscriptionPlans.id))
+      .where(and(
+        eq(userSubscriptions.status, "active"),
+        eq(userSubscriptions.autoRenew, true),
+        eq(subscriptionPlans.allowAutoRenew, true),
+        isNotNull(userSubscriptions.expiresAt),
+        sql`${userSubscriptions.expiresAt} <= ${renewalDeadlineSec}`,
       )),
     db.select({ userId: userTrafficAddons.userId })
       .from(userTrafficAddons)
@@ -1734,6 +1861,7 @@ export async function expireUserSubscriptions() {
   ]);
   const userIds = Array.from(new Set([
     ...(subscriptionCandidates as any[]).map((row) => Number(row.userId || 0)),
+    ...(autoRenewCandidates as any[]).map((row) => Number(row.userId || 0)),
     ...(addonCandidates as any[]).map((row) => Number(row.userId || 0)),
   ].filter((userId) => userId > 0)));
   const addonCandidateUserIds = new Set(
@@ -1750,7 +1878,26 @@ export async function expireUserSubscriptions() {
         if (!txDb) throw new Error("Database not available");
         const rules = await getForwardRulesForUserSync(userId);
         const userBeforeSync = await getUserById(userId);
-        const dueRows = await txDb.select({ id: userSubscriptions.id })
+        const autoRenewRows = await txDb.select({ id: userSubscriptions.id })
+          .from(userSubscriptions)
+          .innerJoin(subscriptionPlans, eq(userSubscriptions.planId, subscriptionPlans.id))
+          .where(and(
+            eq(userSubscriptions.userId, userId),
+            eq(userSubscriptions.status, "active"),
+            eq(userSubscriptions.autoRenew, true),
+            eq(subscriptionPlans.allowAutoRenew, true),
+            isNotNull(userSubscriptions.expiresAt),
+            sql`${userSubscriptions.expiresAt} <= ${renewalDeadlineSec}`,
+          ));
+        let autoRenewed = false;
+        for (const row of autoRenewRows as any[]) {
+          autoRenewed = await tryAutoRenewDueSubscription(userId, Number(row.id), now, renewalDeadlineSec) || autoRenewed;
+        }
+        const dueRows = await txDb.select({
+          id: userSubscriptions.id,
+          expiresAt: userSubscriptions.expiresAt,
+          planSnapshot: userSubscriptions.planSnapshot,
+        })
           .from(userSubscriptions)
           .where(and(
             eq(userSubscriptions.userId, userId),
@@ -1759,6 +1906,7 @@ export async function expireUserSubscriptions() {
             sql`${userSubscriptions.expiresAt} <= ${nowSec}`,
           ));
         const expiredSubscriptionIds: number[] = [];
+        let expiredOneTimeTraffic = false;
         for (const row of dueRows as any[]) {
           const id = Number(row.id || 0);
           if (id <= 0) continue;
@@ -1772,7 +1920,17 @@ export async function expireUserSubscriptions() {
                AND ${quoteDbIdentifier("expiresAt")} <= ?`,
             [nowSec, id, userId, nowSec],
           );
-          if (rawAffectedRows(result) > 0) expiredSubscriptionIds.push(id);
+          if (rawAffectedRows(result) > 0) {
+            expiredSubscriptionIds.push(id);
+            if (usesOneTimeTraffic(row)) expiredOneTimeTraffic = true;
+          }
+        }
+
+        // A one-time package owns the traffic accumulated during its validity
+        // period. Once that period ends, start the next package from zero.
+        if (expiredOneTimeTraffic) {
+          const remaining = await getActiveUserSubscriptions(userId);
+          if (!remaining.some((item: any) => usesOneTimeTraffic(item))) await resetUserTraffic(userId);
         }
 
         await expireDueTrafficAddons(userId);
@@ -1789,7 +1947,7 @@ export async function expireUserSubscriptions() {
           // it gates and removes rules that belonged only to the expired
           // subscription. Add-on expiry can also cross the traffic limit and
           // therefore needs the same runtime refresh.
-          shouldRefreshRuntime: expiredSubscriptionIds.length > 0 || addonCandidateUserIds.has(userId),
+          shouldRefreshRuntime: expiredSubscriptionIds.length > 0 || autoRenewed || addonCandidateUserIds.has(userId),
           shouldResetRuntime: active.length === 0 || accessBecameDisabled,
         };
       });
@@ -1924,6 +2082,12 @@ function latestExpiresAtValue(sources: Array<{ active: boolean; value: unknown }
 }
 
 export function mergeManualAndPlanLimits(user: any, planLimits: any) {
+  // A manual administrator pause is an explicit deny that must remain in
+  // force while plans are bought, renewed, or re-synchronised.  Keep this
+  // guard here as well as in the entitlement synchroniser because callers
+  // use the merged limits directly when deciding whether to recover rules.
+  const manuallyPaused = user?.role !== "admin"
+    && normalizeForwardAccessPauseReason(user?.forwardAccessPauseReason) === "manual";
   const manualCanAddRules = !!user?.manualCanAddRules;
   const planCanAddRules = !!planLimits?.canAddRules;
   const manualAllowForwardXTunnel = !!user?.manualAllowForwardXTunnel;
@@ -1947,8 +2111,8 @@ export function mergeManualAndPlanLimits(user: any, planLimits: any) {
     { active: manualDefaultActive || manualTrafficLimit > 0, value: manualTrafficLimit },
   ]);
   return {
-    canAddRules: manualCanAddRules || planCanAddRules,
-    allowForwardXTunnel: manualAllowForwardXTunnel || planAllowForwardXTunnel,
+    canAddRules: !manuallyPaused && (manualCanAddRules || planCanAddRules),
+    allowForwardXTunnel: !manuallyPaused && (manualAllowForwardXTunnel || planAllowForwardXTunnel),
     maxPorts: mergeLimitValue([
       { active: planCanAddRules, value: planLimits?.maxPorts },
       { active: manualDefaultActive || manualMaxPorts > 0, value: manualMaxPorts },
@@ -2340,6 +2504,12 @@ export async function repairSubscriptionBillingStateOnce() {
 async function rechargeSubscriptionTrafficCyclesForUserUnlocked(userId: number, now: Date) {
   const db = await getDb();
   if (!db) return { resetCount: 0, settled: false };
+  // `users.trafficUsed` is an account-level counter. A periodic subscription
+  // must not clear usage that is currently being consumed by a live one-time
+  // subscription. The one-time subscription expiry path clears the shared
+  // counter once the last one-time allowance ends.
+  const activeSubscriptionsBeforeCycle = await getActiveUserSubscriptions(userId);
+  const preserveSharedUsage = activeSubscriptionsBeforeCycle.some((row: any) => usesOneTimeTraffic(row));
   await alignSubscriptionTrafficCycles(now, { userId, preserveDue: true });
   const nowSec = Math.floor(now.getTime() / 1000);
   const due = await db.select({
@@ -2384,7 +2554,9 @@ async function rechargeSubscriptionTrafficCyclesForUserUnlocked(userId: number, 
     dueBoundary = Math.max(dueBoundary, subscriptionDueBoundary);
   }
   if (cycleUpdates.length === 0) return { resetCount: 0, settled: false };
-  const reset = await resetUserTrafficForCycle(userId, new Date(dueBoundary), now);
+  const reset = preserveSharedUsage
+    ? false
+    : await resetUserTrafficForCycle(userId, new Date(dueBoundary), now);
   await expireTrafficAddonsForSubscriptionCycles(cycleUpdates);
   for (const cycle of cycleUpdates) {
     await updateUserSubscription(cycle.id, {
@@ -2631,7 +2803,7 @@ function planAllowsSubscriberRenewal(plan: { isStoreVisible: boolean | null; all
 type StoreRenewalSubscription = {
   id: number; planId: number | null; source: string; allowSelfRenew: boolean | number;
   status: string; expiresAt: Date | null; planSnapshot: string | null;
-  allowNewPurchase: boolean | null; isStoreVisible: boolean | null;
+  allowNewPurchase: boolean | null; isStoreVisible: boolean | null; trafficResetMode?: string | null;
 };
 
 export async function listStoreRenewalSubscriptions(userId: number): Promise<StoreRenewalSubscription[]> {
@@ -2642,6 +2814,7 @@ export async function listStoreRenewalSubscriptions(userId: number): Promise<Sto
     source: userSubscriptions.source, allowSelfRenew: userSubscriptions.allowSelfRenew,
     status: userSubscriptions.status, expiresAt: userSubscriptions.expiresAt, planSnapshot: userSubscriptions.planSnapshot,
     allowNewPurchase: subscriptionPlans.allowNewPurchase, isStoreVisible: subscriptionPlans.isStoreVisible,
+    trafficResetMode: subscriptionPlans.trafficResetMode,
   }).from(userSubscriptions).leftJoin(subscriptionPlans, eq(userSubscriptions.planId, subscriptionPlans.id)).where(and(
     eq(userSubscriptions.userId, userId),
     inArray(userSubscriptions.status, ["active", "expired"]),
@@ -2720,11 +2893,16 @@ async function applySubscriptionToUserUnlocked(
   const hadActiveSubscription = activeSubscriptions.length > 0;
   // Store purchases renew the same plan. Administrative assignments and
   // redemption grants continue to create independent subscriptions.
-  const automaticTarget = !targetSubscriptionId && isUserRenewableSubscriptionSource(source)
+  const oneTimePlan = Number(plan.trafficLimit || 0) > 0 && normalizePlanTrafficResetMode(plan.trafficResetMode) === "one_time";
+  const automaticTarget = !oneTimePlan && !targetSubscriptionId && isUserRenewableSubscriptionSource(source)
     ? await getStoreRenewalSubscription(userId, planId) : null;
   const renewalId = targetSubscriptionId || automaticTarget?.id;
   let sameActiveSubscription = renewalId
     ? await getUserSubscriptionById(Number(renewalId))
+    : null;
+  const oneTimeTopUpSubscription = oneTimePlan && sameActiveSubscription?.status === "active"
+    && (!sameActiveSubscription.expiresAt || new Date(sameActiveSubscription.expiresAt).getTime() > now.getTime())
+    ? sameActiveSubscription
     : null;
   if (renewalId) {
     if (!sameActiveSubscription || Number(sameActiveSubscription.userId) !== Number(userId)) {
@@ -2748,6 +2926,46 @@ async function applySubscriptionToUserUnlocked(
   }
   if (sameActiveSubscription) {
     const snapshot = buildPlanSnapshot(plan, parsePlanSnapshot(sameActiveSubscription.planSnapshot)?.customTerms);
+    if (oneTimeTopUpSubscription) {
+      const purchasedUnits = Math.max(1, Math.floor(Number(paymentOrder?.planQuantity
+        ?? (overrideDurationDays && Number(plan.durationDays) > 0
+          ? Number(overrideDurationDays) / Number(plan.durationDays)
+          : 1)) || 1));
+      const topUpBytes = Math.max(0, Math.floor(Number(plan.trafficLimit || 0) * purchasedUnits));
+      if (topUpBytes > 0) {
+        await insertAndGetId("user_traffic_addons", {
+          userId,
+          subscriptionId: oneTimeTopUpSubscription.id,
+          planId,
+          trafficBytes: topUpBytes,
+          priceCents: 0,
+          source: "plan_purchase",
+          status: "active",
+          expiresAt: oneTimeTopUpSubscription.expiresAt,
+          cycleResetAt: oneTimeTopUpSubscription.expiresAt,
+          createdAt: now,
+          updatedAt: now,
+        } as any);
+        if (paymentOrder?.stockReserved) {
+          await releasePlanStock(planId);
+          await updatePaymentOrder(paymentOrderNo!, { stockReserved: false });
+        }
+        await syncUserSubscriptionEntitlements(userId);
+        return {
+          subscriptionId: Number(oneTimeTopUpSubscription.id),
+          portRangeStart: oneTimeTopUpSubscription.portRangeStart,
+          portRangeEnd: oneTimeTopUpSubscription.portRangeEnd,
+          expiresAt: oneTimeTopUpSubscription.expiresAt,
+          extended: false,
+        };
+      }
+    }
+    // A one-time package starts with a fresh allowance whenever it is bought
+    // again. The account-level counter is shared by all active subscriptions,
+    // so clearing it here also makes an exhausted package usable immediately.
+    if (snapshot.trafficLimit > 0 && snapshot.trafficResetMode === "one_time") {
+      await resetUserTraffic(userId);
+    }
     // An order placed before another purchase completed may still hold a new
     // subscription's stock reservation. It now renews, so release that slot.
     if (paymentOrder?.stockReserved) {
@@ -2767,7 +2985,7 @@ async function applySubscriptionToUserUnlocked(
     let nextTrafficResetAt = existingNextTrafficResetAt && Number.isFinite(existingNextTrafficResetAt.getTime())
       ? existingNextTrafficResetAt
       : null;
-    if (snapshot.trafficLimit > 0) {
+    if (snapshot.trafficLimit > 0 && snapshot.trafficResetMode !== "one_time") {
       if ((user as any)?.trafficAutoReset) {
         nextTrafficResetAt = nextConfiguredSubscriptionTrafficReset(user as any, sameActiveSubscription, now, expiresAt);
       } else if (!nextTrafficResetAt || !Number.isFinite(nextTrafficResetAt.getTime()) || nextTrafficResetAt.getTime() <= now.getTime()) {
@@ -2788,7 +3006,7 @@ async function applySubscriptionToUserUnlocked(
       status: "active",
       expiresAt,
       nextTrafficResetAt,
-      planSnapshot: JSON.stringify(snapshot),
+      planSnapshot: JSON.stringify({ ...snapshot, billingDurationDays: durationDays > 0 ? Math.floor(durationDays) : null }),
     } as any;
     if (paymentOrderNo) {
       (updateData as any).paymentOrderNo = paymentOrderNo;
@@ -2825,7 +3043,7 @@ async function applySubscriptionToUserUnlocked(
   const block = await findAvailableSubscriptionPortBlock(Number(plan.portCount), hostIds, tunnelIds, forwardGroupIds);
   if (!block) throw new Error("套餐可用端口不足，无法分配连续端口段");
   const expiresAt = durationDays > 0 ? addSubscriptionDays(now, durationDays) : null;
-  const nextTrafficResetAt = Number(plan.trafficLimit || 0) > 0
+  const nextTrafficResetAt = Number(plan.trafficLimit || 0) > 0 && normalizePlanTrafficResetMode(plan.trafficResetMode) !== "one_time"
     ? (user as any)?.trafficAutoReset
       ? nextConfiguredSubscriptionTrafficReset(user as any, { startedAt: now }, now, expiresAt)
       : nextBillingMonthlyTrafficReset(now, expiresAt)
@@ -2837,7 +3055,7 @@ async function applySubscriptionToUserUnlocked(
     source,
     allowSelfRenew: source === "admin" ? Boolean(allowSelfRenew) : false,
     paymentOrderNo: paymentOrderNo ?? null,
-    planSnapshot: JSON.stringify(buildPlanSnapshot(plan)),
+    planSnapshot: JSON.stringify({ ...buildPlanSnapshot(plan), billingDurationDays: durationDays > 0 ? Math.floor(durationDays) : null }),
     portRangeStart: block.start,
     portRangeEnd: block.end,
     nextTrafficResetAt,

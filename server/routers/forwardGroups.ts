@@ -1,3 +1,4 @@
+import { isValidTargetHost } from "../../shared/ruleTarget";
 import { z } from "zod";
 import { adminProcedure, protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
@@ -28,7 +29,7 @@ import {
 const failoverStrategySchema = z.enum(["fallback", "round_robin", "random", "ip_hash"]);
 const exitGroupStrategySchema = z.enum(EXIT_GROUP_STRATEGIES);
 const failoverTargetSchema = z.object({
-  targetIp: z.string().min(1).max(253),
+  targetIp: z.string().trim().min(1).max(253).refine(isValidTargetHost, "请输入有效的 IP 地址或域名"),
   targetPort: z.number().int().min(1).max(65535),
 });
 

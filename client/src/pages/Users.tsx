@@ -567,6 +567,7 @@ function UsersContent() {
         canAddRules: variables.enabled,
         manualCanAddRules: variables.enabled,
         manualAllowForwardXTunnel: variables.enabled,
+        forwardAccessPauseReason: variables.enabled ? null : "manual",
       });
       return { previousUsers };
     },
@@ -575,6 +576,7 @@ function UsersContent() {
         canAddRules: variables.enabled,
         manualCanAddRules: variables.enabled,
         manualAllowForwardXTunnel: variables.enabled,
+        forwardAccessPauseReason: variables.enabled ? null : "manual",
       });
       utils.rules.list.invalidate();
       toast.success(variables.enabled ? translateText("用户转发已开启") : translateText("用户转发已关闭"));
@@ -2101,7 +2103,7 @@ function UsersContent() {
                 maxLength={4000}
                 onChange={(e) => setEmailContent(e.target.value)}
                 placeholder={translateText("请输入邮件内容")}
-                className="flex min-h-40 w-full rounded-md border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                className="flex min-h-40 w-full rounded-md border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/25"
               />
               <p className="text-right text-xs text-muted-foreground">{emailContent.length}/4000</p>
             </div>

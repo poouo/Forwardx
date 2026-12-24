@@ -60,6 +60,9 @@ try {
   assert.equal((await getAgentAuthHostIdentity(token))?.agentInstallationId, first);
   assert.equal((await registerBatch("d".repeat(64), "203.0.113.20")).hostId, 2);
   assert.equal((await registerBatch("e".repeat(64), "203.0.113.21")).hostId, 3);
+  // A batch token must never fall back to another host when the installation
+  // identity is missing or unknown.
+  assert.equal((await post("/api/agent/presence", "f".repeat(64), {}, batchToken, 401)).error, "Invalid token");
   assert.equal((await post("/api/agent/register", "f".repeat(64), { token: batchToken, ip: "203.0.113.22", ipv4: "203.0.113.22", agentVersion: "2.2.201" }, batchToken, 409)).error, "Batch registration limit reached or token expired");
   assert.equal((await queryRaw('SELECT COUNT(*) AS total FROM "hosts" WHERE "agentToken" = ?', [batchToken]))[0].total, 2);
   assert.equal((await getAgentAuthHostIdentity(batchToken, { installationId: "e".repeat(64) }))?.id, 3);

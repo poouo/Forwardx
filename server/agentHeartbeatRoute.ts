@@ -1,3 +1,5 @@
+import { isValidTargetHost } from "../shared/ruleTarget";
+import { receiveNginxIssues } from "./nginxTargetIssues";
 import { Router, Request, Response } from "express";
 import { isDatabaseBusyError } from "./databaseHealthState";
 import { SERVICE_BUSY_MESSAGE } from "../shared/databaseHealth";
@@ -102,6 +104,7 @@ import {
   buildForwardXWireGuardPlans,
   forwardXWireGuardMTU,
   isForwardXWireGuardV2,
+  isForwardXUDPOptimizedV2,
   requiredForwardXWireGuardAgentVersion,
   type ForwardXWireGuardNodePlan,
 } from "./forwardXWireGuard";
@@ -1003,7 +1006,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         .filter((value: string) => !!value && isIP(value))
         .sort();
       const nextIp = nextIps[0];
-      if (name && nextIp) dnsChangedIpByHost.set(name, nextIp);
+      if (scope !== "nginx-upstream" && name && nextIp) dnsChangedIpByHost.set(name, nextIp);
       if (scope) {
         const key = `${scope}:${Number.isFinite(refId) && refId > 0 ? refId : 0}`;
         dnsChangedScopes.add(key);
@@ -1220,9 +1223,10 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     const pluginInventorySignature = agentPluginInventorySignature(reportedPluginInventoryForFastPath);
     const mimicEnvironmentSignature = stableStateSignature(mimicEnvironment || null);
     const panelMigrationForFastPath = await getPanelMigrationAgentDirective(Number(host.id));
+    const verifyNginxIssues = receiveNginxIssues(host.id, req.body?.nginxTargetIssues);
     const stablePlan = agentStableHeartbeatPlanCache.match(host.id, {
       forceReconcile,
-      hasBlockingWork: (nextFamilyRefresh.get(host.id)??Infinity)<=Date.now() || !!(host as any).agentUpgradeRequested || (confirmingUpgrade) || (!!previousHost.agentRecoveryStartedAt && !previousHost.agentRecoveryCompletedAt)
+      hasBlockingWork: !!verifyNginxIssues || (nextFamilyRefresh.get(host.id)??Infinity)<=Date.now() || !!(host as any).agentUpgradeRequested || (confirmingUpgrade) || (!!previousHost.agentRecoveryStartedAt && !previousHost.agentRecoveryCompletedAt)
         || !!panelMigrationForFastPath
         || hasHostTcpingRequest(host.id)
         || hasQueuedLookingGlassAgentTasks(host.id)
@@ -1415,6 +1419,13 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
      */
     const gostServiceName = RUNTIME_SERVICE_NAME;
     const agentHostRules = rules as any[];
+    const tunnelById = new Map((hostTunnels as any[]).map((t: any) => [t.id, t]));
+    // Leave unrestricted Nginx names to the node that actually connects.
+    // Chain members still need the panel's hop resolution for change detection.
+    const nginxResolvesTarget = (rule: any) => !rule.targetFamily && (
+      (rule.forwardType === "nginx" && !rule.forwardGroupId)
+      || (rule.forwardType === "gost" && isNginxTunnelMode(tunnelById.get(rule.tunnelId)))
+    );
     // DNS 预解析：将域名转换为 IP，缓存中比较检测变更
     const dnsChangedRuleIds = new Set<number>();
     const dnsPreviousIpByRuleId = new Map<number, string>();
@@ -1422,7 +1433,13 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     const familyErrors=new Set<number>();
     const resolvedHostRuleTargets = await mapWithConcurrency(agentHostRules as any[], 32, async (rule: any) => {
       if (!rule.targetIp) return null;
-      addDnsWatch(dnsWatches, rule.targetIp, "forward-rule-target", Number(rule.id));
+      if (rule.forwardType === "nginx" && !rule.targetFamily) {
+        if (isValidTargetHost(rule.targetIp) && runtimeBool(rule.isEnabled) && !runtimeBool(rule.pendingDelete)) {
+          addDnsWatch(dnsWatches, rule.targetIp, "nginx-upstream");
+        }
+      } else if (!nginxResolvesTarget(rule)) {
+        addDnsWatch(dnsWatches, rule.targetIp, "forward-rule-target", Number(rule.id));
+      }
       const rawTargetIp = String(rule.targetIp || "").trim();
       const previous = resolvedIpCache.get(Number(rule.id));
       if ((rule.listenFamily || rule.targetFamily) && runtimeBool(rule.isEnabled) && !runtimeBool(rule.pendingDelete)) {
@@ -1460,6 +1477,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
           return null;
         }
       }
+      if (nginxResolvesTarget(rule)) return null;
       const forcedResolved = dnsChangedIpByHost.get(rawTargetIp.toLowerCase());
       const resolved = forcedResolved || await resolveTargetIpCached(Number(rule.id), rawTargetIp,!!previous?.family);
       return { rule, rawTargetIp, previous, forcedResolved, resolved };
@@ -1708,7 +1726,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       if(scoped && (scoped.targetFamily || scoped.listenFamily)){
         rule.isEnabled=scoped.isEnabled;rule.targetIp=scoped.targetIp;rule._originalTargetIp=scoped._originalTargetIp;return;
       }
-      if (!rule || !rule.targetIp) return;
+      if (!rule || !rule.targetIp || nginxResolvesTarget(rule)) return;
       if (!(rule as any)._originalTargetIp) {
         (rule as any)._originalTargetIp = rule.targetIp;
       }
@@ -1720,7 +1738,6 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       rule.targetIp = resolved;
     };
     await mapWithConcurrency(agentAllRules as any[], 32, (rule: any) => hydrateRuntimeTarget(rule));
-    const tunnelById = new Map((hostTunnels as any[]).map((t: any) => [t.id, t]));
     const tunnelIds = Array.from(new Set((hostTunnels as any[])
       .map((tunnel: any) => Number(tunnel?.id || 0))
       .filter((id: number) => id > 0)));
@@ -2515,8 +2532,11 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         return null;
       }
     };
-    const applyForwardXTransport = (fxpSpec: any, tunnel: any) =>
-      applyForwardXTransportSpec(fxpSpec, tunnel, () => getCurrentHostForwardXWireGuardPlan(tunnel));
+    const applyForwardXTransport = async (fxpSpec: any, tunnel: any) => {
+      if (isForwardXUDPOptimizedV2(tunnel) &&
+          !isAgentVersionAtLeast(effectiveAgentVersion, requiredForwardXWireGuardAgentVersion(tunnel.wireguardVariant))) return null;
+      return applyForwardXTransportSpec(fxpSpec, tunnel, () => getCurrentHostForwardXWireGuardPlan(tunnel));
+    };
     const tunnelRuleExitMappings = (rule: any) => {
       const rows = tunnelExitRowsByRuleId.get(Number(rule?.id || 0)) || [];
       return rows
@@ -2591,7 +2611,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       return endpoints;
     };
     const isCurrentHostTunnelExitForRule = (rule: any, tunnel: any) => {
-      if (!tunnel || (!isGostTunnelMode(tunnel) && !isNginxTunnelMode(tunnel))) return false;
+      if (!tunnel || (!isReverseTunnel(tunnel) && !isGostTunnelMode(tunnel) && !isNginxTunnelMode(tunnel))) return false;
       if (isReverseTunnel(tunnel)) return Number(tunnel.exitHostId) === Number(host.id);
       return tunnelExitEndpointsForRule(rule, tunnel).some((endpoint) => endpoint.exitHostId === Number(host.id));
     };
@@ -3071,6 +3091,24 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
           && isRuleProtocolEnabled(forwardProtocolSettings, r, tunnel)
           && isCurrentHostTunnelExitForRule(r, tunnel);
       });
+    for (const rule of nginxTunnelExitRules) {
+      const target = processTarget(rule);
+      if (isValidTargetHost(target)) addDnsWatch(dnsWatches, target, "nginx-upstream");
+    }
+    if (verifyNginxIssues) {
+      const exits = new Map(nginxTunnelExitRules.map(rule => [Number(rule.id), rule]));
+      const issues = verifyNginxIssues((id, entry) => {
+        const local = hostRulesById.get(id);
+        const rule = entry
+          ? (local?.tunnelId && isNginxTunnelMode(tunnelById.get(local.tunnelId)) ? local : undefined)
+          : (local?.forwardType === "nginx" ? local : exits.get(id));
+        if (!rule || !runtimeBool(rule.isEnabled) || runtimeBool(rule.pendingDelete)) return;
+        return { ...rule, targetIp: processTarget(rule) };
+      });
+      for (const issue of issues) {
+        appendPanelLog("warn", `[NginxRuntime] host=${host.id} rule=${issue.ruleId} target=${issue.target}:${issue.port} reason=${issue.reason}`);
+      }
+    }
     const gostTunnelNode = (
       name: string,
       addr: string,
@@ -3324,7 +3362,8 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     for (const tunnel of hostTunnels as any[]) {
       if (!isReverseTunnel(tunnel) || !isGostTunnelMode(tunnel) || !runtimeBool(tunnel.isEnabled)
         || !isTunnelProtocolEnabled(forwardProtocolSettings, tunnel)
-        || !tunnel.secret || !tunnel.reverseCertPem || !tunnel.reverseKeyPem) continue;
+        || !tunnel.secret
+        || (tunnel.mode !== "tcp" && (!tunnel.reverseCertPem || !tunnel.reverseKeyPem))) continue;
       const entry = Number(host.id) === Number(tunnel.entryHostId);
       const exit = Number(host.id) === Number(tunnel.exitHostId);
       if (!entry && !exit) continue;
@@ -3332,9 +3371,9 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       const addPem = (path: string, pem: string) => gostManagedConfigs.push({
         path, contentBase64: Buffer.from(pem, "utf8").toString("base64"), format: "text", mode: 0o600,
       });
-      addPem(files.certFile, tunnel.reverseCertPem);
+      if (tunnel.reverseCertPem) addPem(files.certFile, tunnel.reverseCertPem);
       if (entry) {
-        addPem(files.keyFile, tunnel.reverseKeyPem);
+        if (tunnel.reverseKeyPem) addPem(files.keyFile, tunnel.reverseKeyPem);
         gostServiceConfig.push(reverseGostListener(tunnel, files));
         const localEndpoint = endpointHostPort("127.0.0.1", tunnel.reverseListenPort);
         for (const rule of gostRules) {
@@ -3489,6 +3528,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       const clean = cleanEndpointHost(hostValue);
       const port = Number(portValue) || 0;
       if (!clean || port <= 0 || port > 65535) return "";
+      if (!isValidTargetHost(clean)) return "down";
       return isIpv6Literal(clean) ? `[${clean}]:${port}` : `${clean}:${port}`;
     };
     const nginxProtocolsForRule = (rule: any): Array<"tcp" | "udp"> => {
@@ -3508,7 +3548,9 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       else if (strategy === "ip_hash") lines.push("    hash $remote_addr consistent;");
       cleanEndpoints.forEach((endpoint, index) => {
         const backup = strategy === "fallback" && index > 0 ? " backup" : "";
-        lines.push(`    server ${endpoint.addr} max_fails=2 fail_timeout=10s${backup};`);
+        lines.push(endpoint.addr === "down"
+          ? `    server 127.0.0.1:1${backup} down;`
+          : `    server ${endpoint.addr} max_fails=2 fail_timeout=10s${backup};`);
       });
       lines.push("  }");
       return lines.join("\n");
@@ -3750,6 +3792,11 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
           validateCommand: `${shQuote(NGINX_BIN)} -p ${shQuote(NGINX_CONFIG_DIR)} -c {{path}} -t`,
           serviceName: NGINX_SERVICE_NAME,
         });
+        // Legacy Agents keep hostnames in nginx.conf, so its file hash
+        // alone cannot detect an upstream address change.
+        const refreshUpstream = dnsChangedFor("nginx-upstream", 0);
+        const forceReload = anyTunnelDnsRefresh(hostTunnels as any[])
+          || (refreshUpstream && !Array.isArray(req.body?.nginxTargetIssues));
         const nginxApplyCmd = [
           writeManagedServiceCmd(NGINX_SERVICE_NAME, [
             "[Unit]",
@@ -3768,7 +3815,8 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
             "WantedBy=multi-user.target",
             "",
           ].join("\n")),
-          ...(anyTunnelDnsRefresh(hostTunnels as any[]) ? [dnsRuntimeRefreshCmd("nginx"), `rm -f ${shQuote(`${NGINX_CONFIG_PATH}.sha256`)} 2>/dev/null || true`] : []),
+          ...(refreshUpstream || forceReload ? [dnsRuntimeRefreshCmd("nginx")] : []),
+          ...(forceReload ? [`rm -f ${shQuote(`${NGINX_CONFIG_PATH}.sha256`)} 2>/dev/null || true`] : []),
           reloadNginxIfConfigChangedCmd(),
         ].filter(Boolean).map((cmd) => `(${cmd})`).join(" && ");
         cmds.push(nginxApplyCmd);
@@ -4249,6 +4297,75 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         .filter((rule: any) => !runtimeBool(rule.isRunning))
         .map((rule: any) => Number(rule.tunnelId))
     );
+    // Reverse ForwardX uses one authenticated control listener on the public
+    // entry. Private exits dial out and are restricted to the exit-side rule
+    // targets carried in Entries. The ordinary V2 WireGuard path is kept
+    // separate because it already has a native reverse peer plan.
+    for (const tunnel of hostTunnels as any[]) {
+      if (!isReverseTunnel(tunnel) || !isForwardXTunnel(tunnel)
+        || (String(tunnel.forwardxVersion || "v1") === "v2" && !isForwardXUDPOptimizedV2(tunnel))) continue;
+      const isEntry = Number(tunnel.entryHostId) === Number(host.id);
+      const isExit = Number(tunnel.exitHostId) === Number(host.id);
+      if (!isEntry && !isExit) continue;
+      const transportEnabled = runtimeBool(tunnel.isEnabled) && isTunnelProtocolEnabled(forwardProtocolSettings, tunnel);
+      const ruleEntries = isEntry
+        ? gostRules.filter((rule: any) => Number(rule.tunnelId) === Number(tunnel.id))
+        : agentAllRules.filter((rule: any) => {
+          if (Number(rule?.tunnelId) !== Number(tunnel.id) || rule.forwardType !== "gost"
+            || runtimeBool(rule.pendingDelete) || !runtimeBool(rule.isEnabled)) return false;
+          return isCurrentHostTunnelExitForRule(rule, tunnel)
+            && isRuleProtocolEnabled(forwardProtocolSettings, rule, tunnel);
+        });
+      const fxpEntries = ruleEntries.map((rule: any) => ({
+        role: isEntry ? "entry" : "entry",
+        tunnelId: Number(tunnel.id),
+        ruleId: Number(rule.id),
+        listenPort: isEntry ? Number(rule.sourcePort) : 0,
+        protocol: String(rule.protocol || "both"),
+        targetIp: isEntry ? String(rule.targetIp || "") : processTarget(rule),
+        targetPort: Number(rule.targetPort || 0),
+        key: tunnelSecretSeed(tunnel),
+        reverse: true,
+      }));
+      if (isEntry && fxpEntries.length === 0) continue;
+      const baseSpec: any = isEntry ? {
+        role: "reverse-entry-group",
+        reverse: true,
+        tunnelId: Number(tunnel.id),
+        entries: fxpEntries,
+        key: tunnelSecretSeed(tunnel),
+        reverseConnectHost: String(tunnel.reverseConnectHost || defaultTunnelHostAddress(tunnel)),
+        reverseListenPort: Number(tunnel.reverseListenPort || 0),
+        maxConnections: Math.max(0, ...fxpEntries.map((item: any) => Number(ruleEntries.find((r: any) => Number(r.id) === item.ruleId)?.maxConnections || 0))),
+        panelUrl: resolveAgentAdvertisedPanelUrl(),
+      } : {
+        role: "reverse-exit",
+        reverse: true,
+        tunnelId: Number(tunnel.id),
+        ruleId: 0,
+        key: tunnelSecretSeed(tunnel),
+        reverseConnectHost: String(tunnel.reverseConnectHost || defaultTunnelHostAddress(tunnel)),
+        reverseConnectPort: Number(tunnel.reverseListenPort || 0),
+        entries: fxpEntries,
+        panelUrl: resolveAgentAdvertisedPanelUrl(),
+      };
+      const fxp = transportEnabled && fxpEntries.length > 0 ? await applyForwardXTransport(baseSpec, tunnel) : baseSpec;
+      if (!fxp) continue;
+      const ready = isTunnelRuntimeHostReady(Number(tunnel.id), Number(host.id));
+      if (transportEnabled && fxpEntries.length > 0) {
+        actions.push({
+          tunnelId: Number(tunnel.id), statusType: "tunnel", ruleId: 0, op: "apply",
+          forwardType: "forwardx", sourcePort: isEntry ? Number(tunnel.reverseListenPort || 0) : 0,
+          targetIp: "", targetPort: 0, protocol: "tcp", commands: [], fxp,
+        });
+      } else if ((!transportEnabled || fxpEntries.length === 0) && ready) {
+        actions.push({
+          tunnelId: Number(tunnel.id), statusType: "tunnel", ruleId: 0, op: "remove",
+          forwardType: "forwardx", sourcePort: isEntry ? Number(tunnel.reverseListenPort || 0) : 0,
+          targetIp: "", targetPort: 0, protocol: "tcp", commands: [], fxp,
+        });
+      }
+    }
     for (const tunnel of hostTunnels as any[]) {
       const isCurrentHostPrimaryExit = Number(tunnel.exitHostId) === Number(host.id);
       const currentHostExtraExitNode = (tunnelExitNodesByTunnelId.get(Number(tunnel.id)) || [])
@@ -4260,6 +4377,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       const runtimeFamily = tunnelRuntimeFamily(tunnel);
       if (!runtimeFamily) continue;
       if (runtimeFamily === "gost" && isReverseTunnel(tunnel)) continue;
+      if (runtimeFamily === "forwardx" && isReverseTunnel(tunnel)) continue;
       const fxpTunnel = runtimeFamily === "forwardx";
       const wireGuardV2 = fxpTunnel && isForwardXWireGuardV2(tunnel);
       const isCurrentHostSharedRuntimeExtraExit = !fxpTunnel && isCurrentHostExtraExit;
@@ -5672,7 +5790,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     }
 
     const dnsRuntimeChanged = dnsChangedReports.length > 0;
-    const gostRuntimeConfigChanged = actions.some((action) => actionMayAffectRuntimeFamily(action, SHARED_GOST_FORWARD_TYPES)) || dnsRuntimeChanged;
+    const gostRuntimeConfigChanged = actions.some((action) => actionMayAffectRuntimeFamily(action, SHARED_GOST_FORWARD_TYPES)) || dnsChangedReports.some((report: any) => report?.scope !== "nginx-upstream");
     const nginxRuntimeConfigChanged = actions.some((action) => actionMayAffectRuntimeFamily(action, SHARED_NGINX_FORWARD_TYPES)) || dnsRuntimeChanged;
     const reportedGostRuntimeServices = reportedRuntimeServices.filter((service: AgentLocalRuntimeServiceState) => {
       const name = String(service?.name || "").trim();

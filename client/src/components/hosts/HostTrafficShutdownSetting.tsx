@@ -21,7 +21,7 @@ export default function HostTrafficShutdownSetting(props: {
         <Label htmlFor={id} className="min-w-0 break-words text-sm font-medium">{t("流量耗尽关机")}</Label>
         <div className="col-span-2 row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 @min-[16rem]:col-span-1 @min-[16rem]:col-start-2 @min-[16rem]:row-start-1">
           <Label htmlFor={`${id}-threshold`} className="text-xs text-muted-foreground">{t("已用 ≥")}</Label>
-          <div className="flex h-8 w-16 shrink-0 overflow-hidden rounded-md border border-input bg-background focus-within:ring-2 focus-within:ring-ring">
+          <div className="flex h-8 w-16 shrink-0 overflow-hidden rounded-md border border-input bg-background focus-within:ring-1 focus-within:ring-primary/20">
             <Input id={`${id}-threshold`} aria-label={t("流量耗尽关机阈值")} className="h-8 min-w-0 rounded-none border-0 px-2 text-right focus-visible:ring-0" type="number" min={1} max={100} step={1} value={props.percent} disabled={!props.enabled} onChange={event => props.onPercentChange(Math.min(100, Math.max(1, Math.floor(Number(event.target.value) || 1))))} />
             <span className="flex shrink-0 items-center border-l border-border/60 bg-muted/50 px-1.5 text-sm text-muted-foreground">%</span>
           </div>

@@ -1,10 +1,10 @@
 import { and, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
-import { InsertUser, users, forwardRules, trafficBillingUsage, userSubscriptions, ruleGroups, ruleGroupMembers } from "../../drizzle/schema";
+import { InsertUser, users, forwardRules, trafficBillingUsage, userSubscriptions, subscriptionPlans, ruleGroups, ruleGroupMembers } from "../../drizzle/schema";
 import { executeRaw, getDatabaseKind, getDb, insertAndGetId, nowDate, queryRaw, quoteDbIdentifier, rawAffectedRows, withDatabaseTransaction } from "../dbRuntime";
 import { hashPassword, verifyPassword, verifyPasswordAgainstDummy } from "../password";
 import { getSessionKindField, type SessionKind } from "../session";
 import { revokeUserAuthSessions } from "./sessionRepository";
-import { boolLiteral } from "../dbCompat";
+import { boolLiteral, sqlBool } from "../dbCompat";
 import type { PasswordRecoveryChannel } from "../../shared/passwordRecovery";
 import { invalidateAgentAuthTokenCandidates } from "./tokenRepository";
 import {
@@ -399,7 +399,7 @@ export async function createUser(data: { username: string; password: string; nam
   });
 }
 
-/** 用户自行注册（默认 role=user, canAddRules=false） */
+/** 用户自行注册。新账户默认开放转发权限，管理员仍可随时手动暂停。 */
 export async function registerUser(data: { username: string; password: string; name?: string; email?: string; emailVerified?: boolean; emailVerifiedAt?: Date | null }) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
@@ -413,7 +413,10 @@ export async function registerUser(data: { username: string; password: string; n
     avatar: randomBuiltinAvatarValue(),
     role: "user",
     accountEnabled: true,
-    canAddRules: false,
+    canAddRules: true,
+    allowForwardXTunnel: true,
+    manualCanAddRules: true,
+    manualAllowForwardXTunnel: true,
   });
 }
 
@@ -1038,6 +1041,23 @@ export async function getUserTrafficSummaries() {
     expiresAt: users.expiresAt,
     trafficAutoReset: users.trafficAutoReset,
     trafficResetDay: users.trafficResetDay,
+    autoRenewEnabled: sql<boolean>`EXISTS (
+      SELECT 1 FROM ${userSubscriptions}
+      INNER JOIN ${subscriptionPlans} ON ${subscriptionPlans.id} = ${userSubscriptions.planId}
+      WHERE ${userSubscriptions.userId} = ${users.id}
+        AND ${userSubscriptions.status} = 'active'
+        AND ${userSubscriptions.autoRenew} = ${sqlBool(true)}
+        AND ${subscriptionPlans.allowAutoRenew} = ${sqlBool(true)}
+        AND (
+          ${userSubscriptions.source} IN ('payment', 'balance')
+          OR (${userSubscriptions.source} = 'admin' AND ${userSubscriptions.allowSelfRenew} = ${sqlBool(true)})
+          OR (
+            ${subscriptionPlans.isStoreVisible} = ${sqlBool(true)}
+            AND ${subscriptionPlans.allowNewPurchase} = ${sqlBool(false)}
+            AND ${userSubscriptions.source} IN ('admin', 'redeem')
+          )
+        )
+    )`,
     maxConnections: users.maxConnections,
     maxIPs: users.maxIPs,
     balanceCents: users.balanceCents,

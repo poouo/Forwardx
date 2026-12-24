@@ -1,3 +1,4 @@
+import { isValidTargetHost } from "../shared/ruleTarget";
 import * as db from "./db";
 import { botTransportContext, isDiscordBotContext } from "./botTransportContext";
 import { botAccounts } from "./botAccounts";
@@ -400,11 +401,10 @@ function manageForwardModeLabel(mode?: ManageForwardMode | null) {
   return mode === "tunnel" ? "隧道转发" : "端口转发";
 }
 
-const MANAGE_RULE_TARGET_HOST_RE = /^[a-zA-Z0-9]([a-zA-Z0-9\-_.]*[a-zA-Z0-9])?$|^[a-fA-F0-9:.]+$/;
 
 function isValidManageRuleTargetHost(value: unknown) {
   const host = String(value || "").trim();
-  return !!host && MANAGE_RULE_TARGET_HOST_RE.test(host);
+  return !!host && isValidTargetHost(host);
 }
 
 function pickManageRuleForwardType(actor: any, mode: ManageForwardMode) {

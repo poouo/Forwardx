@@ -55,6 +55,7 @@ func (packet *fxpUDPQueuedPacket) done() {
 type fxpUDPQueue struct {
 	mu          sync.Mutex
 	packets     []fxpUDPQueuedPacket
+	maxPackets  int
 	head        int
 	size        int
 	queuedBytes int
@@ -76,10 +77,11 @@ func newFXPUDPQueueWithBudget(maxPackets, maxBytes int, budget *fxpUDPQueueRuleB
 		maxBytes = 1
 	}
 	return &fxpUDPQueue{
-		packets:  make([]fxpUDPQueuedPacket, maxPackets),
-		maxBytes: maxBytes,
-		budget:   budget,
-		ready:    make(chan struct{}, 1),
+		packets:    make([]fxpUDPQueuedPacket, min(maxPackets, fxpUDPDirectQueueSize)),
+		maxPackets: maxPackets,
+		maxBytes:   maxBytes,
+		budget:     budget,
+		ready:      make(chan struct{}, 1),
 	}
 }
 
@@ -101,7 +103,7 @@ func (q *fxpUDPQueue) enqueue(payload []byte) bool {
 	releaseBytes := 0
 	remainingPackets := q.size
 	remainingBytes := q.queuedBytes
-	for remainingPackets > 0 && (remainingPackets >= len(q.packets) || remainingBytes+packetBytes > q.maxBytes) {
+	for remainingPackets > 0 && (remainingPackets >= q.maxPackets || remainingBytes+packetBytes > q.maxBytes) {
 		index := (q.head + dropCount) % len(q.packets)
 		bytes := len(q.packets[index].payload)
 		dropCount++
@@ -109,7 +111,7 @@ func (q *fxpUDPQueue) enqueue(payload []byte) bool {
 		remainingPackets--
 		remainingBytes -= bytes
 	}
-	if remainingPackets >= len(q.packets) || remainingBytes+packetBytes > q.maxBytes {
+	if remainingPackets >= q.maxPackets || remainingBytes+packetBytes > q.maxBytes {
 		return true
 	}
 	if q.budget != nil && !q.budget.replace(releaseBytes, packetBytes) {
@@ -117,6 +119,13 @@ func (q *fxpUDPQueue) enqueue(payload []byte) bool {
 	}
 	for i := 0; i < dropCount; i++ {
 		q.popOldestLocked(false)
+	}
+	// Allocate the optimized queue's burst capacity only on demand.
+	if q.size == len(q.packets) {
+		grown := make([]fxpUDPQueuedPacket, min(q.maxPackets, q.size*2))
+		copied := copy(grown, q.packets[q.head:])
+		copy(grown[copied:], q.packets[:q.head])
+		q.head, q.packets = 0, grown
 	}
 	index := (q.head + q.size) % len(q.packets)
 	q.packets[index] = packet

@@ -24,7 +24,7 @@ import (
 // No legacy connection is auto-detected or upgraded to a V3 transport.
 func validateTransportConfig(cfg config) error {
 	switch cfg.TransportVersion {
-	case "", "v1", "v2":
+	case "", "v1", "v2", "v2udp":
 		if cfg.V3Transport != "" || cfg.V3Host != "" || cfg.V3Path != "" || cfg.V3UserAgent != "" || cfg.V3ServerName != "" || cfg.V3Multiplex != nil {
 			return errors.New("V3 options require transportVersion v3")
 		}

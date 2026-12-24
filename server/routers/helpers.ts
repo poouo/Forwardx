@@ -1,3 +1,4 @@
+import { isReverseTunnel } from "../../shared/tunnelDirection";
 import * as db from "../db";
 import { groupBillingPolicy } from "../linkAccessView";
 import { pushAgentRefresh, requestHostTcping } from "../agentEvents";
@@ -133,7 +134,7 @@ export async function requireHostUseAccess(ctx: { user: { id: number; role: stri
 export async function requireTunnelUseOrTrafficBillingAccess(ctx: { user: { id: number; role: string } }, tunnelId: number) {
   const tunnel = await db.getTunnelById(tunnelId);
   if (!tunnel) throw new Error("隧道不存在");
-  if (ctx.user.role !== "admin" && tunnel.connectionDirection === "reverse") {
+  if (ctx.user.role !== "admin" && isReverseTunnel(tunnel)) {
     throw new Error("反向隧道仅管理员可用");
   }
   const isTrafficBillingResource = await requireTrafficBillingAccessIfConfigured(ctx, "tunnel", tunnel.id);

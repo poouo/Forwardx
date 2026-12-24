@@ -211,6 +211,11 @@ async function openOwnedAgentEventStream(input: {
         console.warn(`[HostStatus] Online notify failed host=${host.id}: ${error instanceof Error ? error.message : String(error)}`);
       });
     }
+  } else {
+    // A successful token-authenticated stream is enough to restore liveness.
+    // Do not wait for a version-bearing full heartbeat when the Agent is
+    // reconnecting after an address change or while migration is verifying.
+    await db.touchHostHeartbeat(host.id);
   }
 
   if (res.destroyed || res.writableEnded) return;

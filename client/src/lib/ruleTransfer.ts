@@ -1,3 +1,4 @@
+import { isValidTargetHost } from "@shared/ruleTarget";
 import { isAdminManagedRule } from "@shared/ruleLimits";
 import { t as translateText } from "@/i18n";
 import {
@@ -133,10 +134,7 @@ export function parseRuleTransferText(text: string): RuleTransferParseResult {
   return parseRuleTransferFile({ kind: RULE_TRANSFER_FILE_KIND, version: RULE_TRANSFER_FILE_VERSION, rules });
 }
 
-const targetHostSchema = z.string().trim().min(1).max(253).refine(
-  (value) => /^[a-zA-Z0-9]([a-zA-Z0-9\-_.]*[a-zA-Z0-9])?$|^[a-fA-F0-9:.]+$/.test(value),
-  "地址格式不正确",
-);
+const targetHostSchema = z.string().trim().min(1).max(253).refine(isValidTargetHost, "地址格式不正确");
 
 const failoverTargetSchema = z.object({
   targetIp: targetHostSchema,

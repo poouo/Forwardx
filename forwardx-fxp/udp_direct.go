@@ -22,8 +22,14 @@ const (
 	fxpUDPVersion    = byte(3)
 	fxpUDPTypeData   = byte(1)
 	fxpUDPTypeReturn = byte(2)
-	fxpUDPHeaderSize = 32
-	fxpUDPReplayBits = 64
+	// v2udp carries TCP streams through the same authenticated UDP socket.
+	// These packet types are kept separate from datagram forwarding so a
+	// stream packet can never be mistaken for a user UDP payload.
+	fxpUDPTypeStreamData  = byte(3)
+	fxpUDPTypeStreamAck   = byte(4)
+	fxpUDPTypeStreamClose = byte(5)
+	fxpUDPHeaderSize      = 32
+	fxpUDPReplayBits      = 64
 )
 
 type fxpUDPPacket struct {
@@ -110,6 +116,7 @@ type udpDirectEntrySession struct {
 	sendSequence    atomic.Uint64
 	returnReplay    udpReplayWindow
 	returnFragments udpFragmentReassembler
+	fec             *fecLink
 	dataSealer      *fxpUDPCodec
 	returnOpener    *fxpUDPCodec
 	remove          func(*udpDirectEntrySession)
@@ -133,6 +140,7 @@ type udpDirectExitSession struct {
 	sendSequence  atomic.Uint64
 	dataReplay    udpReplayWindow
 	dataFragments udpFragmentReassembler
+	fec           *fecLink
 	dataOpener    *fxpUDPCodec
 	returnSealer  *fxpUDPCodec
 	remove        func(*udpDirectExitSession)
@@ -160,6 +168,7 @@ type udpDirectRelaySession struct {
 	returnReplay           udpReplayWindow
 	dataFragments          udpFragmentReassembler
 	returnFragments        udpFragmentReassembler
+	upLink, downLink       *fecLink
 	upstreamDataOpener     *fxpUDPCodec
 	downstreamDataSealer   *fxpUDPCodec
 	downstreamReturnOpener *fxpUDPCodec
@@ -226,6 +235,26 @@ func serveEntryUDPDirect(conn *net.UDPConn, cfg config, selector *exitEndpointSe
 	policy := defaultFXPUDPSessionPolicy()
 	var sessionsMu sync.Mutex
 	var workerWG sync.WaitGroup
+	extras := fecExtraSockets(cfg, conn, &workerWG, func(id uint64, src *net.UDPAddr, wire []byte) {
+		sessionsMu.Lock()
+		session := sessionsByID[id]
+		if session != nil {
+			session.inFlight.Add(1)
+		}
+		sessionsMu.Unlock()
+		if session == nil {
+			return
+		}
+		defer session.inFlight.Add(-1)
+		if !udpAddrEqual(src, session.remoteAddr) {
+			return
+		}
+		packet, err := session.returnOpener.openPacket(wire)
+		if err == nil && packet.packetType == fxpUDPTypeReturn && packetMatchesConfig(packet, cfg) {
+			session.touch()
+			session.handleResponse(packet)
+		}
+	})
 	counter := &trafficCounter{}
 	stopReporting := startTrafficReporter(cfg, counter)
 	defer stopReporting()
@@ -297,6 +326,11 @@ func serveEntryUDPDirect(conn *net.UDPConn, cfg config, selector *exitEndpointSe
 			for _, session := range closing {
 				session.close()
 			}
+			for _, extra := range extras {
+				if extra != nil {
+					_ = extra.Close()
+				}
+			}
 			workerWG.Wait()
 			return err
 		}
@@ -355,6 +389,14 @@ func serveEntryUDPDirect(conn *net.UDPConn, cfg config, selector *exitEndpointSe
 				}
 				continue
 			}
+			for i, extra := range extras {
+				if created.fec != nil && i+1 < len(created.fec.paths.routes) {
+					created.fec.paths.routes[i+1] = fecPath{conn: extra, peer: created.remoteAddr}
+				}
+			}
+			if len(extras) > 0 {
+				created.fec.enableMultipath()
+			}
 			var closeCreated *udpDirectEntrySession
 			var admission fxpUDPAdmission
 			rejected := false
@@ -407,6 +449,19 @@ func serveEntryUDPDirect(conn *net.UDPConn, cfg config, selector *exitEndpointSe
 	}
 }
 
+func newDirectQueue(cfg config, budget *fxpUDPQueueRuleBudget) *fxpUDPQueue {
+	size := fxpUDPDirectQueueSize
+	maxBytes := fxpUDPQueueMaxBytes
+	if cfg.TransportVersion == "v2udp" {
+		// Absorb bursts released together by FEC and reordering. The
+		// original age limit and the shared process budget still bound
+		// latency and memory. Four MB is about 200 ms at 160 Mbit/s.
+		size = 4096
+		maxBytes = 4 << 20
+	}
+	return newFXPUDPQueueWithBudget(size, maxBytes, budget)
+}
+
 func newUDPDirectEntrySession(conn *net.UDPConn, clientAddr *net.UDPAddr, cfg config, selector *exitEndpointSelector, inLimiter, outLimiter *limiter, counter *trafficCounter, queueBudget *fxpUDPQueueRuleBudget, remove func(*udpDirectEntrySession)) (*udpDirectEntrySession, error) {
 	endpoint, index, remoteAddr, err := pickUDPDirectEndpoint(selector, cfg, clientAddr.IP.String())
 	if err != nil {
@@ -454,14 +509,15 @@ func newUDPDirectEntrySession(conn *net.UDPConn, clientAddr *net.UDPAddr, cfg co
 		inLimiter:     inLimiter,
 		outLimiter:    outLimiter,
 		counter:       counter,
-		send:          newFXPUDPQueueWithBudget(fxpUDPDirectQueueSize, fxpUDPQueueMaxBytes, queueBudget),
-		recv:          newFXPUDPQueueWithBudget(fxpUDPDirectQueueSize, fxpUDPQueueMaxBytes, queueBudget),
+		send:          newDirectQueue(cfg, queueBudget),
+		recv:          newDirectQueue(cfg, queueBudget),
 		done:          make(chan struct{}),
 		dataSealer:    dataSealer,
 		returnOpener:  returnOpener,
 		remove:        remove,
 	}
 	session.sendSequence.Store(sendSeed)
+	session.fec = bindFEC(cfg, queueBudget, conn, remoteAddr, dataSealer, &session.sendSequence, session.enqueueResponse)
 	session.returnFragments.bindBudget(queueBudget)
 	session.touch()
 	return session, nil
@@ -512,6 +568,13 @@ func (s *udpDirectEntrySession) writeLoop() {
 			queued.done()
 			continue
 		}
+		if s.fec != nil {
+			if s.fec.send(payload) {
+				s.counter.in.Add(uint64(len(payload)))
+			}
+			queued.done()
+			continue
+		}
 		packets, err := sealFXPUDPDatagramsWithCodec(fxpUDPPacket{
 			packetType: fxpUDPTypeData,
 			tunnelID:   s.cfg.TunnelID,
@@ -539,16 +602,22 @@ func (s *udpDirectEntrySession) writeLoop() {
 }
 
 func (s *udpDirectEntrySession) handleResponse(packet fxpUDPPacket) {
-	payload, ok := s.returnFragments.accept(packet, &s.returnReplay)
-	if !ok {
+	if s.fec != nil {
+		s.fec.accept(packet, nil)
 		return
 	}
+	if payload, ok := s.returnFragments.accept(packet, &s.returnReplay); ok {
+		s.enqueueResponse(payload)
+	}
+}
+
+func (s *udpDirectEntrySession) enqueueResponse(decoded []byte) {
 	s.touch()
 	select {
 	case <-s.done:
 		return
 	default:
-		if s.recv.enqueue(payload) {
+		if s.recv.enqueue(decoded) {
 			fxpUDPDropLog.Printf("entry udp direct response queue congested tunnel=%d rule=%d client=%s; packet dropped", s.cfg.TunnelID, s.cfg.RuleID, s.clientAddr)
 		}
 	}
@@ -589,6 +658,7 @@ func (s *udpDirectEntrySession) close() {
 	s.closeOnce.Do(func() {
 		observeFXPUDPSequence(&s.sendSequence)
 		close(s.done)
+		s.fec.close()
 		s.send.close()
 		s.recv.close()
 		s.returnFragments.close()
@@ -600,6 +670,7 @@ func (s *udpDirectEntrySession) close() {
 
 func serveExitUDPDirect(conn *net.UDPConn, cfg config) error {
 	sessions := map[string]*udpDirectExitSession{}
+	streamServer := newUDPStreamServer(conn, cfg)
 	policy := defaultFXPUDPSessionPolicy()
 	targetsByRule := make(map[int]udpTarget, len(cfg.UDPTargets))
 	for _, target := range cfg.UDPTargets {
@@ -685,10 +756,25 @@ func serveExitUDPDirect(conn *net.UDPConn, cfg config) error {
 			return err
 		}
 		header, err := parseFXPUDPHeader(buf[:n])
+		if err == nil && (header.packetType == fxpUDPTypeStreamData || header.packetType == fxpUDPTypeStreamAck || header.packetType == fxpUDPTypeStreamClose) {
+			stream, streamErr := streamServer.handlePacket(buf[:n], peerAddr)
+			if streamErr != nil && !isClosedErr(streamErr) {
+				fxpUDPDropLog.Printf("exit udp stream packet rejected tunnel=%d peer=%s: %v", cfg.TunnelID, peerAddr, streamErr)
+			}
+			if stream != nil {
+				go func(stream *udpStreamConn) {
+					defer streamServer.remove(stream)
+					if err := handleExitSession(stream, cfg); err != nil && !isClosedErr(err) {
+						log.Printf("exit udp stream session error tunnel=%d rule=%d peer=%s: %v", cfg.TunnelID, stream.ruleID, peerAddr, err)
+					}
+				}(stream)
+			}
+			continue
+		}
 		if err != nil || header.packetType != fxpUDPTypeData || !packetMatchesConfig(header, cfg) {
 			continue
 		}
-		key := udpRuleSessionKey(peerAddr, header.ruleID, header.sessionID)
+		key := udpRuleSessionKey(fecPeer(cfg, peerAddr), header.ruleID, header.sessionID)
 		sessionsMu.Lock()
 		session := sessions[key]
 		if session != nil {
@@ -725,10 +811,7 @@ func serveExitUDPDirect(conn *net.UDPConn, cfg config) error {
 					fxpUDPDropLog.Printf("exit udp direct rejected session target conflict tunnel=%d rule=%d peer=%s session=%d", cfg.TunnelID, packet.ruleID, peerAddr, packet.sessionID)
 					return
 				}
-				payload, ok := session.dataFragments.accept(packet, &session.dataReplay)
-				if ok {
-					session.forwardToTarget(payload)
-				}
+				session.acceptData(packet, peerAddr)
 			}()
 			continue
 		}
@@ -790,11 +873,7 @@ func serveExitUDPDirect(conn *net.UDPConn, cfg config) error {
 				session.start(&workerWG)
 			}
 		}
-		payload, ok := session.dataFragments.accept(packet, &session.dataReplay)
-		if !ok {
-			continue
-		}
-		session.forwardToTarget(payload)
+		session.acceptData(packet, peerAddr)
 	}
 }
 
@@ -826,18 +905,22 @@ func newUDPDirectExitSession(conn *net.UDPConn, peerAddr *net.UDPAddr, cfg confi
 		return nil, err
 	}
 	tuneUDPConn(target, "exit target", fxpUDPSessionBufferBytes)
+	if cfg.TransportVersion == "v2udp" {
+		_ = target.SetReadBuffer(8 << 20)
+		tuneOptimizedUDPConn(target, 8<<20)
+	}
 	sendSeed, err := allocateFXPUDPSequenceSeed()
 	if err != nil {
 		_ = target.Close()
 		return nil, err
 	}
 	session := &udpDirectExitSession{
-		key:          udpRuleSessionKey(peerAddr, ruleID, sessionID),
+		key:          udpRuleSessionKey(fecPeer(cfg, peerAddr), ruleID, sessionID),
 		sessionID:    sessionID,
 		peerAddr:     peerAddr,
 		conn:         conn,
 		target:       target,
-		send:         newFXPUDPQueueWithBudget(fxpUDPDirectQueueSize, fxpUDPQueueMaxBytes, queueBudget),
+		send:         newDirectQueue(cfg, queueBudget),
 		cfg:          cfg,
 		ruleID:       ruleID,
 		targetIP:     targetIP,
@@ -848,6 +931,7 @@ func newUDPDirectExitSession(conn *net.UDPConn, peerAddr *net.UDPAddr, cfg confi
 		remove:       remove,
 	}
 	session.sendSequence.Store(sendSeed)
+	session.fec = bindFEC(cfg, queueBudget, conn, peerAddr, returnSealer, &session.sendSequence, session.forwardToTarget)
 	session.dataFragments.bindBudget(queueBudget)
 	session.touch()
 	return session, nil
@@ -859,8 +943,19 @@ func (s *udpDirectExitSession) touch() {
 
 func (s *udpDirectExitSession) start(workerWG *sync.WaitGroup) {
 	startFXPUDPSessionWorker(workerWG, s.writeTargetLoop)
+	// A single reader preserves the order in which the target sent replies.
 	startFXPUDPSessionWorker(workerWG, s.readTargetLoop)
 	fxpVerbosef("exit udp direct session routed tunnel=%d rule=%d peer=%s target=%s:%d session=%d", s.cfg.TunnelID, s.ruleID, s.peerAddr, s.targetIP, s.targetPort, s.sessionID)
+}
+
+func (s *udpDirectExitSession) acceptData(packet fxpUDPPacket, src *net.UDPAddr) {
+	if s.fec != nil {
+		s.fec.accept(packet, src)
+		return
+	}
+	if payload, ok := s.dataFragments.accept(packet, &s.dataReplay); ok {
+		s.forwardToTarget(payload)
+	}
 }
 
 func (s *udpDirectExitSession) forwardToTarget(payload []byte) {
@@ -904,18 +999,20 @@ func (s *udpDirectExitSession) readTargetLoop() {
 	defer observeFXPUDPSequence(&s.sendSequence)
 	buf := getFXPByteBuffer(fxpUDPMaxDatagramPayload)
 	defer putFXPByteBuffer(buf)
+	var reader optimizedUDPReader
+	if s.fec != nil {
+		reader.enable(s.target)
+	}
 	for {
-		_ = s.target.SetReadDeadline(time.Now().Add(5 * time.Second))
-		n, err := s.target.Read(buf)
+		var n, segment int
+		var overflow bool
+		var err error
+		if s.fec != nil {
+			n, segment, overflow, err = reader.read(s.target, buf)
+		} else {
+			n, err = s.target.Read(buf)
+		}
 		if err != nil {
-			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-				select {
-				case <-s.done:
-					return
-				default:
-					continue
-				}
-			}
 			if !isClosedErr(err) {
 				log.Printf("exit udp direct target read failed tunnel=%d rule=%d peer=%s target=%s:%d: %v", s.cfg.TunnelID, s.ruleID, s.peerAddr, s.targetIP, s.targetPort, err)
 			}
@@ -926,6 +1023,17 @@ func (s *udpDirectExitSession) readTargetLoop() {
 			continue
 		}
 		s.touch()
+		if s.fec != nil {
+			s.inFlight.Add(1)
+			if overflow {
+				s.fec.noteOverflow(time.Now())
+			}
+			for offset := 0; offset < n; offset += segment {
+				s.fec.send(buf[offset:min(n, offset+segment)])
+			}
+			s.inFlight.Add(-1)
+			continue
+		}
 		packets, err := sealFXPUDPDatagramsWithCodec(fxpUDPPacket{
 			packetType: fxpUDPTypeReturn,
 			tunnelID:   s.cfg.TunnelID,
@@ -953,6 +1061,7 @@ func (s *udpDirectExitSession) close() {
 	s.closeOnce.Do(func() {
 		observeFXPUDPSequence(&s.sendSequence)
 		close(s.done)
+		s.fec.close()
 		s.send.close()
 		s.dataFragments.close()
 		if s.remove != nil {
@@ -965,10 +1074,31 @@ func (s *udpDirectExitSession) close() {
 func serveRelayUDPDirect(conn *net.UDPConn, cfg config, selector *exitEndpointSelector) error {
 	sessionsByUpstream := map[string]*udpDirectRelaySession{}
 	sessionsByID := map[uint64]*udpDirectRelaySession{}
+	streamServer := newUDPStreamServer(conn, cfg)
 	policy := defaultFXPUDPSessionPolicy()
 	queueBudget := newDefaultFXPUDPQueueRuleBudget()
 	var sessionsMu sync.Mutex
 	var workerWG sync.WaitGroup
+	extras := fecExtraSockets(cfg, conn, &workerWG, func(id uint64, src *net.UDPAddr, wire []byte) {
+		sessionsMu.Lock()
+		session := sessionsByID[id]
+		if session != nil {
+			session.inFlight.Add(1)
+		}
+		sessionsMu.Unlock()
+		if session == nil {
+			return
+		}
+		defer session.inFlight.Add(-1)
+		if !udpAddrEqual(src, session.downstreamAddr) {
+			return
+		}
+		packet, err := session.downstreamReturnOpener.openPacket(wire)
+		if err == nil && packet.packetType == fxpUDPTypeReturn && packetMatchesConfig(packet, cfg) {
+			session.touch()
+			session.forwardToUpstream(packet)
+		}
+	})
 	detachSessionLocked := func(session *udpDirectRelaySession) bool {
 		if session == nil || sessionsByUpstream[session.key] != session {
 			return false
@@ -1029,6 +1159,11 @@ func serveRelayUDPDirect(conn *net.UDPConn, cfg config, selector *exitEndpointSe
 			for _, session := range closing {
 				session.close()
 			}
+			for _, extra := range extras {
+				if extra != nil {
+					_ = extra.Close()
+				}
+			}
 			workerWG.Wait()
 			return err
 		}
@@ -1065,10 +1200,25 @@ func serveRelayUDPDirect(conn *net.UDPConn, cfg config, selector *exitEndpointSe
 			continue
 		}
 		header, err := parseFXPUDPHeader(buf[:n])
+		if err == nil && (header.packetType == fxpUDPTypeStreamData || header.packetType == fxpUDPTypeStreamAck || header.packetType == fxpUDPTypeStreamClose) {
+			stream, streamErr := streamServer.handlePacket(buf[:n], addr)
+			if streamErr != nil && !isClosedErr(streamErr) {
+				fxpUDPDropLog.Printf("relay udp stream packet rejected tunnel=%d peer=%s: %v", cfg.TunnelID, addr, streamErr)
+			}
+			if stream != nil {
+				go func(stream *udpStreamConn) {
+					defer streamServer.remove(stream)
+					if err := handleRelayUDPStream(stream, cfg, selector); err != nil && !isClosedErr(err) {
+						log.Printf("relay udp stream session error tunnel=%d rule=%d peer=%s: %v", cfg.TunnelID, stream.ruleID, addr, err)
+					}
+				}(stream)
+			}
+			continue
+		}
 		if err != nil || header.packetType != fxpUDPTypeData || !packetMatchesConfig(header, cfg) {
 			continue
 		}
-		key := udpSessionKey(addr, header.sessionID)
+		key := udpSessionKey(fecPeer(cfg, addr), header.sessionID)
 		sessionsMu.Lock()
 		session = sessionsByUpstream[key]
 		if session != nil {
@@ -1093,7 +1243,7 @@ func serveRelayUDPDirect(conn *net.UDPConn, cfg config, selector *exitEndpointSe
 				}
 				sessionsMu.Unlock()
 				if current {
-					session.forwardToDownstream(packet)
+					session.forwardToDownstream(packet, addr)
 				}
 			}()
 			continue
@@ -1112,6 +1262,14 @@ func serveRelayUDPDirect(conn *net.UDPConn, cfg config, selector *exitEndpointSe
 			if err != nil {
 				log.Printf("relay udp direct session create failed tunnel=%d rule=%d upstream=%s: %v", cfg.TunnelID, packet.ruleID, addr, err)
 				continue
+			}
+			for i, extra := range extras {
+				if created.downLink != nil && i+1 < len(created.downLink.paths.routes) {
+					created.downLink.paths.routes[i+1] = fecPath{conn: extra, peer: created.downstreamAddr}
+				}
+			}
+			if len(extras) > 0 {
+				created.downLink.enableMultipath()
 			}
 			var closeCreated *udpDirectRelaySession
 			var admission fxpUDPAdmission
@@ -1163,7 +1321,7 @@ func serveRelayUDPDirect(conn *net.UDPConn, cfg config, selector *exitEndpointSe
 				session.start(&workerWG)
 			}
 		}
-		session.forwardToDownstream(packet)
+		session.forwardToDownstream(packet, addr)
 	}
 }
 
@@ -1218,7 +1376,7 @@ func newUDPDirectRelaySession(conn *net.UDPConn, upstreamAddr *net.UDPAddr, cfg 
 		return nil, err
 	}
 	session := &udpDirectRelaySession{
-		key:                    udpSessionKey(upstreamAddr, sessionID),
+		key:                    udpSessionKey(fecPeer(cfg, upstreamAddr), sessionID),
 		sessionID:              sessionID,
 		upstreamAddr:           upstreamAddr,
 		downstreamAddr:         downstreamAddr,
@@ -1227,8 +1385,8 @@ func newUDPDirectRelaySession(conn *net.UDPConn, upstreamAddr *net.UDPAddr, cfg 
 		ruleID:                 ruleID,
 		endpoint:               endpoint,
 		endpointIndex:          index,
-		downstreamSend:         newFXPUDPQueueWithBudget(fxpUDPDirectQueueSize, fxpUDPQueueMaxBytes, queueBudget),
-		upstreamSend:           newFXPUDPQueueWithBudget(fxpUDPDirectQueueSize, fxpUDPQueueMaxBytes, queueBudget),
+		downstreamSend:         newDirectQueue(cfg, queueBudget),
+		upstreamSend:           newDirectQueue(cfg, queueBudget),
 		done:                   make(chan struct{}),
 		upstreamDataOpener:     upstreamDataOpener,
 		downstreamDataSealer:   downstreamDataSealer,
@@ -1238,6 +1396,8 @@ func newUDPDirectRelaySession(conn *net.UDPConn, upstreamAddr *net.UDPAddr, cfg 
 	}
 	session.downstreamSeq.Store(downstreamSeed)
 	session.upstreamSeq.Store(upstreamSeed)
+	session.upLink = bindFEC(cfg, queueBudget, conn, upstreamAddr, upstreamReturnSealer, &session.upstreamSeq, session.enqueueDownstream)
+	session.downLink = bindFEC(cfg, queueBudget, conn, downstreamAddr, downstreamDataSealer, &session.downstreamSeq, session.enqueueUpstream)
 	session.dataFragments.bindBudget(queueBudget)
 	session.returnFragments.bindBudget(queueBudget)
 	session.touch()
@@ -1254,17 +1414,23 @@ func (s *udpDirectRelaySession) start(workerWG *sync.WaitGroup) {
 	fxpVerbosef("relay udp direct session routed tunnel=%d rule=%d upstream=%s downstream=%s:%d session=%d", s.cfg.TunnelID, s.ruleID, s.upstreamAddr, s.endpoint.Host, s.endpoint.Port, s.sessionID)
 }
 
-func (s *udpDirectRelaySession) forwardToDownstream(packet fxpUDPPacket) {
-	payload, ok := s.dataFragments.accept(packet, &s.dataReplay)
-	if !ok {
+func (s *udpDirectRelaySession) forwardToDownstream(packet fxpUDPPacket, src *net.UDPAddr) {
+	if s.upLink != nil {
+		s.upLink.accept(packet, src)
 		return
 	}
+	if payload, ok := s.dataFragments.accept(packet, &s.dataReplay); ok {
+		s.enqueueDownstream(payload)
+	}
+}
+
+func (s *udpDirectRelaySession) enqueueDownstream(decoded []byte) {
 	s.touch()
 	select {
 	case <-s.done:
 		return
 	default:
-		if s.downstreamSend.enqueue(payload) {
+		if s.downstreamSend.enqueue(decoded) {
 			fxpUDPDropLog.Printf("relay udp direct downstream queue congested tunnel=%d rule=%d upstream=%s downstream=%s; packet dropped", s.cfg.TunnelID, s.ruleID, s.upstreamAddr, s.downstreamAddr)
 		}
 	}
@@ -1288,6 +1454,11 @@ func (s *udpDirectRelaySession) downstreamWriteLoop() {
 }
 
 func (s *udpDirectRelaySession) writeDownstream(payload []byte) {
+	if s.downLink != nil {
+		s.downLink.send(payload)
+		s.touch()
+		return
+	}
 	packets, err := sealFXPUDPDatagramsWithCodec(fxpUDPPacket{
 		packetType: fxpUDPTypeData,
 		tunnelID:   s.cfg.TunnelID,
@@ -1311,16 +1482,22 @@ func (s *udpDirectRelaySession) writeDownstream(payload []byte) {
 }
 
 func (s *udpDirectRelaySession) forwardToUpstream(packet fxpUDPPacket) {
-	payload, ok := s.returnFragments.accept(packet, &s.returnReplay)
-	if !ok {
+	if s.downLink != nil {
+		s.downLink.accept(packet, nil)
 		return
 	}
+	if payload, ok := s.returnFragments.accept(packet, &s.returnReplay); ok {
+		s.enqueueUpstream(payload)
+	}
+}
+
+func (s *udpDirectRelaySession) enqueueUpstream(decoded []byte) {
 	s.touch()
 	select {
 	case <-s.done:
 		return
 	default:
-		if s.upstreamSend.enqueue(payload) {
+		if s.upstreamSend.enqueue(decoded) {
 			fxpUDPDropLog.Printf("relay udp direct upstream queue congested tunnel=%d rule=%d upstream=%s; packet dropped", s.cfg.TunnelID, s.ruleID, s.upstreamAddr)
 		}
 	}
@@ -1344,6 +1521,11 @@ func (s *udpDirectRelaySession) upstreamWriteLoop() {
 }
 
 func (s *udpDirectRelaySession) writeUpstream(payload []byte) {
+	if s.upLink != nil {
+		s.upLink.send(payload)
+		s.touch()
+		return
+	}
 	packets, err := sealFXPUDPDatagramsWithCodec(fxpUDPPacket{
 		packetType: fxpUDPTypeReturn,
 		tunnelID:   s.cfg.TunnelID,
@@ -1371,6 +1553,8 @@ func (s *udpDirectRelaySession) close() {
 		observeFXPUDPSequence(&s.downstreamSeq)
 		observeFXPUDPSequence(&s.upstreamSeq)
 		close(s.done)
+		s.upLink.close()
+		s.downLink.close()
 		s.downstreamSend.close()
 		s.upstreamSend.close()
 		s.dataFragments.close()
@@ -1441,6 +1625,10 @@ func (c *fxpUDPCodec) matches(packet fxpUDPPacket) bool {
 }
 
 func (c *fxpUDPCodec) sealPacket(packet fxpUDPPacket) ([]byte, error) {
+	return c.sealInto(packet, nil)
+}
+
+func (c *fxpUDPCodec) sealInto(packet fxpUDPPacket, wire []byte) ([]byte, error) {
 	if !c.matches(packet) {
 		return nil, errors.New("udp packet does not match cached encryption context")
 	}
@@ -1448,7 +1636,10 @@ func (c *fxpUDPCodec) sealPacket(packet fxpUDPPacket) ([]byte, error) {
 		return nil, fmt.Errorf("udp payload too large: %d", len(packet.payload))
 	}
 	wireSize := fxpUDPHeaderSize + len(packet.payload) + c.aead.Overhead()
-	wire := make([]byte, fxpUDPHeaderSize, wireSize)
+	if cap(wire) < wireSize {
+		wire = make([]byte, wireSize)
+	}
+	wire = wire[:fxpUDPHeaderSize]
 	if err := writeFXPUDPHeader(wire, packet); err != nil {
 		return nil, err
 	}
@@ -1522,7 +1713,8 @@ func openFXPUDPPacket(raw []byte, key string) (fxpUDPPacket, error) {
 }
 
 func validateFXPUDPContext(packet fxpUDPPacket) error {
-	if packet.packetType != fxpUDPTypeData && packet.packetType != fxpUDPTypeReturn {
+	if packet.packetType != fxpUDPTypeData && packet.packetType != fxpUDPTypeReturn &&
+		packet.packetType != fxpUDPTypeStreamData && packet.packetType != fxpUDPTypeStreamAck {
 		return errors.New("invalid udp packet type")
 	}
 	if packet.tunnelID < 0 || packet.ruleID < 0 || packet.sessionID == 0 {

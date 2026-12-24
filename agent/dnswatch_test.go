@@ -9,6 +9,9 @@ import (
 func resetDNSWatchTestState() {
 	dnsWatchMu.Lock()
 	dnsWatchSnapshot = map[string][]string{}
+	dnsWatchFailures = map[string]time.Time{}
+	nginxWatchNames = nil
+	nginxIssues = nil
 	dnsWatchCandidates = map[string]dnsWatchCandidate{}
 	dnsWatchRetiredSnapshots = map[string]dnsWatchRetiredSnapshot{}
 	pendingDNSChanges = nil

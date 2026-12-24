@@ -1,3 +1,4 @@
+import { isReverseTunnel } from "../shared/tunnelDirection";
 import { dbBool } from "./dbBoolean";
 import { eq, inArray } from "drizzle-orm";
 import {
@@ -297,7 +298,7 @@ async function loadLinkAccessScope(userId: number): Promise<LinkAccessScope> {
       }).from(tunnels).where(inArray(tunnels.id, batch))), []),
     ]);
     const forwardTunnels = tunnelRows.filter((row) => {
-      if (row.connectionDirection !== "reverse") return true;
+      if (!isReverseTunnel(row)) return true;
       reverseTunnelIds.add(Number(row.id));
       return false;
     });

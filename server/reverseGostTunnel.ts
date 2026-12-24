@@ -31,6 +31,7 @@ type ReverseGostTunnel = {
   id: number;
   secret: string;
   reverseListenPort: number;
+  mode?: string;
 };
 
 function routeDigest(tunnel: ReverseGostTunnel, purpose: string) {
@@ -53,15 +54,19 @@ export function reverseGostCertificatePaths(directory: string, tunnelId: number)
 }
 
 export function reverseGostHealthProbe(tunnel: ReverseGostTunnel, directory: string) {
+  const encrypted = String(tunnel.mode || "tls") !== "tcp";
   return {
     ...reverseGostAuth(tunnel),
     routeId: reverseGostRoute(tunnel, "health").id,
-    caFile: reverseGostCertificatePaths(directory, tunnel.id).certFile,
-    serverName: REVERSE_GOST_TLS_NAME,
+    ...(encrypted ? {
+      caFile: reverseGostCertificatePaths(directory, tunnel.id).certFile,
+      serverName: REVERSE_GOST_TLS_NAME,
+    } : {}),
   };
 }
 
 export function reverseGostListener(tunnel: ReverseGostTunnel, files: { certFile: string; keyFile: string }) {
+  const mode = String(tunnel.mode || "tls");
   return {
     name: `fwx-reverse-${tunnel.id}`,
     addr: `:${tunnel.reverseListenPort}`,
@@ -71,13 +76,14 @@ export function reverseGostListener(tunnel: ReverseGostTunnel, files: { certFile
       "mux.keepaliveTimeout": "15s",
       readTimeout: "10s",
     } },
-    listener: { type: "tls", tls: files },
+    listener: { type: mode, ...(mode === "tcp" ? {} : { tls: files }) },
   };
 }
 
 export function reverseGostChain(
   tunnel: ReverseGostTunnel, name: string, route: string, endpoint: string, caFile: string,
 ) {
+  const mode = String(tunnel.mode || "tls");
   return { name, hops: [{ name: `${name}-hop`, nodes: [{
     name: `${name}-node`,
     addr: endpoint,
@@ -87,7 +93,7 @@ export function reverseGostChain(
       "mux.keepaliveInterval": "5s",
       "mux.keepaliveTimeout": "15s",
     } },
-    dialer: { type: "tls", tls: { caFile, secure: true, serverName: REVERSE_GOST_TLS_NAME } },
+    dialer: { type: mode, ...(mode === "tcp" ? {} : { tls: { caFile, secure: true, serverName: REVERSE_GOST_TLS_NAME } }) },
   }] }] };
 }
 

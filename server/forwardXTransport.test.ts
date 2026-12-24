@@ -104,6 +104,28 @@ test("V1 and V2 transport handling stays unchanged", async () => {
   assert.equal(missingPlan, null);
 });
 
+test("ForwardX UDP optimized V2 uses the direct v2udp runtime without WireGuard", async () => {
+  let resolved = false;
+  const spec = await applyForwardXTransport(
+    { role: "entry", tunnelId: 41, ruleId: 7 },
+    { mode: "forwardx", forwardxVersion: "v2", wireguardVariant: "forwardxudp" },
+    async () => {
+      resolved = true;
+      return { hostId: 41 };
+    },
+  );
+  assert.deepEqual(spec, {
+    role: "entry",
+    tunnelId: 41,
+    ruleId: 7,
+    transportVersion: "v2udp",
+  });
+  assert.equal(resolved, false);
+  assert.equal(forwardXTransportVersionForTunnel({ mode: "forwardx", forwardxVersion: "v2", wireguardVariant: "forwardxudp" }), "v2udp");
+  assert.equal(localForwardXTransportCompatible({ transportVersion: "v2udp" }, "v2udp"), true);
+  assert.equal(localForwardXTransportCompatible({ transportVersion: "v2" }, "v2udp"), false);
+});
+
 test("V3 options are only read from the tunnel row and stay consistent per tunnel", () => {
   const first = forwardXV3SpecOptions(v3Tunnel);
   const second = forwardXV3SpecOptions({ ...v3Tunnel, id: 42 });

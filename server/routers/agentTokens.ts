@@ -5,6 +5,8 @@ import { maskToken } from "./helpers";
 import { configureAgentDiscovery } from "../agentDiscovery";
 import { isHostStatusOnline } from "../hostStatusNotifier";
 import { hostAgentPanelUrlOverride } from "../../shared/agentPanelUrl";
+import { randomBytes } from "node:crypto";
+import { createAgentToken } from "../repositories/tokenRepository";
 
 function ruleOwnerSummary(owners: Array<{ userId: number; username: string | null; name: string | null; ruleCount: number }>) {
   const visibleOwners = owners.slice(0, 5);
@@ -31,6 +33,19 @@ export const agentTokensRouter = router({
   configureDiscovery: adminProcedure
     .input(z.object({ enabled: z.boolean().optional(), rotate: z.boolean().optional() }))
     .mutation(({ ctx, input }) => configureAgentDiscovery(ctx.user.id, input)),
+  createOpenWrtToken: adminProcedure
+    .input(z.object({ description: z.string().trim().max(200).optional() }).optional())
+    .mutation(async ({ ctx, input }) => {
+      const token = randomBytes(32).toString("hex");
+      const id = await createAgentToken({
+        token,
+        userId: ctx.user.id,
+        description: input?.description?.trim() || "OpenWrt Agent",
+        registrationMode: "single",
+        maxRegistrations: 1,
+      });
+      return { id, token };
+    }),
   update: adminProcedure
     .input(z.object({ id: z.number().int().positive(), description: z.string().max(200).nullable().optional() }))
     .mutation(async ({ input }) => {

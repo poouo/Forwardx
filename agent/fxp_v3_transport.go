@@ -34,7 +34,7 @@ func fxpV3OptionsSignature(spec fxpSpec) string {
 // capability before enabling the UI (that integration is still pending).
 func validateFXPTransport(spec fxpSpec) error {
 	switch spec.TransportVersion {
-	case "v1", "v2":
+	case "v1", "v2", forwardXUDPOptimizedVersion:
 		if spec.V3Transport != "" || spec.V3Host != "" || spec.V3Path != "" || spec.V3UserAgent != "" || spec.V3ServerName != "" || spec.V3Multiplex != nil {
 			return fmt.Errorf("V3 options require transportVersion v3")
 		}

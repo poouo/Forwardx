@@ -16,7 +16,7 @@
 ## 功能概览
 
 - TCP / UDP / TCP+UDP 转发，支持 iptables、nftables、Realm、socat、GOST、Nginx。
-- GOST、ForwardX V1/V2、Nginx Stream 隧道，以及固定多跳转发链、入口组、出口组和故障转移。
+- GOST、ForwardX V1/V2/V3 和 Nginx Stream 隧道。V2 提供 WireGuard、ForwardxWG 和带自适应纠错的独立 UDP 混淆优化方案。另支持固定多跳转发链、入口组、出口组和故障转移。
 - 主机监控、规则流量与限额、延迟历史、在线率、链路自测和诊断日志。
 - 多用户权限、套餐、账单、余额、支付、工单及可选 AFF 推广返佣。
 - 邮件、Telegram / Discord 通知，Google 登录、AI 助手、插件和中英文界面。

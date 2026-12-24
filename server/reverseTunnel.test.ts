@@ -98,7 +98,6 @@ test("reverse allocation uses the entry's policy and keeps exit listeners privat
   const admin = tunnels.createCaller(context(1, "admin"));
   const ordinary = tunnels.createCaller(context(2, "user"));
   await assert.rejects(() => ordinary.create(reverseV2), { code: "FORBIDDEN" });
-  await assert.rejects(() => admin.create({ ...reverseV2, forwardxVersion: "v1" }), /仅支持 GOST TLS/);
   await assert.rejects(() => admin.create({ ...reverseV2, loadBalanceEnabled: true }), /单入口/);
   await assert.rejects(() => admin.create({ ...reverseV2, reverseListenPort: 23000 }), /已被占用/);
   await assert.rejects(() => admin.create({ ...reverseV2, reverseListenPort: 25000 }), /入口隧道端口/);
@@ -111,6 +110,7 @@ test("reverse allocation uses the entry's policy and keeps exit listeners privat
   assert.equal(await db.isPortUsedOnHost(22, created.reverseListenPort), created.listenPort === created.reverseListenPort);
   const edited = await admin.update({ id: v2TunnelId, name: "reverse v2 edited" });
   assert.equal(edited.tunnel?.reverseListenPort, created.reverseListenPort);
+  assert.equal(edited.tunnel?.connectionDirection, "reverse");
   await runtime.executeRaw('UPDATE "tunnels" SET "userId" = ? WHERE "id" = ?', [2, v2TunnelId]);
   const userAccess = (await import("./routers/helpers")).requireTunnelUseOrTrafficBillingAccess;
   assert.equal(await ordinary.getById({ id: v2TunnelId }), null);
@@ -152,8 +152,10 @@ test("reverse V2 heartbeat assigns the public endpoint and keepalive to the exit
 
 test("an existing V2 tunnel switches packet formats after every Agent supports ForwardxWG", async () => {
   const admin = tunnels.createCaller(context(1, "admin"));
+  await admin.update({ id: v2TunnelId, wireguardVariant: "forwardxudp" });
   const initial = await db.getTunnelById(v2TunnelId);
-  assert.equal(initial?.wireguardVariant, "standard");
+  assert.equal(initial?.wireguardVariant, "forwardxudp");
+  await admin.update({ id: v2TunnelId, wireguardVariant: "standard" });
   await heartbeat(11, [], AGENT_FORWARDX_WG_VARIANT_VERSION);
   await heartbeat(22, [], "2.2.216");
   await assert.rejects(() => admin.update({ id: v2TunnelId, wireguardVariant: "forwardxwg" }), /ForwardxWG.*2\.2\.217.*host-22/);
@@ -229,4 +231,84 @@ test("GOST reverse delivers only the public certificate and makes no exit port a
   const disabledExit = await heartbeat(22, [{ name: "forwardx-runtime", active: true, hasWork: true }]);
   assert.ok(config(disabledExit).some((item: any) => item.serviceName === "forwardx-runtime"));
   assert.equal(plans(disabledExit).some((item: any) => item.name.startsWith(`fwx-reverse-exit-${gostTunnelId}-`)), false);
+});
+
+test("direct UDP V2 validates upgrades and never provisions a WG device", async () => {
+  const admin = tunnels.createCaller(context(1, "admin"));
+  await runtime.executeRaw('UPDATE "hosts" SET "portRangeEnd" = 24012 WHERE "id" = 22');
+  await heartbeat(11);
+  await heartbeat(22, [], "2.2.220");
+  const base = { name: "direct UDP", mode: "forwardx", forwardxVersion: "v2", entryHostId: 11, exitHostId: 22 } as const;
+  await assert.rejects(() => admin.create({ ...base, wireguardVariant: "forwardxudp" }), /2\.2\.221.*host-22/);
+  const { id } = await admin.create(base);
+  await assert.rejects(() => admin.update({ id, wireguardVariant: "forwardxudp" }), /2\.2\.221.*host-22/);
+  await heartbeat(22);
+  await admin.update({ id, wireguardVariant: "forwardxudp" });
+  const { syncTunnelExitGroupEndpoints } = await import("./repositories/tunnelRepository");
+  const refreshed = await syncTunnelExitGroupEndpoints({ id }, [{ hostId: 22, priority: 0 }], "round_robin");
+  assert.equal(Number(refreshed.tunnel.mimicPort), 0, "direct UDP must reuse the exit listener after group sync");
+  const plans = (body: any) => [...(body.desiredState?.actions || []), ...(body.actions || [])];
+  const exit = plans(await heartbeat(22));
+  assert.ok(exit.some(a => a.fxp?.tunnelId === id && a.fxp.transportVersion === "v2udp"));
+  assert.ok(!exit.some(a => a.wireGuard?.tunnelId === id && a.op === "apply"));
+  assert.ok(!plans(await heartbeat(22, [], "2.2.220")).some(a => a.fxp?.tunnelId === id && a.op === "apply"));
+});
+
+test("reverse ForwardX V1, V3, and UDP-optimized V2 deliver entry and exit rule plans", async () => {
+  const admin = tunnels.createCaller(context(1, "admin"));
+  const rules = (await import("./routers/rules.crud")).crudRulesRouter.createCaller(context(1, "admin"));
+  await runtime.executeRaw('UPDATE "hosts" SET "portRangeEnd" = 23200 WHERE "id" = 11');
+  const collect = (body: any) => [...(body.desiredState?.actions || []), ...(body.actions || [])];
+  for (const [version, variant, port] of [["v1", "standard", 23020], ["v3", "standard", 23030], ["v2", "forwardxudp", 23040]] as const) {
+    const created = await admin.create({
+      ...reverseV2, name: `reverse ${version} ${variant}`, forwardxVersion: version,
+      wireguardVariant: variant,
+      ...(version === "v3" ? { v3Transport: "tls" } : {}),
+    });
+    await rules.create({
+      name: `reverse ${version} rule`, hostId: 11, tunnelId: created.id,
+      forwardType: "gost", protocol: "both", sourcePort: port,
+      targetIp: "192.0.2.80", targetPort: 8080,
+    });
+    const entryPlan = collect(await heartbeat(11)).find((action: any) => action.fxp?.tunnelId === created.id)?.fxp;
+    const exitPlan = collect(await heartbeat(22)).find((action: any) => action.fxp?.tunnelId === created.id)?.fxp;
+    assert.ok(entryPlan, `missing ${version} reverse entry plan`);
+    assert.ok(exitPlan, `missing ${version} reverse exit plan`);
+    assert.equal(entryPlan.role, "reverse-entry-group");
+    assert.equal(entryPlan.reverse, true);
+    assert.equal(entryPlan.transportVersion, version === "v2" ? "v2udp" : version);
+    assert.equal(entryPlan.entries[0].listenPort, port);
+    assert.equal(exitPlan.role, "reverse-exit");
+    assert.equal(exitPlan.entries[0].targetIp, "192.0.2.80");
+    assert.equal(exitPlan.entries[0].targetPort, 8080);
+  }
+});
+
+test("NAT traversal persists separately and keeps reverse listener and access checks", async () => {
+  const admin = tunnels.createCaller(context(1, "admin"));
+  for (const id of [33, 44]) {
+    await runtime.insertAndGetId("hosts", {
+      id, name: "method-" + id, ip: "192.0.2." + id, userId: 1, isOnline: true,
+      agentVersion: AGENT_VERSION, agentToken: "reverse-token-" + id,
+      portRangeStart: 25100, portRangeEnd: 25110,
+    });
+  }
+  const input = { ...reverseV2, name: "nat", entryHostId: 33, exitHostId: 44, connectionDirection: "nat" } as const;
+  await assert.rejects(() => admin.create({ ...input, loadBalanceEnabled: true }), /单入口/);
+  const created = await admin.create(input);
+  const id = created.id;
+  assert.equal((await admin.getById({ id }))?.connectionDirection, "nat");
+  assert.equal(await db.isPortUsedOnHost(33, created.reverseListenPort), true);
+  await assert.rejects(() => admin.create({ ...input, name: "conflict", connectionDirection: "reverse", reverseListenPort: created.reverseListenPort }), /已被占用/);
+  const { requireTunnelUseOrTrafficBillingAccess } = await import("./routers/helpers");
+  await assert.rejects(() => requireTunnelUseOrTrafficBillingAccess(context(2, "user"), id), /仅管理员/);
+  await admin.update({ id, name: "renamed" });
+  assert.equal((await db.getTunnelById(id))?.connectionDirection, "nat");
+  for (const connectionDirection of ["reverse", "nat", "forward"] as const) {
+    await admin.update({ id, connectionDirection });
+    const saved = await db.getTunnelById(id);
+    assert.equal(saved?.connectionDirection, connectionDirection);
+    assert.equal(saved?.reverseListenPort, connectionDirection === "forward" ? 0 : created.reverseListenPort);
+  }
+  assert.equal(await db.isPortUsedOnHost(33, created.reverseListenPort), false);
 });

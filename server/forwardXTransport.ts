@@ -1,4 +1,4 @@
-import { isForwardXForwardxV3, isForwardXWireGuardV2 } from "./forwardXWireGuard";
+import { isForwardXForwardxV3, isForwardXUDPOptimizedV2, isForwardXWireGuardV2 } from "./forwardXWireGuard";
 import type { ForwardXRuntimeTransportVersion } from "./agentRuntimeRuleState";
 
 export const FORWARDX_V3_TRANSPORTS = ["http", "ws", "tls"] as const;
@@ -74,6 +74,7 @@ export function applyForwardXV3Transport(fxpSpec: any, tunnel: any) {
 
 export function forwardXTransportVersionForTunnel(tunnel: any): ForwardXRuntimeTransportVersion {
   if (isForwardXForwardxV3(tunnel)) return "v3";
+  if (isForwardXUDPOptimizedV2(tunnel)) return "v2udp";
   if (isForwardXWireGuardV2(tunnel)) return "v2";
   return "v1";
 }
@@ -97,7 +98,7 @@ export function localForwardXTransportCompatible(
   // V2 and V3 must never adopt an older runtime, and a newer runtime must
   // never satisfy a V1 expectation. For V1, tolerate an omitted field from
   // older Agents while still rejecting a clearly stale V2/V3 process.
-  if (expected === "v1") return local.transportVersion !== "v2" && local.transportVersion !== "v3";
+  if (expected === "v1") return local.transportVersion !== "v2" && local.transportVersion !== "v2udp" && local.transportVersion !== "v3";
   return local.transportVersion === expected;
 }
 
@@ -113,6 +114,10 @@ export async function applyForwardXTransport(
   resolveWireGuardPlan: () => Promise<unknown>,
 ) {
   if (isForwardXForwardxV3(tunnel)) return applyForwardXV3Transport(fxpSpec, tunnel);
+  if (isForwardXUDPOptimizedV2(tunnel)) {
+    fxpSpec.transportVersion = "v2udp";
+    return fxpSpec;
+  }
   if (!isForwardXWireGuardV2(tunnel)) {
     fxpSpec.transportVersion = "v1";
     return fxpSpec;

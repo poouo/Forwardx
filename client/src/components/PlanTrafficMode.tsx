@@ -1,8 +1,9 @@
 import { t } from "@/i18n";
-import { normalizePlanTrafficMode, PLAN_TRAFFIC_MODES, type PlanTrafficMode } from "@shared/planTraffic";
+import { normalizePlanTrafficMode, normalizePlanTrafficResetMode, PLAN_TRAFFIC_MODES, type PlanTrafficMode, type PlanTrafficResetMode } from "@shared/planTraffic";
 import { Badge } from "./ui/badge";
 import { Label } from "./ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { Switch } from "./ui/switch";
 
 const labels: Record<PlanTrafficMode, string> = {
   both: "双向合计",
@@ -32,4 +33,31 @@ export function PlanTrafficModeField({ value, onChange }: { value: PlanTrafficMo
     </Select>
     {description && <p id="plan-traffic-mode-help" className="text-xs text-muted-foreground">{t(description)}</p>}
   </div>;
+}
+
+const resetLabels: Record<PlanTrafficResetMode, string> = {
+  periodic: "周期重置",
+  one_time: "一次性流量包",
+};
+
+const resetDescriptions: Record<PlanTrafficResetMode, string> = {
+  periodic: "按订阅周期恢复流量额度。",
+  one_time: "有效期内持续累计，套餐到期或再次购买时清零。流量用完后套餐会暂停生效。",
+};
+
+export function PlanTrafficResetField({ value, onChange }: { value: PlanTrafficResetMode; onChange: (value: PlanTrafficResetMode) => void }) {
+  const description = resetDescriptions[value];
+  return <div className="space-y-2">
+    <div className="flex min-h-10 items-center justify-between gap-3 rounded-md border border-border/60 bg-muted/20 px-3 py-2">
+      <Label htmlFor="plan-traffic-reset-mode" className="min-w-0 cursor-pointer">{t("周期重置流量")}</Label>
+      <Switch id="plan-traffic-reset-mode" checked={value === "periodic"}
+        onCheckedChange={(enabled) => onChange(enabled ? "periodic" : "one_time")} />
+    </div>
+    <p className="text-xs text-muted-foreground">{t(description)}</p>
+  </div>;
+}
+
+export function PlanTrafficResetBadge({ mode }: { mode?: unknown }) {
+  const selectedMode = normalizePlanTrafficResetMode(mode);
+  return <Badge variant="outline" className="shrink-0 text-[11px] font-normal" title={t(resetDescriptions[selectedMode])}>{t(resetLabels[selectedMode])}</Badge>;
 }

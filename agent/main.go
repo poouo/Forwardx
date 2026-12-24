@@ -28,7 +28,7 @@ import (
 	"time"
 )
 
-var Version = "2.2.220"
+var Version = "2.2.221"
 var agentProcessStartedAt = time.Now()
 var agentBootID = readAgentBootID()
 var runtimeAgentToken atomic.Value
@@ -2621,8 +2621,13 @@ type selfTest struct {
 }
 
 type fxpSpec struct {
-	ControlSocket            string            `json:"controlSocket,omitempty"`
-	Role                     string            `json:"role"`
+	ControlSocket string `json:"controlSocket,omitempty"`
+	Role          string `json:"role"`
+	// Reverse marks a ForwardX runtime whose private-side peer dials the
+	// public entry. It is kept separate from Role so normal entry-group
+	// lifecycle code can still be reused without confusing reverse and forward
+	// runtimes that happen to share a tunnel id.
+	Reverse                  bool              `json:"reverse,omitempty"`
 	TransportVersion         string            `json:"transportVersion,omitempty"`
 	V3Transport              string            `json:"v3Transport,omitempty"`
 	V3Host                   string            `json:"v3Host,omitempty"`
@@ -2670,6 +2675,9 @@ type fxpSpec struct {
 	RelayPeerID              string            `json:"relayPeerId,omitempty"`
 	RelayKey                 string            `json:"relayKey,omitempty"`
 	DNSGeneration            int               `json:"dnsGeneration,omitempty"`
+	ReverseConnectHost       string            `json:"reverseConnectHost,omitempty"`
+	ReverseListenPort        int               `json:"reverseListenPort,omitempty"`
+	ReverseConnectPort       int               `json:"reverseConnectPort,omitempty"`
 }
 
 type fxpExitEndpoint struct {
@@ -2781,6 +2789,12 @@ func main() {
 	go actionWorker()
 	go selfTestPoller(cfg)
 	go agentEventStream(cfg)
+	// Probe the lightweight presence endpoint immediately.  Waiting for the
+	// first full reconciliation response leaves a freshly restarted Agent
+	// invisible while rule restoration or a network transition is still in
+	// progress.  Older panels answer with 404/405 and heartbeatPresenceRequest
+	// disables the probe and wakes the legacy heartbeat path automatically.
+	agentPresenceSupported.Store(true)
 	go agentPresenceLoop(cfg)
 	go agentMetricsScheduler(cfg)
 	go agentDNSWatchScheduler()
@@ -3177,6 +3191,11 @@ func agentPresenceLoop(cfg Config) {
 			retries.reset()
 			continue
 		}
+		// Keep public address discovery independent from the expensive full
+		// heartbeat.  A manual address change can otherwise wait for the next
+		// reconciliation cycle before the panel receives the new address and
+		// starts the normal recovery path.
+		publicIPs()
 		retryAttempt := retries.active()
 		var nextInterval int
 		var attemptGeneration uint64
@@ -3748,6 +3767,7 @@ func heartbeat(cfg Config, forceReconcile ...bool) (heartbeatResult, error) {
 	if currentStatic.DefaultNetworkInterface != "" {
 		payload["defaultNetworkInterface"] = currentStatic.DefaultNetworkInterface
 	}
+	payload["nginxTargetIssues"] = nginxIssueSnapshot()
 	if len(dnsChanges) > 0 {
 		payload["dnsChanged"] = dnsChanges
 	}
@@ -3780,7 +3800,7 @@ func heartbeat(cfg Config, forceReconcile ...bool) (heartbeatResult, error) {
 	if resp.TrafficReportInterval > 0 {
 		setActiveTrafficReportIntervalSeconds(resp.TrafficReportInterval)
 	}
-	preserveDNSChangesAfterHeartbeat(dnsChanges, resp.ReconciliationCoalesced)
+	preserveDNSChangesAfterHeartbeat(dnsChanges, resp.ReconciliationCoalesced || resp.RequestLocalState)
 	if shouldCommitHeartbeatStaticReport(compactEnabled, shouldReportStatic, resp.ReconciliationCoalesced) {
 		currentStatic.ReportedAt = time.Now()
 		currentStatic.Initialized = true
@@ -4989,6 +5009,11 @@ func handleActionJobWithRuntimeSnapshot(cfg Config, a action, releaseRuntimeGate
 		if ok && len(a.PreCommands) > 0 {
 			ok = runRuntimeShellBatch(a.PreCommands, "prepare") && ok
 		}
+		var targetIssues []nginxTargetIssue
+		nginxSync := a.ForwardType == "nginx-runtime-sync"
+		if ok && nginxSync {
+			a.ManagedConfigs, targetIssues = prepareNginxTargets(a.ManagedConfigs)
+		}
 		if ok && len(a.ManagedConfigs) > 0 {
 			var err error
 			started := time.Now()
@@ -5037,10 +5062,16 @@ func handleActionJobWithRuntimeSnapshot(cfg Config, a action, releaseRuntimeGate
 			}
 			logf("managed config rollback complete forwardType=%s ok=%v configs=%d", a.ForwardType, rollbackOK, len(a.ManagedConfigs))
 		} else if ok && managedConfigTx != nil {
+			commit := func() {
+				managedConfigTx.commit()
+				if nginxSync {
+					publishNginxIssues(targetIssues)
+				}
+			}
 			if jobResult != nil && jobResult.hasDependents() {
 				rollbackCommands := append([]string(nil), a.RollbackCommands...)
 				jobResult.setFinalizers(
-					managedConfigTx.commit,
+					commit,
 					func() {
 						rollbackOK := managedConfigTx.rollback()
 						if len(rollbackCommands) > 0 {
@@ -5052,8 +5083,10 @@ func handleActionJobWithRuntimeSnapshot(cfg Config, a action, releaseRuntimeGate
 					},
 				)
 			} else {
-				managedConfigTx.commit()
+				commit()
 			}
+		} else if ok && nginxSync {
+			publishNginxIssues(nil)
 		}
 		logGostRuntimeProxySummary(runtimeConfigPath, runtimeServiceName)
 		logGostRuntimeProxySummary(tunnelRuntimeConfigPath, tunnelRuntimeServiceName)
@@ -7335,7 +7368,7 @@ func fxpMatchesRunning(spec *fxpSpec, desiredGroups ...*fxpSpec) bool {
 	}
 	normalized := normalizeFXPSpec(*spec)
 	if isSharedFXPEntry(normalized) {
-		id := fxpEntryGroupServerID(normalized.TransportVersion, normalized.TunnelID)
+		id := fxpEntryGroupServerIDForSpec(normalized)
 		configPath := fxpConfigPath(normalized)
 		var desiredGroup *fxpSpec
 		if len(desiredGroups) > 0 && desiredGroups[0] != nil {

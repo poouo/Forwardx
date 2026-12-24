@@ -8,6 +8,7 @@ type PlanBenefits = Parameters<typeof planResourceText>[0] & {
   portCount: number;
   trafficLimit: number;
   trafficMode?: string | null;
+  trafficResetMode?: string | null;
   rateLimitMbps: number;
   maxRules: number;
   maxConnections: number;
@@ -28,7 +29,7 @@ export function PlanCheckoutBenefits({ plan, durationDays }: { plan: PlanBenefit
         </div>
         {limitedTraffic && spansMonths && <div className="text-xs text-muted-foreground">
           <dt className="sr-only">{t("流量周期")}</dt>
-          <dd>{t("流量按月重置，重置日以订阅为准。")}</dd>
+          <dd>{plan.trafficResetMode === "one_time" ? t("流量在有效期内累计，套餐到期后清零。") : t("流量按月重置，重置日以订阅为准。")}</dd>
         </div>}
       </dl>
       <div className="space-y-2 border-t border-border/50 pt-2">

@@ -1,6 +1,14 @@
 export const PLAN_TRAFFIC_MODES = ["both", "outbound", "inbound_outbound"] as const;
 export type PlanTrafficMode = typeof PLAN_TRAFFIC_MODES[number];
 
+/** How a finite plan's traffic quota is replenished. */
+export const PLAN_TRAFFIC_RESET_MODES = ["periodic", "one_time"] as const;
+export type PlanTrafficResetMode = typeof PLAN_TRAFFIC_RESET_MODES[number];
+
+export function normalizePlanTrafficResetMode(value: unknown): PlanTrafficResetMode {
+  return value === "one_time" ? "one_time" : "periodic";
+}
+
 export function normalizePlanTrafficMode(value: unknown): PlanTrafficMode {
   return value === "outbound" || value === "inbound_outbound" ? value : "both";
 }

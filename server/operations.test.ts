@@ -46,6 +46,12 @@ test("local dev seed supplies 30 days of operations fixtures without network cal
         assert.equal((await rt.queryRaw('SELECT COUNT(*) n FROM operations_traffic_daily'))[0].n, 0);
         process.env.FORWARDX_DEV_PANEL = "1";
         await seedDevPanelData();
+        const devPaymentConfig = JSON.parse(await (await import("./server/repositories/settingsRepository.ts")).getSetting("paymentConfig"));
+        assert.equal(devPaymentConfig.enabled, true);
+        assert.equal(devPaymentConfig.gmpay.enabled, true);
+        assert.deepEqual(devPaymentConfig.gmpay.networks, ["tron", "polygon"]);
+        assert.equal(devPaymentConfig.gmpay.network, "tron");
+        assert.ok(devPaymentConfig.gmpay.apiBase.endsWith(".invalid"));
         const now = Math.floor(Date.now()/1000), today = operationsDay(now), start = today - 29*86400;
         const overview = await ops.getOperationsOverview(start, today+86400);
         assert.equal(overview.trend.length, 30);

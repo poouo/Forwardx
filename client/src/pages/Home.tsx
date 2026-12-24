@@ -630,8 +630,13 @@ function DashboardContent() {
   const accountCacheScope = user?.id ? String(user.id) : "current";
   const accountExpiresAt = currentUserTraffic ? currentUserTraffic.expiresAt ?? null : activeSubscription?.expiresAt ?? null;
   const expiry = quota.hasQuota ? getExpiryStatus(accountExpiresAt) : { label: "---", tone: "normal" as const };
-  const canForward = isAdmin || !!currentUserTraffic?.canAddRules;
-  const canForwardText = canForward ? translateText("转发已启用") : translateText("转发已停用");
+  const manuallyPaused = !isAdmin && currentUserTraffic?.forwardAccessPauseReason === "manual";
+  const canForward = isAdmin || (!manuallyPaused && !!currentUserTraffic?.canAddRules);
+  const canForwardText = canForward
+    ? translateText("转发已启用")
+    : manuallyPaused
+      ? translateText("无转发权限，请联系管理员")
+      : translateText("转发已停用");
   const quotaExpiryText = quota.hasQuota ? formatDate(accountExpiresAt) : "---";
   const quotaProgressText = quota.hasQuota
     ? trafficLimit > 0

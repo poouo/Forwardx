@@ -151,7 +151,7 @@ Agent 通过完整心跳声明 `linkSpeedSupported: true`，并领取 `linkSpeed
 
 专项验证：`node --import tsx --test server/linkSpeed.test.ts`，以及在 `agent/` 执行 `go test -run TestLinkSpeed ./...`。如需真实运行时集成测试，可设置 `FORWARDX_SPEED_FIXTURES_DIR` 后运行前述服务端测试生成本地回环配置，再设置 `FORWARDX_SPEED_RUNTIME_TEST_BIN`、`FORWARDX_SPEED_FXP_TEST_BIN` 为本机对应二进制路径，执行 Agent 的 `TestLinkSpeedActualRuntimePaths`。
 
-回环集成测试之外，还应在独立主机或网络命名空间中验证双节点、三节点的 TCP/UDP。ForwardX V1/V3 的 UDP 临时入口通过本地中转连接可路由的 FXP 监听器，避免回环绑定的 UDP socket 向远端发包失败；V2 临时配置需补齐 UDP 监听/出口端口后再建立 WireGuard 代理。验证时同时检查实时采样、双向结果、取消后重测、临时端口回收，以及测速数据未计入业务规则和用户套餐。
+回环集成测试之外，还应在独立主机或网络命名空间中验证双节点、三节点的 TCP/UDP。ForwardX V1/V3 的 UDP 临时入口通过本地中转连接可路由的 FXP 监听器，避免回环绑定的 UDP socket 向远端发包失败。V2 标准或 ForwardxWG 临时配置需补齐 UDP 监听/出口端口后再建立 WireGuard 代理，ForwardX UDP 混淆优化使用 `v2udp`，UDP 通过临时端口和 FXP 自适应纠错会话测速，TCP 也通过同一 UDP 载体的可靠字节流测速。验证时同时检查实时采样、双向结果、取消后重测、临时端口回收，以及测速数据未计入业务规则和用户套餐。
 
 ## 常用验证
 

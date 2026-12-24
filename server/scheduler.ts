@@ -421,7 +421,7 @@ async function runTelegramReminders() {
       if (user.accountEnabled === false) continue;
       if (!notificationRecipientId(user, channel.channel)) continue;
 
-      if (expiryReminder && user.expiresAt) {
+      if (expiryReminder && !user.autoRenewEnabled && user.expiresAt) {
         const expiresAt = new Date(user.expiresAt).getTime();
         const daysLeft = Math.ceil((expiresAt - now) / (24 * 60 * 60 * 1000));
         const key = dayKey(`telegramReminder:expiry:${daysLeft}`, user.id);
@@ -632,8 +632,10 @@ export function startScheduler() {
   const monthlyTrafficReset = createNonOverlappingScheduledTask("monthly traffic reset", async () => {
     await runMonthlyTrafficReset();
   });
-  const expirationCheck = createNonOverlappingScheduledTask("subscription and account expiration", async () => {
+  const subscriptionExpirationCheck = createNonOverlappingScheduledTask("subscription expiration and auto-renewal", async () => {
     await runSubscriptionExpirationCheck();
+  });
+  const expirationCheck = createNonOverlappingScheduledTask("account expiration", async () => {
     await runExpirationCheck();
   });
   const hostBillingCycleCheck = createNonOverlappingScheduledTask("host billing cycle extension", async () => {
@@ -723,6 +725,10 @@ export function startScheduler() {
   repeatAfter(forwardingMaintenance, 5 * 60 * 1000, 20_000);
   repeatAfter(ipSwitchObservation, 30_000, 22_000);
   repeatAfter(portEntryMaintenance, 60_000, 25_000);
+  // Renewals are processed just before their expiry boundary. A minute cadence
+  // gives the wallet charge and entitlement update time to settle before the
+  // account-level expiration sweep.
+  repeatAfter(subscriptionExpirationCheck, 60 * 1000, 16_000);
   repeatAfter(expirationCheck, 60 * 60 * 1000, 16_000);
   // Keep host expiry dates responsive without changing the account-expiration
   // scan cadence or creating a timer per host.

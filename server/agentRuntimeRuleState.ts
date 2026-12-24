@@ -5,9 +5,9 @@ function validPort(value: unknown) {
   return Number.isInteger(port) && port > 0 && port <= 65535 ? port : 0;
 }
 
-export type ForwardXRuntimeTransportVersion = "v1" | "v2" | "v3";
+export type ForwardXRuntimeTransportVersion = "v1" | "v2" | "v2udp" | "v3";
 
-const REPORTED_FORWARDX_TRANSPORT_VERSIONS: ReadonlySet<string> = new Set(["v1", "v2", "v3"]);
+const REPORTED_FORWARDX_TRANSPORT_VERSIONS: ReadonlySet<string> = new Set(["v1", "v2", "v2udp", "v3"]);
 
 /** Keeps a reported transport version and drops anything the panel cannot trust. */
 export function normalizeForwardXRuntimeTransportVersion(value: unknown): ForwardXRuntimeTransportVersion | undefined {

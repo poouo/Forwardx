@@ -21,9 +21,9 @@ import { SlidingTabsList, type SlidingTabItem } from "@/components/ui/sliding-ta
 import DataSectionLoading from "@/components/DataSectionLoading";
 import TrafficBillingConfigManager from "@/components/TrafficBillingConfigManager";
 import { PlanDetails } from "@/components/PlanDetails";
-import { PlanTrafficModeBadge, PlanTrafficModeField } from "@/components/PlanTrafficMode";
+import { PlanTrafficModeBadge, PlanTrafficModeField, PlanTrafficResetBadge, PlanTrafficResetField } from "@/components/PlanTrafficMode";
 import { DynamicRateLimitFields } from "@/components/DynamicRateLimitFields";
-import { normalizePlanTrafficMode, type PlanTrafficMode } from "@shared/planTraffic";
+import { normalizePlanTrafficMode, normalizePlanTrafficResetMode, type PlanTrafficMode, type PlanTrafficResetMode } from "@shared/planTraffic";
 import { ProductStockBadge, ProductStockField } from "@/components/ProductStock";
 import { PlanDescriptionEditor } from "@/components/PlanDescriptionEditor";
 import { useUrlTab } from "@/hooks/useUrlTab";
@@ -54,6 +54,8 @@ type PlanForm = {
   portCount: string;
   trafficGB: string;
   trafficMode: PlanTrafficMode;
+  trafficResetMode: PlanTrafficResetMode;
+  allowAutoRenew: boolean;
   rateLimitMbps: string;
   dynamicRateLimit: DynamicRateLimitConfig;
   maxRules: string;
@@ -117,6 +119,8 @@ const emptyForm: PlanForm = {
   portCount: "20",
   trafficGB: "0",
   trafficMode: "both",
+  trafficResetMode: "periodic",
+  allowAutoRenew: false,
   rateLimitMbps: "0",
   dynamicRateLimit: { ...DEFAULT_DYNAMIC_RATE_LIMIT },
   maxRules: "20",
@@ -288,7 +292,7 @@ function PlanCard({
         </PlanDetails>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
           <span className="whitespace-nowrap text-muted-foreground">{translateText("流量计算方式")}</span>
-          <div className="ml-auto min-w-0 text-right"><PlanTrafficModeBadge mode={plan.trafficMode} /></div>
+          <div className="ml-auto flex min-w-0 flex-wrap justify-end gap-1 text-right"><PlanTrafficModeBadge mode={plan.trafficMode} /><PlanTrafficResetBadge mode={plan.trafficResetMode} /></div>
         </div>
         <MobileInfoRow label={translateText("状态")}>
           <PlanStatusQuickToggle
@@ -602,6 +606,8 @@ function toForm(plan: any): PlanForm {
     portCount: String(plan.portCount ?? 20),
     trafficGB: String(Number(plan.trafficLimit || 0) / 1024 / 1024 / 1024 || 0),
     trafficMode: normalizePlanTrafficMode(plan.trafficMode),
+    trafficResetMode: normalizePlanTrafficResetMode(plan.trafficResetMode),
+    allowAutoRenew: plan.allowAutoRenew === true || Number(plan.allowAutoRenew) === 1,
     rateLimitMbps: String(Number(plan.rateLimitMbps || 0) || 0),
     dynamicRateLimit: parseDynamicRateLimit(plan.dynamicRateLimit),
     maxRules: String(plan.maxRules ?? 20),
@@ -642,6 +648,8 @@ function payload(form: PlanForm) {
     portCount: Math.max(0, Math.floor(Number(form.portCount || 0))),
     trafficLimit: Math.max(0, Math.floor(Number(form.trafficGB || 0) * 1024 * 1024 * 1024)),
     trafficMode: form.trafficMode,
+    trafficResetMode: form.trafficResetMode,
+    allowAutoRenew: form.allowAutoRenew,
     rateLimitMbps: Math.max(0, Math.floor(Number(form.rateLimitMbps || 0))),
     dynamicRateLimit: {
       ...form.dynamicRateLimit,
@@ -1302,6 +1310,7 @@ export default function Plans() {
               <InputWithUnit id="plan-total-traffic" unit="GB" type="number" min={0} value={form.trafficGB} onChange={(e) => setForm({ ...form, trafficGB: e.target.value })} />
             </div>
             <PlanTrafficModeField value={form.trafficMode} onChange={trafficMode => setForm({ ...form, trafficMode })} />
+            <PlanTrafficResetField value={form.trafficResetMode} onChange={trafficResetMode => setForm({ ...form, trafficResetMode })} />
             <div className="space-y-2">
               <div className="flex min-h-5 items-center gap-1">
                 <Label htmlFor="plan-rate-limit">{translateText("限速")}</Label>
@@ -1365,6 +1374,14 @@ export default function Plans() {
                     </div>
                     <Switch id="plan-allow-new-purchase" className="shrink-0" checked={form.allowNewPurchase}
                       onCheckedChange={(allowNewPurchase) => setForm(current => ({ ...current, allowNewPurchase }))} />
+                  </div>
+                  <div className="flex items-center justify-between gap-3 rounded-md bg-muted/20 px-3 py-2 sm:col-span-2">
+                    <div className="min-w-0">
+                      <Label htmlFor="plan-allow-auto-renew">{translateText("允许自动续费")}</Label>
+                      <p className="text-xs text-muted-foreground">{translateText("开启后，用户可以选择在到期时使用余额自动续费一个套餐周期。")}</p>
+                    </div>
+                    <Switch id="plan-allow-auto-renew" className="shrink-0" checked={form.allowAutoRenew}
+                      onCheckedChange={(allowAutoRenew) => setForm(current => ({ ...current, allowAutoRenew }))} />
                   </div>
                   {form.id && (
                     <div className="flex items-center justify-between gap-3 rounded-md bg-muted/20 px-3 py-2 sm:col-span-2">

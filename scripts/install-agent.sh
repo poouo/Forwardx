@@ -32,6 +32,7 @@ if [ -n "${FORWARDX_REALM_VERSION:-}" ]; then
   FORWARDX_REALM_VERSION_EXPLICIT="true"
 fi
 FORWARDX_REALM_VERSION="${FORWARDX_REALM_VERSION:-2.9.4}"
+RUN_PANEL_INSTALLER_FAILURE_STAGE=""
 SERVICE_NAME="forwardx-agent"
 GO_AGENT_BIN="/usr/local/bin/forwardx-agent"
 FXP_BIN="/usr/local/bin/forwardx-fxp"
@@ -190,9 +191,11 @@ run_panel_installer() {
   local token="$2"
   local low_speed_time="${3:-$FORWARDX_CURL_LOW_SPEED_TIME}"
   local tmp_script
+  RUN_PANEL_INSTALLER_FAILURE_STAGE=""
 
   if [ -z "${PANEL_URL:-}" ]; then
     echo "[错误] 缺少 PANEL_URL"
+    RUN_PANEL_INSTALLER_FAILURE_STAGE="configuration"
     return 1
   fi
 
@@ -208,11 +211,13 @@ run_panel_installer() {
     --speed-time "$low_speed_time" \
     "$url" -o "$tmp_script"; then
     rm -f "$tmp_script"
+    RUN_PANEL_INSTALLER_FAILURE_STAGE="download"
     return 1
   fi
 
   if [ ! -s "$tmp_script" ] || ! bash -n "$tmp_script"; then
     rm -f "$tmp_script"
+    RUN_PANEL_INSTALLER_FAILURE_STAGE="validation"
     return 1
   fi
 
@@ -237,6 +242,7 @@ run_panel_installer() {
   fi
 
   rm -f "$tmp_script"
+  RUN_PANEL_INSTALLER_FAILURE_STAGE="execute"
   return "$rc"
 }
 
@@ -263,11 +269,17 @@ do_install() {
   echo ""
 
   echo "[信息] 正在从面板获取安装脚本..."
-  if ! run_panel_installer "install" "$agent_token" 60; then
+  if run_panel_installer "install" "$agent_token" 60; then
+    return 0
+  else
+    local rc=$?
     echo ""
-    echo "[错误] 无法从面板获取安装脚本"
-    echo "       请检查面板地址和网络连接"
-    exit 1
+    case "$RUN_PANEL_INSTALLER_FAILURE_STAGE" in
+      download) echo "[错误] 无法从面板获取安装脚本"; echo "       请检查面板地址和网络连接" ;;
+      validation) echo "[错误] 面板返回的 Agent 安装脚本无效，安装已中止" ;;
+      *) echo "[错误] Agent 安装脚本执行失败（退出码: $rc）"; echo "       请查看上方具体错误；如果是转发组件失败，可使用 fwxm agent tools install <组件> 重试" ;;
+    esac
+    exit "$rc"
   fi
 }
 
@@ -292,10 +304,17 @@ do_upgrade() {
   echo ""
 
   echo "[信息] 正在从面板获取最新安装脚本..."
-  if ! run_panel_installer "upgrade" "$agent_token" 60; then
+  if run_panel_installer "upgrade" "$agent_token" 60; then
+    return 0
+  else
+    local rc=$?
     echo ""
-    echo "[错误] 升级失败：无法从面板获取安装脚本"
-    exit 1
+    case "$RUN_PANEL_INSTALLER_FAILURE_STAGE" in
+      download) echo "[错误] 升级失败：无法从面板获取安装脚本"; echo "       请检查面板地址和网络连接" ;;
+      validation) echo "[错误] 升级失败：面板返回的 Agent 安装脚本无效" ;;
+      *) echo "[错误] Agent 升级脚本执行失败（退出码: $rc）"; echo "       请查看上方具体错误；如果是转发组件失败，可使用 fwxm agent tools install <组件> 重试" ;;
+    esac
+    exit "$rc"
   fi
 }
 

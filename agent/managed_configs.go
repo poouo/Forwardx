@@ -69,7 +69,10 @@ func validateManagedConfigSpec(spec managedConfigSpec, data []byte, stagedPath s
 	}
 	if command := strings.TrimSpace(spec.ValidateCommand); command != "" {
 		command = strings.ReplaceAll(command, "{{path}}", shellQuote(stagedPath))
-		if !runShell(command) {
+		if ok, output := runShellWithOutput(command); !ok {
+			if spec.Path == nginxConfigPath && output != "" {
+				return fmt.Errorf("%s validation command failed: %s", spec.Path, output)
+			}
 			return fmt.Errorf("%s validation command failed", spec.Path)
 		}
 	}

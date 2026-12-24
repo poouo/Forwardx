@@ -4,13 +4,42 @@
 
 ## [Unreleased]
 
+## [2.3.312] - 2026-12-24
+### Payments
+
+- Enabled USDT networks now appear as separate choices in plan checkout, wallet top-ups, subscription renewal and administrator test orders, such as USDT (TRON) and USDT (Polygon). Orders retain the selected network and show its warning during checkout.
+- The development panel seeds simulated TRON and Polygon settings behind an `.invalid` gateway. Existing local payment settings are left untouched.
+
+### OpenWrt
+
+- Release OpenWrt Agent and LuCI `.ipk` packages. Bulk Agent upgrades skip OpenWrt hosts. The per-host upgrade dialog tells administrators to download the matching architecture package and upgrade it manually, and the server rejects accidental standard upgrade tasks.
+
+### Versions
+
+- This release is panel `2.3.312`, Android / iOS `2.4.27`, Agent `2.2.221`, and ForwardX FXP runtime `2.2.125`.
+
 ### Hosts and monitoring
 
 - Host and probe-service deletion now clears history in small batches to avoid long transactions and heavy database load. Port-forward template repair is scoped to the target host, with supporting history and relationship indexes added.
+- Nginx forwarding targets now validate IPs and domains before configuration generation, so a malformed target cannot invalidate the entire managed configuration. DNS resolution changes are refreshed for the forwarding target.
 
 ### Administration
 
+- A manual administrator pause now remains in effect after a user buys or renews a plan. The user interface shows “Forwarding is unavailable. Contact the administrator.” New registrations start with forwarding enabled.
 - User subscription management now consistently shows the user's email and removes the display-name or remark in parentheses.
+- Agent Token management adds copyable enrollment keys and assigned Agent Tokens, with clearer new-host, OpenWrt plugin and connection recovery flows.
+- Unified input focus styling across host, rule and tunnel forms, and improved bulk rule import/transfer and connection-mode badges.
+- Plans can disable periodic traffic resets for one-time traffic packages. Repeated purchases during the active period add quota without extending expiry, and usage is cleared when the last one-time package expires.
+- Administrators can enable wallet auto-renewal per plan. Users opt in from the subscription page, and the original purchase period is charged before expiry with idempotent handling and normal expiry when the balance is insufficient.
+
+### ForwardX
+
+- Fixed Agent installers swallowing Mimic, Nginx and Realm failures. The installer now prints the reason, lists incomplete components and returns a failure status while keeping the Agent service installed. Retry with `fwxm agent tools install <component>`.
+- Agent heartbeats can restore online state promptly for the host bound to a trusted token. Installation IDs prevent different hosts sharing a batch token from taking over one another.
+- ForwardX V2 now offers `ForwardX UDP optimized obfuscation`. It does not depend on WireGuard and reuses FXP UDP AES-GCM encryption, fragmentation and reassembly, replay protection, session limits, queue controls and multi-exit failover.
+- The new UDP option uses adaptive Reed-Solomon FEC, incremental repairs, path selection across up to four source ports, per-path packet size probes and batching under load. TCP business traffic now shares the same UDP carrier through an ordered reliable byte stream with retransmission. Recovery adds bandwidth and CPU cost.
+- High-rate UDP now keeps a larger bounded repair history and burst queue, and uses larger Linux per-socket buffers for `v2udp` only. It does not change sysctls or the V1 and WireGuard transports.
+- The optimized UDP transport requires Agent `2.2.221` or later and the matching FXP runtime on every node and currently does not support reverse tunnels. V2 descriptions and port labels now cover both WireGuard and the independent UDP transport options.
 
 ## [2.3.311] - 2026-12-19
 

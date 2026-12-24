@@ -244,12 +244,13 @@ test("speed paths preserve multi-hop transports and the job coordinates/cleans e
     );
     assert.equal(created.state, "completed");
 
-    for (const version of ["v1", "v2", "v3"]) {
+    for (const version of ["v1", "v2", "v2udp", "v3"]) {
       const fxp = await buildLinkSpeedPlan(
         {
           ...tunnel,
           mode: "forwardx",
-          forwardxVersion: version,
+          forwardxVersion: version === "v2udp" ? "v2" : version,
+          ...(version === "v2udp" ? { wireguardVariant: "forwardxudp" } : {}),
           v3Transport: "ws",
           v3Path: "/speed",
         },
@@ -266,6 +267,8 @@ test("speed paths preserve multi-hop transports and the job coordinates/cleans e
         const middle = fxp.hosts.get(2)![0].config;
         const exit = fxp.hosts.get(3)!.find((c) => c.kind === "fxp")!.config;
         assert.equal(entry.transportVersion, version);
+        assert.equal(middle.transportVersion, version);
+        assert.equal(exit.transportVersion, version);
         assert.equal(entry.exitPeerId, "2");
         assert.equal(middle.role, "relay");
         assert.equal(middle.relayPeerId, "3");

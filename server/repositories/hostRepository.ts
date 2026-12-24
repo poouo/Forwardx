@@ -30,7 +30,7 @@ import { repairForwardGroupRuleIntegrity } from "../forwardGroupRuleIntegrity";
 import { pageResult, pageWindowForTotal, type PageRequest } from "../../shared/pagination";
 import { recordConfigAuditEvent, shouldAuditConfigPatch } from "../configAudit";
 import { HOST_ONLINE_TTL_MS } from "../hostHeartbeatPolicy";
-import { invalidateAgentAuthTokenCandidates } from "./tokenRepository";
+import { invalidateAgentAuthTokenCandidates, isBatchAgentAuthToken } from "./tokenRepository";
 import { hostAvailabilityRecorder } from "./hostAvailabilityRepository";
 import { getSetting, setSetting } from "./settingsRepository";
 import {
@@ -416,6 +416,7 @@ export async function getHostUpgradeCandidates(input: Omit<HostListQuery, keyof 
     .select({
       id: hosts.id,
       isOnline: hosts.isOnline,
+      osInfo: hosts.osInfo,
       lastHeartbeat: hosts.lastHeartbeat,
       agentVersion: hosts.agentVersion,
       agentUpgradeId: hosts.agentUpgradeId,
@@ -1124,11 +1125,17 @@ export async function extendDueHostBillingPeriods(now = new Date()) {
 export async function getHostByAgentToken(token: string, installationId?: string) {
   const db = await getDb();
   if (!db) return undefined;
+  if (!installationId && await isBatchAgentAuthToken(token)) return undefined;
   const condition = installationId
     ? and(eq(hosts.agentToken, token), eq(hosts.agentInstallationId, installationId))
     : eq(hosts.agentToken, token);
   const r = await db.select().from(hosts).where(condition).orderBy(desc(hosts.id)).limit(1);
   if (r[0] || !installationId) return r[0];
+  const tokenRow = await db.select({ registrationMode: agentTokens.registrationMode })
+    .from(agentTokens).where(eq(agentTokens.token, token)).limit(1);
+  // Batch tokens identify each host by installationId. Never fall through to
+  // another host sharing the token when that exact installation is absent.
+  if (tokenRow[0]?.registrationMode === "batch") return undefined;
   // A stale installation must resolve to the current owner so callers can
   // return the explicit superseded response instead of a misleading 401.
   const current = await db.select().from(hosts).where(eq(hosts.agentToken, token)).orderBy(desc(hosts.id)).limit(1);
@@ -1163,6 +1170,9 @@ export async function getHostAgentIdentityByToken(token: string, installationId?
     .orderBy(desc(hosts.id))
     .limit(1);
   if (rows[0] || !installationId) return rows[0];
+  const tokenRow = await db.select({ registrationMode: agentTokens.registrationMode })
+    .from(agentTokens).where(eq(agentTokens.token, token)).limit(1);
+  if (tokenRow[0]?.registrationMode === "batch") return undefined;
   const current = await db.select({ id: hosts.id, name: hosts.name })
     .from(hosts)
     .where(eq(hosts.agentToken, token))

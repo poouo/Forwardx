@@ -7,7 +7,7 @@ import { withKeyedTaskLock } from "../keyedTaskLock";
 import { reorderProducts } from "../repositories/productOrder";
 import { PLAN_DESCRIPTION_MAX_LENGTH } from "../../shared/planDescription";
 import { MAX_PRODUCT_STOCK } from "../../shared/productStock";
-import { PLAN_TRAFFIC_MODES } from "../../shared/planTraffic";
+import { PLAN_TRAFFIC_MODES, PLAN_TRAFFIC_RESET_MODES } from "../../shared/planTraffic";
 import { trafficCheckInSettingsSchema } from "../../shared/trafficCheckIn";
 import { MAX_PLAN_ORDER_TIMEOUT_MINUTES, MAX_PLAN_PURCHASE_AMOUNT_CENTS, PLAN_BILLING_CYCLE_DAYS, planBillingCycles, readPlanCyclePrices, type PlanCyclePriceRule } from "../../shared/planPurchase";
 import { DEFAULT_DYNAMIC_RATE_LIMIT, normalizeDynamicRateLimit, parseDynamicRateLimit, validateDynamicRateLimit } from "../../shared/dynamicRateLimit";
@@ -35,6 +35,8 @@ const planInput = z.object({
   portCount: z.number().int().min(0).max(65535).default(20),
   trafficLimit: z.number().int().min(0).default(0),
   trafficMode: z.enum(PLAN_TRAFFIC_MODES).default("both"),
+  trafficResetMode: z.enum(PLAN_TRAFFIC_RESET_MODES).default("periodic"),
+  allowAutoRenew: z.boolean().default(false),
   rateLimitMbps: z.number().int().min(0).max(1_000_000).default(0),
   dynamicRateLimit: z.object({
     enabled: z.boolean().default(false),
@@ -290,6 +292,12 @@ export const plansRouter = router({
     .mutation(async ({ input, ctx }) => {
       const result = await db.setUserSubscriptionSelfRenewal(input.id, input.allowSelfRenew);
       appendPanelLog("info", `[Plan] updated self-renewal subscription=${input.id} user=${result.userId} enabled=${input.allowSelfRenew} operator=${ctx.user.id}`);
+      return result;
+    }),
+  setSubscriptionAutoRenewal: protectedProcedure
+    .input(z.object({ id: z.number().int().positive(), enabled: z.boolean() }))
+    .mutation(async ({ input, ctx }) => {
+      const result = await db.setUserSubscriptionAutoRenewal(input.id, ctx.user.id, input.enabled);
       return result;
     }),
   cancelSubscription: adminProcedure

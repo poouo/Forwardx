@@ -648,6 +648,17 @@ test("network test selectors show host status without redundant selection checkm
   assert.match(source, /<ItemIcon className="h-4 w-4 text-primary"/);
 });
 
+test("field focus uses one restrained border treatment without stacked inset rings", () => {
+  for (const file of ["input.tsx", "select.tsx", "textarea.tsx"]) {
+    const source = readFileSync("client/src/components/ui/" + file, "utf8");
+    assert.match(source, /focus:outline-hidden/);
+    assert.doesNotMatch(source, /focus(?:-visible)?:ring-2|ring-inset/);
+  }
+  assert.ok(css.includes(".pearl-field:focus, .pearl-select-trigger:focus"));
+  assert.ok(css.includes("box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 22%, transparent)"));
+  assert.ok(css.includes(".pearl-select-trigger[data-state=\"open\"]"));
+});
+
 test("agent token management removes the decorative encryption banner but retains actionable install warnings", () => {
   const source = readFileSync("client/src/components/AgentTokenManager.tsx", "utf8");
   assert.doesNotMatch(source, /通讯已加密|ShieldCheck/);

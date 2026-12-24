@@ -2,6 +2,7 @@ import type { Request } from "express";
 import * as db from "./db";
 import { agentTokenFingerprint, parseAgentAuthProof, verifyAgentAuthProofDetails } from "./agentCrypto";
 import { recordAuthenticatedAgentActivity } from "./agentActivity";
+import { HOST_ONLINE_TTL_MS } from "./hostHeartbeatPolicy";
 
 export const AGENT_AUTH_RESULT_HEADER = "X-ForwardX-Agent-Auth-Result";
 export const AGENT_AUTH_RESULT_ACCEPTED = "accepted";
@@ -44,6 +45,25 @@ export function getAgentAuthRequestPath(req: Request) {
   return `${baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
+function needsOnlineHeartbeat(host: any) {
+  if (!host?.isOnline) return true;
+  const timestamp = new Date(host.lastHeartbeat as any).getTime();
+  return !Number.isFinite(timestamp) || Date.now() - timestamp > HOST_ONLINE_TTL_MS;
+}
+
+// Authentication is already a successful inbound Agent connection.  If the
+// normal heartbeat was delayed by runtime reconciliation, repair a stale DB
+// status from this accepted request as well.  The write is intentionally only
+// done for stale/offline rows, so ordinary reports do not add heartbeat load.
+async function repairStaleOnlineStatus(host: any) {
+  if (!host?.id || !needsOnlineHeartbeat(host)) return;
+  try {
+    await db.touchHostHeartbeat(Number(host.id));
+  } catch (error) {
+    console.warn(`[AgentStatus] stale online repair failed host=${host.id}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 export async function getAgentHostFromRequest(
   req: Request,
   options: { recordActivity?: boolean } = {},
@@ -55,7 +75,10 @@ export async function getAgentHostFromRequest(
     ? (req as any).agentInstallationId
     : undefined;
   const host = await db.getHostByAgentToken(token, installationId);
-  if (host && options.recordActivity !== false) recordAuthenticatedAgentActivity((host as any).id);
+  if (host) {
+    if (options.recordActivity !== false) recordAuthenticatedAgentActivity((host as any).id);
+    await repairStaleOnlineStatus(host);
+  }
   return host;
 }
 
@@ -67,7 +90,9 @@ export async function getAgentHostIdentityFromRequest(req: Request) {
     ? (req as any).agentInstallationId
     : undefined;
   const host = await db.getAgentAuthHostIdentity(token, { installationId });
-  if (host) recordAuthenticatedAgentActivity((host as any).id);
+  if (host) {
+    recordAuthenticatedAgentActivity((host as any).id);
+  }
   return host;
 }
 

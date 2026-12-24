@@ -79,6 +79,9 @@ jobs:
           printf '\n' >> "$bundle/ARCH"
           if bash "$bundle/install.sh" --check; then exit 1; fi
 
+      - name: Build OpenWrt Agent and LuCI packages
+        run: bash scripts/build-openwrt-packages.sh
+
       - name: Upload Agent binaries to GitHub Release
         shell: bash
         env:
@@ -101,6 +104,11 @@ jobs:
             dist/agent/THIRD_PARTY_NOTICES.md
             dist/agent/RUNTIME_LICENSE.txt
             dist/agent/RUNTIME_BUILD.txt
+            dist/openwrt/forwardx-agent-openwrt-x86_64.ipk
+            dist/openwrt/forwardx-agent-openwrt-arm64.ipk
+            dist/openwrt/luci-app-forwardx-openwrt-x86_64.ipk
+            dist/openwrt/luci-app-forwardx-openwrt-arm64.ipk
+            dist/openwrt/SHA256SUMS
           )
 
           for file in "${files[@]}"; do

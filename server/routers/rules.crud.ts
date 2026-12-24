@@ -1,3 +1,4 @@
+import { isValidTargetHost } from "../../shared/ruleTarget";
 import { proxyOverrideDisabledReason, proxyOverrideValue, type ProxyProtocolOverride } from "../../shared/proxyProtocol";
 import { resolveRuleProxyProtocolOptions } from "../gostProxyProtocol";
 import {checkFamilyBackend,effectiveFamilies,ruleFamilies} from "../forwardFamily";
@@ -39,10 +40,7 @@ import { resolveRuleOperationOwner } from "../ruleOperationOwner";
 import { personalRuleGroupIdsSchema } from "../../shared/ruleGroups";
 import { assertPersonalRuleGroups } from "../repositories/ruleGroupRepository";
 
-const targetHostSchema = z.string().min(1).max(253).refine(
-  (v) => /^[a-zA-Z0-9]([a-zA-Z0-9\-_.]*[a-zA-Z0-9])?$|^[a-fA-F0-9:.]+$/.test(v.trim()),
-  "请输入有效的 IP 地址或域名"
-);
+const targetHostSchema = z.string().trim().min(1).max(253).refine(isValidTargetHost, "请输入有效的 IP 地址或域名");
 
 const failoverTargetSchema = z.object({
   targetIp: z.string().max(253).optional().default(""),
@@ -786,6 +784,7 @@ export async function createDirectForwardRuleForActor(
   input: any,
   options: { reasonPrefix?: string } = {},
 ) {
+  if (!isValidTargetHost(input.targetIp)) throw new TRPCError({ code: "BAD_REQUEST", message: "请输入有效的 IP 地址或域名" });
   restrictProxyInput(actor.role, input);
   await requireRuleTelegramNotifyReady(!!input.telegramErrorNotifyEnabled);
   const {
@@ -983,10 +982,7 @@ export const crudRulesRouter = router({
       forwardGroupId: z.number().nullable().optional(),
       sourcePort: z.number().int().min(0).max(65535), // 0 = 随机分配
       listenFamily:z.enum(["ipv4","ipv6"]).nullish(), targetFamily:z.enum(["ipv4","ipv6"]).nullish(),
-      targetIp: z.string().min(1).max(253).refine(
-        (v) => /^[a-zA-Z0-9]([a-zA-Z0-9\-_.]*[a-zA-Z0-9])?$|^[a-fA-F0-9:.]+$/.test(v.trim()),
-        "请输入有效的 IP 地址或域名"
-      ),
+      targetIp: targetHostSchema,
       targetPort: z.number().int().min(1).max(65535),
       isEnabled: z.boolean().optional().default(true),
       telegramErrorNotifyEnabled: z.boolean().optional().default(false),
@@ -1214,10 +1210,7 @@ export const crudRulesRouter = router({
       forwardGroupId: z.number().nullable().optional(),
       sourcePort: z.number().int().min(0).max(65535).optional(),
       listenFamily:z.enum(["ipv4","ipv6"]).nullish(), targetFamily:z.enum(["ipv4","ipv6"]).nullish(),
-      targetIp: z.string().min(1).max(253).refine(
-        (v) => /^[a-zA-Z0-9]([a-zA-Z0-9\-_.]*[a-zA-Z0-9])?$|^[a-fA-F0-9:.]+$/.test(v.trim()),
-        "请输入有效的 IP 地址或域名"
-      ).optional(),
+      targetIp: targetHostSchema.optional(),
       targetPort: z.number().int().min(1).max(65535).optional(),
       telegramErrorNotifyEnabled: z.boolean().optional(),
       blockHttp: z.boolean().optional(),

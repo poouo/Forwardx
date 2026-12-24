@@ -91,6 +91,12 @@ func validateConfig(cfg config) error {
 	if cfg.Role == "entry-group" {
 		return validateEntryGroupConfig(cfg)
 	}
+	if cfg.Role == "reverse-entry-group" {
+		return validateReverseEntryGroupConfig(cfg)
+	}
+	if cfg.Role == "reverse-exit" {
+		return validateReverseExitConfig(cfg)
+	}
 	if cfg.Key == "" {
 		return errors.New("empty key")
 	}
@@ -131,6 +137,76 @@ func validateConfig(cfg config) error {
 		}
 	}
 	return nil
+}
+
+func validateReverseEntryGroupConfig(cfg config) error {
+	if !cfg.Reverse || cfg.Key == "" {
+		return errors.New("reverse-entry-group requires reverse and key")
+	}
+	if cfg.ReverseListenPort <= 0 || cfg.ReverseListenPort > 65535 {
+		return fmt.Errorf("bad reverse listen port %d", cfg.ReverseListenPort)
+	}
+	if len(cfg.Entries) == 0 {
+		return errors.New("reverse-entry-group requires at least one entry")
+	}
+	lanes := newEntryListenLaneRegistry(len(cfg.Entries) * 2)
+	for i, entry := range cfg.Entries {
+		if entry.RuleID <= 0 {
+			return fmt.Errorf("reverse-entry-group entry %d requires rule id", i)
+		}
+		if entry.ListenPort <= 0 || entry.ListenPort > 65535 {
+			return fmt.Errorf("reverse-entry-group entry %d has bad listen port %d", i, entry.ListenPort)
+		}
+		if err := validateReverseProtocol(entry.Protocol); err != nil {
+			return fmt.Errorf("reverse-entry-group entry %d: %w", i, err)
+		}
+		if protocolHas(entry, "tcp") {
+			if err := lanes.add(entryListenLane{network: "tcp", host: entry.ListenHost, port: entry.ListenPort, index: i}); err != nil {
+				return err
+			}
+		}
+		if protocolHas(entry, "udp") {
+			if err := lanes.add(entryListenLane{network: "udp", host: entry.ListenHost, port: udpListenPort(entry), index: i}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateReverseExitConfig(cfg config) error {
+	if !cfg.Reverse || cfg.Key == "" || strings.TrimSpace(cfg.ReverseConnectHost) == "" || cfg.ReverseConnectPort <= 0 || cfg.ReverseConnectPort > 65535 {
+		return errors.New("reverse-exit requires reverse, key, reverseConnectHost, and reverseConnectPort")
+	}
+	if len(cfg.Entries) == 0 {
+		if cfg.TargetIP == "" || cfg.TargetPort <= 0 || cfg.TargetPort > 65535 {
+			return errors.New("reverse-exit requires at least one configured target")
+		}
+		return nil
+	}
+	seen := make(map[int]struct{}, len(cfg.Entries))
+	for i, entry := range cfg.Entries {
+		if entry.RuleID <= 0 || entry.TargetIP == "" || entry.TargetPort <= 0 || entry.TargetPort > 65535 {
+			return fmt.Errorf("reverse-exit entry %d requires rule id and target", i)
+		}
+		if err := validateReverseProtocol(entry.Protocol); err != nil {
+			return fmt.Errorf("reverse-exit entry %d: %w", i, err)
+		}
+		if _, ok := seen[entry.RuleID]; ok {
+			return fmt.Errorf("reverse-exit duplicate rule id %d", entry.RuleID)
+		}
+		seen[entry.RuleID] = struct{}{}
+	}
+	return nil
+}
+
+func validateReverseProtocol(protocol string) error {
+	switch normalizeProtocol(protocol) {
+	case "tcp", "udp", "both":
+		return nil
+	default:
+		return fmt.Errorf("unsupported protocol %q", protocol)
+	}
 }
 
 type entryListenLane struct {

@@ -1,3 +1,4 @@
+import { isReverseTunnel, tunnelConnectionLabel } from "./tunnelDirection";
 import { forwardGroupRouteMembers } from "./forwardGroup";
 
 /**
@@ -284,7 +285,7 @@ export function resolveRulePath(input: RulePathInput): Array<{
       segments.push({
         kind: "tunnel",
         label: tunnel.name || `隧道 #${tunnel.id}`,
-        sublabel: tunnel.connectionDirection === "reverse" ? "反向隧道" : undefined,
+        sublabel: isReverseTunnel(tunnel) ? tunnelConnectionLabel(tunnel) : undefined,
         status: tunnel.latestLatencyIsTimeout ? "error" : latencyStatus(tunnel.latestLatencyMs),
         latencyMs: tunnel.latestLatencyMs ?? null,
         tunnelId: tunnel.id,

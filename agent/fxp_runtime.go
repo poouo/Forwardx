@@ -45,14 +45,15 @@ func normalizeFXPTransportVersion(version string) string {
 func isSharedFXPEntry(spec fxpSpec) bool {
 	version := normalizeFXPTransportVersion(spec.TransportVersion)
 	return strings.EqualFold(strings.TrimSpace(spec.Role), "entry") &&
-		(version == "v1" || version == forwardXWireGuardVersion || version == "v3") &&
+		(version == "v1" || version == forwardXWireGuardVersion || version == forwardXUDPOptimizedVersion || version == "v3") &&
 		spec.TunnelID > 0 && spec.RuleID > 0 && spec.ListenPort > 0
 }
 
 func isFXPEntryGroup(spec fxpSpec) bool {
 	version := normalizeFXPTransportVersion(spec.TransportVersion)
-	return strings.EqualFold(strings.TrimSpace(spec.Role), fxpEntryGroupRole) &&
-		(version == "v1" || version == forwardXWireGuardVersion || version == "v3") &&
+	role := strings.ToLower(strings.TrimSpace(spec.Role))
+	return (role == fxpEntryGroupRole || role == "reverse-entry-group") &&
+		(version == "v1" || version == forwardXWireGuardVersion || version == forwardXUDPOptimizedVersion || version == "v3") &&
 		spec.TunnelID > 0
 }
 
@@ -60,8 +61,26 @@ func fxpEntryGroupKey(transportVersion string, tunnelID int) string {
 	return normalizeFXPTransportVersion(transportVersion) + ":" + strconv.Itoa(tunnelID)
 }
 
+func fxpEntryGroupKeyForSpec(spec fxpSpec) string {
+	key := fxpEntryGroupKey(spec.TransportVersion, spec.TunnelID)
+	if spec.Reverse {
+		return "reverse:" + key
+	}
+	return key
+}
+
+// fxpEntryGroupServerID is retained for legacy callers. New code should use
+// fxpEntryGroupServerIDForSpec so reverse and forward groups cannot collide.
 func fxpEntryGroupServerID(transportVersion string, tunnelID int) string {
-	return fxpEntryGroupRole + ":" + fxpEntryGroupKey(transportVersion, tunnelID)
+	return fxpEntryGroupServerIDForSpec(fxpSpec{TransportVersion: transportVersion, TunnelID: tunnelID})
+}
+
+func fxpEntryGroupServerIDForSpec(spec fxpSpec) string {
+	role := fxpEntryGroupRole
+	if spec.Reverse {
+		role = "reverse-entry-group"
+	}
+	return role + ":" + fxpEntryGroupKeyForSpec(spec)
 }
 
 func fxpEntryIdentity(spec fxpSpec) string {
@@ -75,13 +94,14 @@ func fxpEntryMatches(left fxpSpec, right fxpSpec) bool {
 	return isSharedFXPEntry(left) && isSharedFXPEntry(right) &&
 		left.TransportVersion == right.TransportVersion &&
 		left.TunnelID == right.TunnelID &&
+		left.Reverse == right.Reverse &&
 		fxpServerSignature(left) == fxpServerSignature(right)
 }
 
 func fxpEntryGroupContains(group fxpSpec, entry fxpSpec) bool {
 	group = normalizeFXPSpec(group)
 	entry = normalizeFXPSpec(entry)
-	if !isFXPEntryGroup(group) || !isSharedFXPEntry(entry) || group.TransportVersion != entry.TransportVersion || group.TunnelID != entry.TunnelID {
+	if !isFXPEntryGroup(group) || !isSharedFXPEntry(entry) || group.TransportVersion != entry.TransportVersion || group.TunnelID != entry.TunnelID || group.Reverse != entry.Reverse {
 		return false
 	}
 	for _, candidate := range group.Entries {
@@ -126,8 +146,14 @@ func buildSharedFXPEntryGroup(entries []fxpSpec, tunnelID int, transportVersion 
 			compatible = append(compatible, entry)
 		}
 	}
+	reverse := len(compatible) > 0 && compatible[0].Reverse
+	groupRole := fxpEntryGroupRole
+	if reverse {
+		groupRole = "reverse-entry-group"
+	}
 	group := fxpSpec{
-		Role:             fxpEntryGroupRole,
+		Role:             groupRole,
+		Reverse:          reverse,
 		TransportVersion: transportVersion,
 		TunnelID:         tunnelID,
 		Entries:          compatible,
@@ -152,6 +178,7 @@ func desiredSharedFXPEntryGroup(current *fxpSpec, removal *fxpSpec) (fxpSpec, bo
 	if removal != nil && strings.TrimSpace(removal.TransportVersion) != "" {
 		transportVersion = normalizeFXPTransportVersion(removal.TransportVersion)
 	}
+	reverse := (current != nil && current.Reverse) || (removal != nil && removal.Reverse)
 	if removal != nil && (tunnelID <= 0 || transportVersion == "") {
 		for _, persisted := range loadPersistedFXPSpecs() {
 			if fxpRemovalMatchesEntry(*removal, persisted) {
@@ -173,6 +200,9 @@ func desiredSharedFXPEntryGroup(current *fxpSpec, removal *fxpSpec) (fxpSpec, bo
 			continue
 		}
 		if persisted.TransportVersion != transportVersion {
+			continue
+		}
+		if persisted.Reverse != reverse {
 			continue
 		}
 		if removal != nil && fxpRemovalMatchesEntry(*removal, persisted) {
@@ -371,10 +401,9 @@ func sharedFXPEntryGroupMutationForAction(actionIndex int, item action) (sharedF
 		if raw.TunnelID <= 0 || (role != "" && !strings.EqualFold(role, "entry")) {
 			return sharedFXPEntryGroupMutation{}, false
 		}
-		transportVersion := normalizeFXPTransportVersion(raw.TransportVersion)
 		return sharedFXPEntryGroupMutation{
 			actionIndex: actionIndex,
-			key:         fxpEntryGroupKey(transportVersion, raw.TunnelID),
+			key:         fxpEntryGroupKeyForSpec(raw),
 			spec:        raw,
 		}, true
 	}
@@ -385,7 +414,7 @@ func sharedFXPEntryGroupMutationForAction(actionIndex int, item action) (sharedF
 	}
 	return sharedFXPEntryGroupMutation{
 		actionIndex:      actionIndex,
-		key:              fxpEntryGroupKey(spec.TransportVersion, spec.TunnelID),
+		key:              fxpEntryGroupKeyForSpec(spec),
 		spec:             spec,
 		appendEntry:      op == "apply",
 		replaceConflicts: item.Op == "apply",
@@ -415,7 +444,7 @@ func attachDesiredSharedFXPEntryGroups(actions []action) {
 		if !isSharedFXPEntry(persisted) {
 			continue
 		}
-		if group := groups[fxpEntryGroupKey(persisted.TransportVersion, persisted.TunnelID)]; group != nil {
+		if group := groups[fxpEntryGroupKeyForSpec(persisted)]; group != nil {
 			group.add(persisted)
 		}
 	}
@@ -495,7 +524,7 @@ func (m *actionMessage) get() string {
 
 func fxpServerID(spec fxpSpec) string {
 	if isFXPEntryGroup(spec) {
-		return fxpEntryGroupServerID(spec.TransportVersion, spec.TunnelID)
+		return fxpEntryGroupServerIDForSpec(spec)
 	}
 	return normalizeFXPTransportVersion(spec.TransportVersion) + ":" + spec.Role + ":" + strconv.Itoa(spec.TunnelID) + ":" + strconv.Itoa(spec.RuleID) + ":" + strconv.Itoa(spec.ListenPort)
 }
@@ -504,14 +533,35 @@ func normalizeFXPSpec(spec fxpSpec) fxpSpec {
 	spec.Role = strings.ToLower(strings.TrimSpace(spec.Role))
 	spec.TransportVersion = normalizeFXPTransportVersion(spec.TransportVersion)
 	spec.V3Transport = strings.ToLower(strings.TrimSpace(spec.V3Transport))
-	if spec.Role == fxpEntryGroupRole {
+	if spec.Role == fxpEntryGroupRole || spec.Role == "reverse-entry-group" {
+		// Group-level credentials and reverse connection parameters are the
+		// source of truth. Carry them into every normalized entry before the
+		// entry is validated. Without this, reverse groups lose their key while
+		// normalization clears the group fields below.
+		groupKey := spec.Key
+		groupReverseHost := spec.ReverseConnectHost
+		groupReverseListen := spec.ReverseListenPort
+		groupReverseConnect := spec.ReverseConnectPort
 		entries := make([]fxpSpec, 0, len(spec.Entries))
 		byIdentity := map[string]int{}
 		for _, entry := range spec.Entries {
 			entry.Entries = nil
 			entry.Role = "entry"
+			entry.Reverse = spec.Reverse || spec.Role == "reverse-entry-group"
 			entry.TransportVersion = spec.TransportVersion
 			entry.TunnelID = spec.TunnelID
+			if entry.Key == "" {
+				entry.Key = groupKey
+			}
+			if entry.ReverseConnectHost == "" {
+				entry.ReverseConnectHost = groupReverseHost
+			}
+			if entry.ReverseListenPort <= 0 {
+				entry.ReverseListenPort = groupReverseListen
+			}
+			if entry.ReverseConnectPort <= 0 {
+				entry.ReverseConnectPort = groupReverseConnect
+			}
 			entry = normalizeFXPSpec(entry)
 			if !isSharedFXPEntry(entry) || entry.Key == "" {
 				continue
@@ -538,9 +588,11 @@ func normalizeFXPSpec(spec fxpSpec) fxpSpec {
 		spec.ListenPort = 0
 		spec.UDPListenPort = 0
 		spec.Protocol = ""
-		spec.Key = ""
+		// Keep group credentials and reverse parameters for persistence and
+		// runtime startup. They are inherited by entries above.
 		return spec
 	}
+	reverseExitEntries := spec.Entries
 	spec.Entries = nil
 	spec.Protocol = normalizeRuntimeProtocol(spec.Protocol)
 	spec.ListenHost = strings.TrimSpace(spec.ListenHost)
@@ -586,13 +638,26 @@ func normalizeFXPSpec(spec fxpSpec) fxpSpec {
 	}
 	sort.Slice(targets, func(i, j int) bool { return targets[i].RuleID < targets[j].RuleID })
 	spec.UDPTargets = targets
+	if spec.Reverse && strings.EqualFold(spec.Role, "reverse-exit") {
+		spec.Entries = make([]fxpSpec, 0, len(reverseExitEntries))
+		for _, entry := range reverseExitEntries {
+			entry.Entries = nil
+			entry.TunnelID = spec.TunnelID
+			entry.Protocol = normalizeRuntimeProtocol(entry.Protocol)
+			entry.TargetIP = strings.TrimSpace(entry.TargetIP)
+			if entry.RuleID <= 0 || entry.TargetIP == "" || entry.TargetPort <= 0 || entry.TargetPort > 65535 {
+				continue
+			}
+			spec.Entries = append(spec.Entries, entry)
+		}
+	}
 	return spec
 }
 
 func fxpServerSignature(spec fxpSpec) string {
 	spec = normalizeFXPSpec(spec)
 	if isFXPEntryGroup(spec) {
-		parts := []string{spec.Role, spec.TransportVersion, strconv.Itoa(spec.TunnelID)}
+		parts := []string{spec.Role, strconv.FormatBool(spec.Reverse), spec.TransportVersion, strconv.Itoa(spec.TunnelID)}
 		if spec.TransportVersion == "v3" {
 			parts = append(parts, fxpV3OptionsSignature(spec))
 		}
@@ -655,7 +720,11 @@ func fxpServerSignature(spec fxpSpec) string {
 
 func fxpConfigPath(spec fxpSpec) string {
 	if isFXPEntryGroup(spec) || isSharedFXPEntry(spec) {
-		return fmt.Sprintf("%s/fxp-entry-group-%s-%d.json", fxpRuntimeDir, normalizeFXPTransportVersion(spec.TransportVersion), spec.TunnelID)
+		prefix := "fxp-entry-group"
+		if spec.Reverse {
+			prefix = "fxp-reverse-entry-group"
+		}
+		return fmt.Sprintf("%s/%s-%s-%d.json", fxpRuntimeDir, prefix, normalizeFXPTransportVersion(spec.TransportVersion), spec.TunnelID)
 	}
 	role := strings.ToLower(strings.TrimSpace(spec.Role))
 	return fmt.Sprintf("%s/fxp-%s-%d-%d-%d.json", fxpRuntimeDir, role, spec.TunnelID, spec.RuleID, spec.ListenPort)
@@ -976,6 +1045,9 @@ func fxpRuleReadinessCandidates(spec fxpSpec) []fxpSpec {
 }
 
 func fxpRuntimeListenersReady(spec fxpSpec, listenSnapshot *runtimeListenSnapshot) bool {
+	if spec.Reverse && strings.EqualFold(spec.Role, "reverse-exit") {
+		return fxpRuntimeProcessExists(fxpConfigPath(spec))
+	}
 	endpoints := fxpListenEndpoints(spec)
 	if len(endpoints) == 0 {
 		return false
@@ -1098,6 +1170,9 @@ func adoptExistingFXP(spec fxpSpec, signature string, configPath string, expecte
 func fxpListenEndpoints(spec fxpSpec) map[string]int {
 	spec = normalizeFXPSpec(spec)
 	endpoints := map[string]int{}
+	if spec.Reverse && strings.EqualFold(spec.Role, "reverse-exit") {
+		return endpoints
+	}
 	if isFXPEntryGroup(spec) {
 		for _, entry := range spec.Entries {
 			for protocol, port := range fxpListenEndpoints(entry) {
@@ -1317,7 +1392,7 @@ func launchFXPProcessLocked(cfg Config, spec fxpSpec, actionMessage *actionMessa
 		actionMessage.set("fxp transport config rejected version=%s: %v", spec.TransportVersion, err)
 		return false
 	}
-	if (!isFXPEntryGroup(spec) && (spec.Key == "" || spec.ListenPort <= 0)) || (isFXPEntryGroup(spec) && len(spec.Entries) == 0) {
+	if (!isFXPEntryGroup(spec) && (spec.Key == "" || (spec.ListenPort <= 0 && !(spec.Reverse && strings.EqualFold(spec.Role, "reverse-exit"))))) || (isFXPEntryGroup(spec) && (len(spec.Entries) == 0 || (spec.Reverse && (spec.ReverseListenPort <= 0 || spec.Key == "")))) {
 		actionMessage.set("fxp invalid config role=%s tunnel=%d rule=%d port=%d", spec.Role, spec.TunnelID, spec.RuleID, spec.ListenPort)
 		return false
 	}
@@ -1453,7 +1528,7 @@ func launchFXPProcessLocked(cfg Config, spec fxpSpec, actionMessage *actionMessa
 		return false
 	}
 	spec = withFXPAgentIdentity(spec, cfg)
-	if isFXPEntryGroup(spec) || spec.Role == "exit" {
+	if (isFXPEntryGroup(spec) && !spec.Reverse) || (spec.Role == "exit" && !spec.Reverse) {
 		spec.ControlSocket = configPath + ".sock"
 	}
 	logf(

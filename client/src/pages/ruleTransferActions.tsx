@@ -1,3 +1,4 @@
+import { isValidTargetHost } from "@shared/ruleTarget";
 import { proxyOverrideValue } from "@shared/proxyProtocol";
 import { t as translateText } from "@/i18n";
 import { chunkBatchItems } from "@/lib/batchOperations";
@@ -20,9 +21,7 @@ export function isValidPort(port: number, allowZero = false) {
   return Number.isInteger(port) && port >= (allowZero ? 0 : 1) && port <= 65535;
 }
 
-export function isValidTargetHost(value: string) {
-  return /^[a-zA-Z0-9]([a-zA-Z0-9\-_.]*[a-zA-Z0-9])?$|^[a-fA-F0-9:.]+$/.test(value.trim());
-}
+export { isValidTargetHost };
 
 export function normalizeRuleProtocol(value: unknown): RuleProtocol {
   return value === "tcp" || value === "udp" || value === "both" ? value : "both";

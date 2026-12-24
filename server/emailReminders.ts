@@ -17,6 +17,7 @@ export interface ReminderUser {
   expiresAt?: Date | string | number | null;
   trafficLimit?: number | string | null;
   trafficUsed?: number | string | null;
+  autoRenewEnabled?: boolean | number | null;
 }
 
 export interface EmailReminderConfig {
@@ -136,7 +137,7 @@ function collectCandidates(config: EmailReminderConfig, users: ReminderUser[], n
     // 没有邮箱的用户只在抄送管理员时才有意义。
     if (!email && !config.adminCopy) continue;
 
-    if (config.expiryReminder && user.expiresAt) {
+    if (config.expiryReminder && !user.autoRenewEnabled && user.expiresAt) {
       const expiresAt = new Date(user.expiresAt).getTime();
       const daysLeft = Math.max(0, Math.ceil((expiresAt - now) / DAY_MS));
       if (Number.isFinite(expiresAt) && expiresAt - now > -DAY_MS && daysLeft <= EXPIRY_REMINDER_DAYS) {

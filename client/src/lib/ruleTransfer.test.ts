@@ -50,6 +50,14 @@ function transferFile(rule: unknown) {
   };
 }
 
+test("rule imports reject malformed IPs in primary and failover destinations", () => {
+  const targetIp = "144.22.215.671";
+  assert.equal(parseRuleTransferFile(transferFile(validRule({ targetIp }))).ok, false);
+  assert.equal(parseRuleTransferFile(transferFile(validRule({
+    failoverEnabled: true, failoverTargets: [{ targetIp, targetPort: 443 }],
+  }))).ok, false);
+});
+
 test("rule transfer parser preserves a valid exported rule", () => {
   const rule = validRule({ protocol: "both", failoverEnabled: true, isEnabled: false });
   const parsed = parseRuleTransferFile(transferFile(rule));

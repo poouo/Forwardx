@@ -28,7 +28,7 @@ import {
 } from "../portReservations";
 import { withKeyedTaskLock } from "../keyedTaskLock";
 import { normalizeForwardXVersion, normalizeWireGuardVariant, WIREGUARD_VARIANTS, type WireGuardVariant } from "../../shared/forwardTypes";
-import { AGENT_REVERSE_GOST_VERSION, isReverseTunnel, supportsReverseTunnel } from "../../shared/tunnelDirection";
+import { AGENT_REVERSE_GOST_VERSION, isReverseTunnel, supportsReverseTunnel, TUNNEL_CONNECTION_METHODS, tunnelConnectionMethod } from "../../shared/tunnelDirection";
 import { reverseGostCertificate } from "../reverseGostTunnel";
 import { clearReverseTunnelConnection, getReverseTunnelConnectionStatus } from "../reverseTunnelStatus";
 import { isForwardXWireGuardV2, requiredForwardXWireGuardAgentVersion } from "../forwardXWireGuard";
@@ -62,7 +62,7 @@ const tunnelNetworkTypeSchema = z.enum(["public", "private"]);
 const tunnelModeSchema = z.enum(["forwardx", "tls", "wss", "tcp", "mtls", "mwss", "mtcp", "nginx_stream"]);
 const forwardXVersionSchema = z.enum(["v1", "v2", "v3"]);
 const tunnelDirectionInputFields = {
-  connectionDirection: z.enum(["forward", "reverse"]).optional(),
+  connectionDirection: z.enum(TUNNEL_CONNECTION_METHODS).optional(),
   reverseConnectHost: z.string().trim().max(253).nullable().optional(),
   reverseListenPort: z.number().int().min(0).max(65535).optional(),
 };
@@ -80,14 +80,13 @@ async function configureReverseTunnel(options: {
     return { connectionDirection: "forward", reverseConnectHost: null, reverseListenPort: 0, reverseCertPem: null, reverseKeyPem: null };
   }
   if (!supportsReverseTunnel(next.mode, next.forwardxVersion)) {
-    throw new Error("反向隧道仅支持 GOST TLS 和 ForwardX V2");
+    throw new Error("当前隧道模式暂不支持反向连接");
   }
   if (next.entryGroupId || next.exitGroupId || next.hopHostIds?.length >= 3 || dbBool(next.loadBalanceEnabled)) {
     throw new Error("反向隧道仅支持单入口和单出口");
   }
-  if (dbBool(next.udpOverTcp)) throw new Error("反向隧道暂不支持 UDP 混淆");
   const peerChanged = current && (Number(current.entryHostId) !== Number(entry.id) || Number(current.exitHostId) !== Number(exit.id));
-  if (next.mode === "tls" && (!isReverseTunnel(current) || current.mode !== "tls" || peerChanged || next.isEnabled !== false)
+  if (next.mode !== "forwardx" && next.mode !== "tcp" && (!isReverseTunnel(current) || current.mode !== next.mode || peerChanged || next.isEnabled !== false)
     && [entry, exit].some((host) => !isAgentVersionAtLeast(host.agentVersion, AGENT_REVERSE_GOST_VERSION))) {
     throw new Error(`GOST TLS 反向隧道需要将入口和出口 Agent 升级到 ${AGENT_REVERSE_GOST_VERSION} 或更高版本`);
   }
@@ -124,11 +123,11 @@ async function configureReverseTunnel(options: {
   }
   if (!reservation) throw new Error(port ? `入口 Agent 端口 ${port} 已被占用或正在分配` : "入口 Agent 已无可用隧道端口");
   reservations.push(reservation);
-  const certificate = next.mode === "tls"
+  const certificate = next.mode !== "forwardx" && next.mode !== "tcp"
     ? await reverseGostCertificate(peerChanged ? undefined : current)
     : { reverseCertPem: null, reverseKeyPem: null };
   return {
-    connectionDirection: "reverse",
+    connectionDirection: tunnelConnectionMethod(next),
     reverseConnectHost: address || null,
     reverseListenPort: reservation.port,
     ...(current && (!isReverseTunnel(current) || !current.secret || peerChanged)
@@ -182,7 +181,9 @@ async function requireForwardXWireGuardAgentVersions(hostIds: number[], variant:
   ));
   if (unsupported.length === 0) return;
   const labels = unsupported.map(({ id, host }) => host?.name || host?.ip || `主机 ${id}`).slice(0, 5);
-  const protocol = variant === "forwardxwg" ? "ForwardxWG" : "ForwardX V2";
+  const protocol = variant === "forwardxwg"
+    ? "ForwardxWG"
+    : variant === "forwardxudp" ? "ForwardX UDP 混淆优化" : "ForwardX V2";
   throw new Error(`${protocol} 需要链路内所有 Agent 升级到 v${minimumVersion} 或更高版本：${labels.join("、")}`);
 }
 
@@ -1094,7 +1095,7 @@ export const tunnelsRouter = router({
         let listenPort = requestedListenPort;
         if (isReverseTunnel(reverseOptions)) {
           listenPort = 0;
-          if (forwardxVersion === "v2") {
+          if (forwardxVersion === "v2" && wireguardVariant !== "forwardxudp") {
             const reservation = await hopRepo.reserveLocalTunnelExitPort(exitHostId);
             if (!reservation) throw new Error("出口 Agent 已无可用本地端口");
             heldReservations.push(reservation);
@@ -1178,7 +1179,7 @@ export const tunnelsRouter = router({
             ...extraExitNodes.map((node) => node.hostId),
           ]);
         }
-        const dedicatedExitUdpPort = !isReverseTunnel(reverseOptions) && (runtimeOptions.udpOverTcp || forwardxVersion === "v2");
+        const dedicatedExitUdpPort = !isReverseTunnel(reverseOptions) && (runtimeOptions.udpOverTcp || (forwardxVersion === "v2" && wireguardVariant !== "forwardxudp"));
         const mimicPort = dedicatedExitUdpPort
           ? await validateMimicUdpPort({
             port: input.mimicPort,
@@ -1459,7 +1460,9 @@ export const tunnelsRouter = router({
           ? dbBool((data as any).udpOverTcp)
           : dbBool((tunnel as any).udpOverTcp);
         const nextMimicEnabled = nextModeForRuntime === "forwardx" && nextUdpOverTcp;
-        const nextWireGuardEnabled = nextModeForRuntime === "forwardx" && nextForwardXVersion === "v2";
+        const nextWireGuardEnabled = nextModeForRuntime === "forwardx" && nextForwardXVersion === "v2" && normalizeWireGuardVariant(
+          (data as any).wireguardVariant ?? (tunnel as any).wireguardVariant,
+        ) !== "forwardxudp";
         const reverseOptions = await configureReverseTunnel({
           current: tunnel,
           next: {
@@ -1660,7 +1663,7 @@ export const tunnelsRouter = router({
         }
         validateTunnelExitStrategyRuntime(nextModeForRuntime, (data as any).loadBalanceStrategy);
         if ((data as any).isEnabled !== undefined) (data as any).disabledByGroup = false;
-        if (nextWireGuardEnabled && nextTunnelEnabled) {
+        if (nextForwardXVersion === "v2" && nextTunnelEnabled) {
           const entryHostIds = await getTunnelEntryTestHostIds({
             ...tunnel,
             ...data,

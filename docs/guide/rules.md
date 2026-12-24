@@ -69,6 +69,10 @@
 
 ForwardX 使用独立的 `forwardx-nginx` 运行时，监听规则配置的入口端口，不固定占用 80 端口。TCP、UDP 和 TCP+UDP 规则均可使用；是否支持某项高级参数由界面按当前模式显示。
 
+普通 Nginx 转发和 Nginx 隧道的目标域名由实际连接目标的 Agent 解析。隧道的最终目标需要在出口机上可解析。默认每 30 秒检查一次，发现地址变化后加快复查，至少连续 3 次结果一致且持续 10 秒才会切换。刚被替换的旧地址有 5 分钟防抖期。重载后新连接使用新地址，已建立的连接不会迁移。
+
+如果解析暂时失败，Agent 会优先沿用内存中上一次确认的地址，宽限期为 10 分钟。首次解析失败或超过宽限期，只停用对应目标，保留监听和其他规则，解析恢复后自动重新启用。此时端口处于监听状态并不代表目标可达。可查看规则上的警告，或在面板日志中按 `[NginxRuntime]` 和规则 ID 查找异常。此功能需同时更新面板和 Agent。
+
 ## 状态
 
 - **已启用**：规则配置开关已打开。
@@ -205,8 +209,9 @@ TXT 不保存协议、规则名称、启停、PROXY、限速和故障转移等�
 mimic 只用于 ForwardX 隧道，且规则协议需要包含 UDP：
 
 - V1：处理 FXP 的 UDP 承载。
-- V2：处理 userspace WireGuard 的外层 UDP。
-- TCP 仍走原 TCP 通道，不与同端口 UDP 混淆处理互相替代。
+- V2 标准或 ForwardxWG：处理 userspace WireGuard 的外层 UDP。
+- V2 的 ForwardX UDP 混淆优化使用独立的 FXP UDP 承载，默认无需 mimic。额外启用 mimic 时作用于该承载的 UDP 端口。
+- V1 和 WireGuard V2 的 TCP 仍走各自原有的 TCP/内层通道。ForwardX UDP 混淆优化的 TCP 会与 UDP 一样通过 FXP UDP 承载，不会把业务 TCP 误当成同端口 UDP。
 
 参与链路的 Agent 主机需要安装 `mimic`/`mimic-dkms`。Agent 安装脚本提供可选安装，默认不安装；也可以手动执行：
 

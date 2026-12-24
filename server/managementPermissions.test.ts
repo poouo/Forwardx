@@ -52,6 +52,7 @@ test("ordinary users cannot mint infrastructure or recover tokens, even when the
     () => userHosts.update({ id: 10, name: "forged" }),
     () => userHosts.prepareDelete({ id: 10 }), () => userHosts.deleteImpact({ id: 10 }), () => userHosts.delete({ id: 10 }),
     () => userTokens.list(), () => userTokens.configureDiscovery({ enabled: true }),
+    () => userTokens.createOpenWrtToken({ description: "unauthorized" }),
     () => userTokens.getInstallToken({ id: 10 }), () => userTokens.getInstallToken({ token: "legacy-user-secret" }),
     () => userTokens.update({ id: 10, description: "forged" }), () => userTokens.reorder({ ids: [10] }), () => userTokens.delete({ id: 10 }),
     () => userTunnels.create({ name: "forged", entryHostId: 10, exitHostId: 10, listenPort: 22000 }),
@@ -72,11 +73,15 @@ test("administrators retain management access; anonymous and disabled sessions c
   await hosts.createCaller(context("admin")).update({ id: created.id, name: "admin-renamed" });
   const discovery = await tokens.createCaller(context("admin")).configureDiscovery({});
   assert.match(discovery.key, /^[a-f0-9]{64}$/);
+  const openWrtCredential = await tokens.createCaller(context("admin")).createOpenWrtToken({ description: "OpenWrt test" });
+  assert.match(openWrtCredential.token, /^[a-f0-9]{64}$/);
+  assert.equal((await tokens.createCaller(context("admin")).getInstallToken({ id: openWrtCredential.id })).token, openWrtCredential.token);
   const credential = await (await import("./agentDiscovery")).enrollDiscoveredAgent(discovery.key, "a".repeat(64), "admin-agent");
   assert.equal((await tokens.createCaller(context("admin")).getInstallToken({ token: credential.token })).token, credential.token);
   for (const ctx of [context(null), { ...context("admin"), user: { id: 3, role: "admin", accountEnabled: false }, res: { clearCookie() {} } }]) {
     await assert.rejects(() => hosts.createCaller(ctx).create({ name: "forged", ip: "192.0.2.12" }), { code: "UNAUTHORIZED" });
     await assert.rejects(() => tokens.createCaller(ctx).configureDiscovery({}), { code: "UNAUTHORIZED" });
+    await assert.rejects(() => tokens.createCaller(ctx).createOpenWrtToken({}), { code: "UNAUTHORIZED" });
   }
 });
 

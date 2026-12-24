@@ -30,6 +30,7 @@ type DevResources = {
     multiEntryMultiExitTunnelId: number;
     sgUsWssTunnelId: number;
     relayTcpTunnelId: number;
+    reverseTunnelId: number;
   };
   groups: {
     entryGroupId: number;
@@ -995,6 +996,42 @@ async function seedTunnelsAndGroups(adminId: number, hostIds: number[]): Promise
     });
   }
 
+  const reverseTunnelId = await insertAndGetId("tunnels", {
+    userId: adminId,
+    name: "内网出口反向隧道",
+    entryHostId: hostIds[0],
+    exitHostId: hostIds[1],
+    mode: "tcp",
+    secret: "dev-reverse-secret",
+    listenPort: 0,
+    reverseConnectHost: "hk-entry.dev.forwardx.local",
+    reverseListenPort: 24101,
+    connectionDirection: "reverse",
+    rateLimitMbps: 300,
+    trafficMultiplier: 100,
+    portRangeStart: 24100,
+    portRangeEnd: 24199,
+    networkType: "public",
+    connectHost: "hk-entry.dev.forwardx.local",
+    isEnabled: true,
+    isRunning: true,
+    lastLatencyMs: 58,
+    lastTestStatus: "success",
+    lastTestMessage: "Reverse tunnel demo is ready",
+    lastTestAt: nowDate(),
+    sortOrder: 4,
+    createdAt: nowDate(),
+    updatedAt: nowDate(),
+  });
+  await insertAndGetId("tunnel_latency_stats", {
+    tunnelId: reverseTunnelId,
+    seriesKey: "total",
+    seriesLabel: "Reverse entry -> private exit",
+    latencyMs: 58,
+    isTimeout: false,
+    recordedAt: nowDate(),
+  });
+
   const addForwardGroupMembers = async (
     groupId: number,
     members: Array<{
@@ -1342,6 +1379,7 @@ async function seedTunnelsAndGroups(adminId: number, hostIds: number[]): Promise
       multiEntryMultiExitTunnelId,
       sgUsWssTunnelId,
       relayTcpTunnelId,
+      reverseTunnelId,
     },
     groups: {
       entryGroupId,
@@ -1357,6 +1395,86 @@ async function seedTunnelsAndGroups(adminId: number, hostIds: number[]): Promise
   };
 }
 
+/** Add the reverse-tunnel demo to an already-seeded local development database. */
+async function ensureDevReverseTunnelDemo() {
+  const admin = await getUserByUsername(DEV_ADMIN_USERNAME);
+  if (!admin) return;
+  const existingTunnel = (await queryRaw<{ id: number }>(
+    "SELECT id FROM tunnels WHERE userId = ? AND name = ? LIMIT 1",
+    [admin.id, "内网出口反向隧道"],
+  ))[0];
+  let tunnelId = Number(existingTunnel?.id || 0);
+  if (!tunnelId) {
+    const hosts = await queryRaw<{ id: number }>(
+      "SELECT id FROM hosts WHERE userId = ? ORDER BY sortOrder, id LIMIT 2",
+      [admin.id],
+    );
+    if (hosts.length < 2) return;
+    tunnelId = await insertAndGetId("tunnels", {
+      userId: admin.id,
+      name: "内网出口反向隧道",
+      entryHostId: hosts[0].id,
+      exitHostId: hosts[1].id,
+      mode: "tcp",
+      secret: "dev-reverse-secret",
+      listenPort: 0,
+      reverseConnectHost: "hk-entry.dev.forwardx.local",
+      reverseListenPort: 24101,
+      connectionDirection: "reverse",
+      rateLimitMbps: 300,
+      trafficMultiplier: 100,
+      portRangeStart: 24100,
+      portRangeEnd: 24199,
+      networkType: "public",
+      connectHost: "hk-entry.dev.forwardx.local",
+      isEnabled: true,
+      isRunning: true,
+      lastLatencyMs: 58,
+      lastTestStatus: "success",
+      lastTestMessage: "Reverse tunnel demo is ready",
+      lastTestAt: nowDate(),
+      sortOrder: 4,
+      createdAt: nowDate(),
+      updatedAt: nowDate(),
+    });
+    await insertAndGetId("tunnel_latency_stats", {
+      tunnelId,
+      seriesKey: "total",
+      seriesLabel: "Reverse entry -> private exit",
+      latencyMs: 58,
+      isTimeout: false,
+      recordedAt: nowDate(),
+    });
+  }
+  const existingRule = (await queryRaw<{ id: number }>(
+    "SELECT id FROM forward_rules WHERE userId = ? AND name = ? LIMIT 1",
+    [admin.id, "内网穿透 TCP 规则"],
+  ))[0];
+  if (existingRule) return;
+  const tunnel = (await queryRaw<{ entryHostId: number }>(
+    "SELECT entryHostId FROM tunnels WHERE id = ? LIMIT 1",
+    [tunnelId],
+  ))[0];
+  if (!tunnel?.entryHostId) return;
+  await insertAndGetId("forward_rules", {
+    userId: admin.id,
+    hostId: tunnel.entryHostId,
+    name: "内网穿透 TCP 规则",
+    forwardType: "gost",
+    protocol: "tcp",
+    sourcePort: 24180,
+    targetIp: "10.50.0.80",
+    targetPort: 8080,
+    tunnelId,
+    tunnelExitPort: 24181,
+    sortOrder: 4,
+    isRunning: true,
+    isEnabled: true,
+    createdAt: nowDate(),
+    updatedAt: nowDate(),
+  });
+}
+
 async function seedRules(hostIds: number[], resources: DevResources, usersSeed: DevUsers): Promise<DevRules> {
   const rules = [
     { userId: usersSeed.adminId, hostId: hostIds[0], name: "Website TCP forward", forwardType: "iptables", protocol: "tcp", sourcePort: 15201, targetIp: "2a0e:97c0:3f4:1::41d", targetPort: 5201, sortOrder: 0, isRunning: true },
@@ -1369,6 +1487,7 @@ async function seedRules(hostIds: number[], resources: DevResources, usersSeed: 
     { userId: usersSeed.adminId, hostId: hostIds[0], name: "Primary TLS tunnel rule", forwardType: "gost", protocol: "tcp", sourcePort: 24080, targetIp: "10.30.0.80", targetPort: 80, tunnelId: resources.tunnels.primaryTunnelId, tunnelExitPort: 24081, sortOrder: 1, isRunning: true },
     { userId: usersSeed.adminId, hostId: hostIds[2], name: "SG WSS tunnel standby", forwardType: "gost", protocol: "tcp", sourcePort: 25080, targetIp: "10.90.0.80", targetPort: 80, tunnelId: resources.tunnels.sgUsWssTunnelId, tunnelExitPort: 25081, sortOrder: 2, isRunning: false, disabledByTunnel: true },
     { userId: usersSeed.adminId, hostId: hostIds[0], name: "Relay TCP tunnel rule", forwardType: "gost", protocol: "both", sourcePort: 25180, targetIp: "10.91.0.80", targetPort: 8080, tunnelId: resources.tunnels.relayTcpTunnelId, tunnelExitPort: 25181, sortOrder: 3, isRunning: true, failoverEnabled: true, failoverTargets: JSON.stringify([{ targetIp: "10.91.0.81", targetPort: 8080 }]) },
+    { userId: usersSeed.adminId, hostId: hostIds[0], name: "内网穿透 TCP 规则", forwardType: "gost", protocol: "tcp", sourcePort: 24180, targetIp: "10.50.0.80", targetPort: 8080, tunnelId: resources.tunnels.reverseTunnelId, tunnelExitPort: 24181, sortOrder: 4, isRunning: true },
     { userId: usersSeed.adminId, hostId: hostIds[0], name: "Dev group template", forwardType: "nginx_stream", protocol: "both", sourcePort: 15566, targetIp: "10.20.0.88", targetPort: 25565, forwardGroupId: resources.groups.failoverGroupId, isForwardGroupTemplate: true, telegramErrorNotifyEnabled: true, sortOrder: 0, isRunning: false },
     { userId: usersSeed.adminId, hostId: hostIds[1], name: "API failover template", forwardType: "nginx_stream", protocol: "tcp", sourcePort: 16443, targetIp: "10.70.0.44", targetPort: 443, forwardGroupId: resources.groups.apiFailoverGroupId, isForwardGroupTemplate: true, telegramErrorNotifyEnabled: true, sortOrder: 1, isRunning: false, proxyProtocolSend: true },
     { userId: usersSeed.adminId, hostId: hostIds[2], name: "Media failover template", forwardType: "realm", protocol: "both", sourcePort: 19350, targetIp: "10.71.0.35", targetPort: 1935, forwardGroupId: resources.groups.mediaFailoverGroupId, isForwardGroupTemplate: true, sortOrder: 2, isRunning: false },
@@ -2322,13 +2441,34 @@ async function seedOperationsFinanceData(accounts: DevUsers, catalog: DevCatalog
   await insertAndGetId("user_subscriptions",{userId:accounts.adminId,planId:catalog.starterPlanId,source:"payment",status:"active",startedAt:now-60,createdAt:now-60,expiresAt:now+29*86400});
 }
 
+async function seedDevPaymentConfig() {
+  if (await getSetting("paymentConfig")) return;
+  // Development-only fixture. The gateway uses the reserved .invalid domain so orders cannot reach a real payment service.
+  await setSetting("paymentConfig", JSON.stringify({
+    enabled: true,
+    productName: "ForwardX Dev",
+    gmpay: {
+      enabled: true,
+      apiBase: "https://epusdt.dev.forwardx.invalid",
+      pid: "DEV-EPUSDT-10001",
+      secretKey: "dev-only-not-a-real-payment-secret",
+      network: "tron",
+      networks: ["tron", "polygon"],
+      signatureAlgorithm: "hmac-sha256",
+    },
+  }));
+}
 export async function seedDevPanelData() {
   if (!isDevPanelMode()) return;
   const db = await getDb();
   if (!db) return;
 
+  // Keep the payment fixture available on already-seeded development databases too.
+  await seedDevPaymentConfig();
+
   // Watch-mode restarts must not wipe tickets, rules or settings being debugged.
   if (await getSetting("devPanelSeededAt")) {
+    await ensureDevReverseTunnelDemo();
     await seedDevHostIpv6Entries();
     await seedDevHistoryTrend();
     seedDevStreamUnlockResults(await queryRaw<{ id: number; geoCountryCode: string; ip: string; ipv4: string; ipv6: string }>(

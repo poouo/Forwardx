@@ -6,11 +6,12 @@ export type ForwardRuleProtocol = "tcp" | "udp" | "both";
 export const FORWARDX_VERSIONS = ["v1", "v2", "v3"] as const;
 export type ForwardXVersion = (typeof FORWARDX_VERSIONS)[number];
 
-export const WIREGUARD_VARIANTS = ["standard", "forwardxwg"] as const;
+export const WIREGUARD_VARIANTS = ["standard", "forwardxwg", "forwardxudp"] as const;
 export type WireGuardVariant = (typeof WIREGUARD_VARIANTS)[number];
 
 export function normalizeWireGuardVariant(value: unknown): WireGuardVariant {
-  return value === "forwardxwg" ? "forwardxwg" : "standard";
+  if (value === "forwardxwg" || value === "forwardxudp") return value;
+  return "standard";
 }
 
 export function normalizeForwardXVersion(value: unknown): ForwardXVersion {

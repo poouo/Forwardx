@@ -1,4 +1,5 @@
 import { dbBool } from "../dbBoolean";
+import { isForwardXWireGuardV2 } from "../forwardXWireGuard";
 import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import {
   tunnels,
@@ -20,7 +21,7 @@ import { afterDatabaseTransactionSettled, executeRaw, getDatabaseKind, getDb, in
 import { boolValue, quoteIdentifier, sqlCountAll } from "../dbCompat";
 import { combineHostPortPolicyWithRange, combinePortPolicies, isPortAllowedByPolicy, pickAvailablePort, portPolicyFrom } from "../portPolicy";
 import { releaseHostPortReservations, reserveAvailableHostPort, reserveSpecificHostPort, type HostPortReservation } from "../portReservations";
-import { isReverseTunnel } from "../../shared/tunnelDirection";
+import { isReverseTunnel, REVERSE_TUNNEL_METHODS } from "../../shared/tunnelDirection";
 import { getHostById } from "./hostRepository";
 import { getForwardRulesByTunnel, getForwardRulesForAgent, updateForwardRule } from "./forwardRuleRepository";
 import { sqlBool } from "./repositoryUtils";
@@ -998,7 +999,7 @@ export async function findAvailableTunnelExitPort(
   const usedTunnelPorts = await db.select({ port: tunnels.listenPort }).from(tunnels).where(eq(tunnels.exitHostId, exitHostId));
   const usedTunnelMimicPorts = await db.select({ port: tunnels.mimicPort }).from(tunnels).where(eq(tunnels.exitHostId, exitHostId));
   const usedReversePorts = await db.select({ port: tunnels.reverseListenPort }).from(tunnels)
-    .where(and(eq(tunnels.entryHostId, exitHostId), eq(tunnels.connectionDirection, "reverse")));
+    .where(and(eq(tunnels.entryHostId, exitHostId), inArray(tunnels.connectionDirection, [...REVERSE_TUNNEL_METHODS])));
   const usedExtraTunnelPorts = await db.select({ port: tunnelExitNodes.listenPort }).from(tunnelExitNodes).where(eq(tunnelExitNodes.hostId, exitHostId));
   const usedExtraTunnelMimicPorts = await db.select({ port: tunnelExitNodes.mimicPort }).from(tunnelExitNodes).where(eq(tunnelExitNodes.hostId, exitHostId));
   const usedHopPorts = await db.select({ port: tunnelHops.listenPort }).from(tunnelHops).where(eq(tunnelHops.hostId, exitHostId));
@@ -1568,7 +1569,7 @@ export async function isTunnelListenPortUsed(exitHostId: number, listenPort: num
     sql`(${tunnelHops.listenPort} = ${listenPort} OR ${tunnelHops.mimicPort} = ${listenPort})`,
   ));
   const reverseRows = await db.select({ id: tunnels.id }).from(tunnels).where(and(
-    eq(tunnels.entryHostId, exitHostId), eq(tunnels.reverseListenPort, listenPort), eq(tunnels.connectionDirection, "reverse"),
+    eq(tunnels.entryHostId, exitHostId), eq(tunnels.reverseListenPort, listenPort), inArray(tunnels.connectionDirection, [...REVERSE_TUNNEL_METHODS]),
   ));
   return [...rows, ...reverseRows].some((row: any) => Number(row.id) !== Number(excludeTunnelId))
     || extraRows.some((row: any) => row.tunnelId !== excludeTunnelId)
@@ -1894,7 +1895,7 @@ export async function getUsedPortsOnHost(
       .from(tunnelHops)
       .where(eq(tunnelHops.hostId, hostId)),
     db.select({ id: tunnels.id, port: tunnels.reverseListenPort }).from(tunnels)
-      .where(and(eq(tunnels.entryHostId, hostId), eq(tunnels.connectionDirection, "reverse"))),
+      .where(and(eq(tunnels.entryHostId, hostId), inArray(tunnels.connectionDirection, [...REVERSE_TUNNEL_METHODS]))),
   ]);
 
   const used = new Set<number>();
@@ -1962,7 +1963,7 @@ export async function isPortUsedOnHost(
   const r = await db.select({ count: sqlCountAll() }).from(forwardRules).where(and(...conds));
   if ((Number(r[0]?.count) || 0) > 0) return true;
   const reverseListeners = await db.select({ id: tunnels.id }).from(tunnels).where(and(
-    eq(tunnels.entryHostId, hostId), eq(tunnels.reverseListenPort, sourcePort), eq(tunnels.connectionDirection, "reverse"),
+    eq(tunnels.entryHostId, hostId), eq(tunnels.reverseListenPort, sourcePort), inArray(tunnels.connectionDirection, [...REVERSE_TUNNEL_METHODS]),
   ));
   if (reverseListeners.some((row: any) => Number(row.id) !== excludedTunnelId)) return true;
   const primaryExitConds: any[] = [
@@ -2333,7 +2334,7 @@ export async function syncTunnelExitGroupEndpoints(
         ...(changed ? { isRunning: false } : {}),
       };
       if (String(refreshedTunnel.mode || "").toLowerCase() === "forwardx"
-        && (dbBool(refreshedTunnel.udpOverTcp) || String(refreshedTunnel.forwardxVersion || "").toLowerCase() === "v2")) {
+        && (dbBool(refreshedTunnel.udpOverTcp) || isForwardXWireGuardV2(refreshedTunnel))) {
         const refreshedHops = await getTunnelHops(tunnelId);
         const refreshedNodes = await getTunnelExitNodes(tunnelId);
         const ensured = await ensureForwardXMimicPorts(refreshedTunnel, refreshedHops, refreshedNodes);

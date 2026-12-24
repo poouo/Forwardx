@@ -45,7 +45,7 @@ ForwardX 通过 Agent 管理 Linux 主机上的转发资源、业务规则、用
 | [主机管理](./hosts.md) | 主机状态、端口限制及资源监控 |
 | [转发规则](./rules.md) | 引用链路、批量操作、管理员单规则限额 |
 | [流量和延迟](./traffic-latency.md) | 用量、探测、自测和图表 |
-| [隧道链路](./tunnels.md) | GOST、ForwardX V1/V2、Nginx Stream |
+| [隧道链路](./tunnels.md) | GOST、ForwardX V1/V2/V3、Nginx Stream 及 V2 UDP 传输方案 |
 | [端口转发链](./port-chains.md) | 固定的入口、中转和出口多跳路径 |
 | [转发组、入口组与出口组](./groups.md) | 资源复用、多入口与故障转移 |
 | [DDNS 和故障转移](./ddns.md) | DNS 自动更新和切换 |

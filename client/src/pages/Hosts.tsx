@@ -14,6 +14,7 @@ import ListSettings from "@/components/ListSettings";
 import ColumnResizeHandle from "@/components/ColumnResizeHandle";
 import { useHostTableLayout } from "@/hooks/useHostTableLayout";
 import type { HostTableColumnId } from "@shared/hostTableLayout";
+import { isOpenWrtAgentHost } from "@shared/agentPlatform";
 import { DEFAULT_HOST_RENEWAL_CURRENCY, HOST_RENEWAL_CURRENCIES, hostRenewalCostSchema, type HostRenewalCost } from "@shared/hostRenewalCost";
 import DateTimePickerInput, {
   formatDateInputValue as formatDateTimeLocal,
@@ -1602,6 +1603,10 @@ function HostsContent() {
         toast.info(translateText("该 Agent 已经是最新版本"));
         return;
       }
+      if ((data as any)?.skippedOpenWrt) {
+        toast.info(translateText("OpenWrt 插件不支持面板一键升级，请下载新版 IPK 软件包后在路由器上自行升级"));
+        return;
+      }
       toast.success(data?.pushed ? translateText("Agent 升级任务已推送，正在升级") : translateText("Agent 升级任务已记录，等待 Agent 回连后执行"));
     },
     onError: (err) => toast.error(err.message || translateText("下发升级任务失败")),
@@ -1617,7 +1622,7 @@ function HostsContent() {
       const skippedLatest = (data as any)?.skippedLatest || 0;
       const skippedOffline = (data as any)?.skippedOffline || 0;
       const scheduled = (data as any)?.scheduled || 0;
-      toast.success(translateText("已安排 {0} 台 Agent 滚动升级，首批推送 {1} 台{2}{3}{4}", [data?.requested || 0, data?.pushed || 0, scheduled ? translateText("，等待后续批次 {0} 台", [scheduled]) : "", skippedLatest ? translateText("，跳过 {0} 台最新版本", [skippedLatest]) : "", skippedOffline ? translateText("，跳过 {0} 台离线主机", [skippedOffline]) : ""]));
+      toast.success(translateText("已安排 {0} 台 Agent 滚动升级，首批推送 {1} 台{2}{3}{4}{5}", [data?.requested || 0, data?.pushed || 0, scheduled ? translateText("，等待后续批次 {0} 台", [scheduled]) : "", skippedLatest ? translateText("，跳过 {0} 台最新版本", [skippedLatest]) : "", skippedOffline ? translateText("，跳过 {0} 台离线主机", [skippedOffline]) : "", data?.skippedOpenWrt ? translateText("，跳过 {0} 台 OpenWrt 主机（请使用 IPK 自行升级）", [data.skippedOpenWrt]) : ""]));
     },
     onError: (err) => toast.error(err.message || translateText("批量下发升级任务失败")),
   });
@@ -1919,6 +1924,7 @@ function HostsContent() {
   const offlineUpgradeableHostCount = Number(
     bulkUpgradeCandidateQuery.data?.offlineItems ?? hostPageQuery.data?.offlineUpgradeableItems ?? 0,
   );
+  const openWrtUpgradeHostCount = Number(bulkUpgradeCandidateQuery.data?.openWrtItems ?? 0);
   const hostPageItems = isHostMapView ? hostPageQuery.data?.items ?? [] : filteredDisplayHosts;
   const hostPagination = useServerPagination<any>(hostPageItems, Number(hostPageQuery.data?.totalItems || 0), hostPageRequest, {
     pageSize: hostPageSize,
@@ -2919,11 +2925,16 @@ function HostsContent() {
               </div>
             </div>
           )}
+          {upgradeHost && isOpenWrtAgentHost(upgradeHost.osInfo) && (
+            <div role="status" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm leading-6 text-amber-900 dark:text-amber-200">
+              {translateText("检测到这是 OpenWrt 主机。插件不支持面板一键升级，请下载对应架构的新 IPK 软件包，并在路由器上自行升级。")}
+            </div>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setUpgradeHost(null)}>{translateText("取消")}</Button>
             <Button
               className="gap-2"
-              disabled={!upgradeHost || upgradeAgentMutation.isPending}
+              disabled={!upgradeHost || upgradeAgentMutation.isPending || isOpenWrtAgentHost(upgradeHost.osInfo)}
               onClick={confirmAgentUpgrade}
             >
               {upgradeAgentMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
@@ -2950,6 +2961,12 @@ function HostsContent() {
               <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">{translateText("已跳过离线主机")}</span>
                 <span className="font-medium">{offlineUpgradeableHostCount}{translateText(" 台")}</span>
+              </div>
+            )}
+            {openWrtUpgradeHostCount > 0 && (
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-muted-foreground">{translateText("OpenWrt 主机需使用 IPK 自行升级")}</span>
+                <span className="font-medium">{openWrtUpgradeHostCount}{translateText(" 台")}</span>
               </div>
             )}
             <div className="flex items-center justify-between gap-3">
@@ -3271,7 +3288,7 @@ function HostsContent() {
                         </div>
                         <div className="min-w-0 space-y-1">
                           <Label className="text-sm">{translateText("套餐流量")}</Label>
-                          <div className="flex h-8 min-w-0 overflow-hidden rounded-md border border-input bg-background focus-within:border-ring focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
+                          <div className="flex h-8 min-w-0 overflow-hidden rounded-md border border-input bg-background focus-within:border-ring focus-within:ring-1 focus-within:ring-primary/20">
                             <Input
                               className="h-8 min-w-0 flex-1 rounded-none border-0 bg-transparent px-3 py-1 focus-visible:border-0 focus-visible:ring-0 focus-visible:ring-offset-0"
                               type="text"

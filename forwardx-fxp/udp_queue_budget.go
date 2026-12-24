@@ -41,7 +41,15 @@ func newDefaultFXPUDPQueueRuleBudget() *fxpUDPQueueRuleBudget {
 	return newFXPUDPQueueRuleBudget(fxpUDPDefaultProcessQueueBudget, fxpUDPQueueRuleBudgetBytes)
 }
 
+// Keep headroom for live traffic when repair history fills up.
+func (b *fxpUDPQueueRuleBudget) reserveFEC(bytes int) bool {
+	return b.reserveWithHeadroom(bytes, 4)
+}
+
 func (b *fxpUDPQueueRuleBudget) reserve(bytes int) bool {
+	return b.reserveWithHeadroom(bytes, 0)
+}
+func (b *fxpUDPQueueRuleBudget) reserveWithHeadroom(bytes int, divisor int64) bool {
 	if b == nil || b.process == nil || bytes < 0 {
 		return false
 	}
@@ -51,7 +59,12 @@ func (b *fxpUDPQueueRuleBudget) reserve(bytes int) bool {
 	n := int64(bytes)
 	b.process.mu.Lock()
 	defer b.process.mu.Unlock()
-	if n > b.limit-b.used || n > b.process.limit-b.process.used {
+	rule, process := b.limit, b.process.limit
+	if divisor > 0 {
+		rule -= rule / divisor
+		process -= process / divisor
+	}
+	if n > rule-b.used || n > process-b.process.used {
 		return false
 	}
 	b.used += n

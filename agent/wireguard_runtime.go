@@ -24,7 +24,11 @@ import (
 )
 
 const (
-	forwardXWireGuardVersion        = "v2"
+	forwardXWireGuardVersion = "v2"
+	// forwardXUDPOptimizedVersion is the V2 direct FXP UDP transport. It is
+	// intentionally separate from WireGuard and must not enter WireGuard
+	// runtime preparation or replacement flows.
+	forwardXUDPOptimizedVersion     = "v2udp"
 	wireGuardRuntimeWaitTimeout     = 12 * time.Second
 	wireGuardEndpointResolveTimeout = 5 * time.Second
 	wireGuardProxyDialTimeout       = 10 * time.Second

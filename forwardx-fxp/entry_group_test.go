@@ -145,6 +145,34 @@ func TestValidateEntryGroupConfig(t *testing.T) {
 	}
 }
 
+func TestValidateReverseForwardXConfigs(t *testing.T) {
+	entry := config{
+		Role: "reverse-entry-group", Reverse: true, TransportVersion: "v1",
+		TunnelID: 74001, Key: "key", ReverseListenPort: 23150,
+		Entries: []config{{RuleID: 74011, ListenPort: 23151, Protocol: "tcp"}, {RuleID: 74012, ListenPort: 23152, Protocol: "udp"}},
+	}
+	if err := validateConfig(normalizeConfig(entry)); err != nil {
+		t.Fatalf("valid reverse entry group rejected: %v", err)
+	}
+	exit := config{
+		Role: "reverse-exit", Reverse: true, TransportVersion: "v2udp", TunnelID: 74001,
+		Key: "key", ReverseConnectHost: "127.0.0.1", ReverseConnectPort: 23150,
+		Entries: []config{{RuleID: 74011, Protocol: "tcp", TargetIP: "127.0.0.1", TargetPort: 23252}},
+	}
+	if err := validateConfig(normalizeConfig(exit)); err != nil {
+		t.Fatalf("valid reverse exit rejected: %v", err)
+	}
+
+	entry.ReverseListenPort = 0
+	if err := validateConfig(normalizeConfig(entry)); err == nil || !strings.Contains(err.Error(), "bad reverse listen port") {
+		t.Fatalf("invalid reverse control port should be rejected, got %v", err)
+	}
+	exit.ReverseConnectHost = ""
+	if err := validateConfig(normalizeConfig(exit)); err == nil || !strings.Contains(err.Error(), "reverse-exit requires") {
+		t.Fatalf("invalid reverse exit should be rejected, got %v", err)
+	}
+}
+
 func TestNormalizeConfigNormalizesGroupedEntries(t *testing.T) {
 	cfg := normalizeConfig(config{
 		Role:     " ENTRY-GROUP ",

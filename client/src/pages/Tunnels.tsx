@@ -56,7 +56,11 @@ import { adaptivePollingInterval } from "@/lib/queryPolicy";
 import { getTunnelCardRouteSummary, getTunnelExitNames, getTunnelHopIds, getTunnelRouteText, tunnelHopHostName } from "@/lib/tunnelDisplay";
 import { trpc } from "@/lib/trpc";
 import { MAX_FORWARD_GROUP_MEMBERS } from "@shared/forwardGroup";
-import { isReverseTunnel, supportsReverseTunnel } from "@shared/tunnelDirection";
+import {
+  isReverseTunnel, supportsReverseTunnel, tunnelConnectionLabel, tunnelConnectionMethod,
+  TUNNEL_CONNECTION_METHODS, TUNNEL_CONNECTION_LABELS, type TunnelConnectionMethod,
+} from "@shared/tunnelDirection";
+import { tunnelConnectionBadgeClass } from "@/lib/tunnelConnectionBadge";
 import { cn } from "@/lib/utils";
 import { Activity, ChevronRight, Filter, Globe, LayoutGrid, List, Network, Server, Pencil, Plus, Search, ShieldCheck, Stethoscope, Trash2, Upload, XCircle } from "lucide-react";
 import { GlobeEditor } from "@/components/GlobeWorkspace";
@@ -111,7 +115,7 @@ type TunnelForm = {
   relayMode: TunnelRelayMode;
   forwardxVersion: "v1" | "v2" | "v3";
   wireguardVariant: WireGuardVariant;
-  connectionDirection: "forward" | "reverse";
+  connectionDirection: TunnelConnectionMethod;
   reverseConnectHost: string;
   reverseListenPort: number;
   v3Transport: "http" | "ws" | "tls";
@@ -1056,8 +1060,13 @@ function TunnelsContent() {
     const status = tunnel.reverseConnectionStatus;
     const statusLabel = status === "connected" ? "已连接" : status === "reconnecting" ? "重连中" : "等待出口连接";
     return (
-      <div className="mt-1 flex flex-wrap items-center gap-1.5">
-        <Badge variant="outline" className="h-5 px-1.5 text-[11px]">{translateText("反向")}</Badge>
+      <div className="mt-1 flex flex-wrap items-center gap-1.5" title={translateText("出口主动连接入口")}>
+        <Badge
+          variant="outline"
+          className={cn("h-5 shrink-0 px-1.5 text-[11px]", tunnelConnectionBadgeClass(tunnelConnectionMethod(tunnel)))}
+        >
+          {translateText(tunnelConnectionLabel(tunnel))}
+        </Badge>
         {supported && tunnel.isEnabled && (
           <span className={cn("text-xs", status === "connected" ? "text-chart-2" : "text-muted-foreground")}>
             {translateText(statusLabel)}
@@ -1171,7 +1180,7 @@ function TunnelsContent() {
       relayMode: tunnelRelayFailoverSupported(mode) ? normalizeTunnelRelayMode(tunnel.relayMode) : "chain",
       forwardxVersion: normalizeForwardXVersion(tunnel.forwardxVersion),
       wireguardVariant: normalizeWireGuardVariant(tunnel.wireguardVariant),
-      connectionDirection: isReverseTunnel(tunnel) ? "reverse" : "forward",
+      connectionDirection: tunnelConnectionMethod(tunnel),
       reverseConnectHost: String(tunnel.reverseConnectHost || ""),
       reverseListenPort: Number(tunnel.reverseListenPort || 0),
       v3Transport: normalizeForwardXV3TransportForForm(tunnel.v3Transport),
@@ -1419,7 +1428,7 @@ function TunnelsContent() {
       return;
     }
     if (reverse && (submitForm.entryGroupId || submitForm.exitGroupId || orderedHopHostIds.length !== 2 || submitForm.loadBalanceEnabled)) {
-      toast.error(translateText("反向隧道仅支持单入口和单出口"));
+      toast.error(translateText("内网穿透和反向连接仅支持单入口和单出口"));
       return;
     }
     if (reverse && (!isValidPort(submitForm.reverseListenPort, true)
@@ -1582,7 +1591,7 @@ function TunnelsContent() {
         reverseConnectHost: submitForm.reverseConnectHost.trim() || null,
         reverseListenPort: submitForm.reverseListenPort,
       } : { listenPort: submitForm.listenPort }),
-      mimicPort: !reverse && transportTuningSupported && (submitForm.udpOverTcp || submitForm.forwardxVersion === "v2") ? submitForm.mimicPort : 0,
+      mimicPort: !reverse && transportTuningSupported && (submitForm.udpOverTcp || (submitForm.forwardxVersion === "v2" && submitForm.wireguardVariant !== "forwardxudp")) ? submitForm.mimicPort : 0,
       rateLimitMbps,
       trafficMultiplier,
       networkType: reverse ? "public" : isMultiHopTunnel
@@ -1697,7 +1706,9 @@ function TunnelsContent() {
     setForm((prev) => ({
       ...prev,
       mode: nextMode,
-      connectionDirection: supportsReverseTunnel(nextMode, prev.forwardxVersion) ? prev.connectionDirection : "forward",
+      connectionDirection: supportsReverseTunnel(nextMode, prev.forwardxVersion)
+        ? prev.connectionDirection
+        : "forward",
       relayMode: tunnelRelayFailoverSupported(nextMode) ? prev.relayMode : "chain",
       proxyProtocolReceive: proxySupported ? prev.proxyProtocolReceive : false,
       proxyProtocolSend: proxySupported ? prev.proxyProtocolSend : false,
@@ -1903,88 +1914,104 @@ function TunnelsContent() {
     );
   };
   const renderTunnelDirection = () => {
-    if (user?.role !== "admin" || !supportsReverseTunnel(form.mode, form.forwardxVersion)) return null;
+    const forwardXUDP = form.mode === "forwardx" && form.forwardxVersion === "v2" && form.wireguardVariant === "forwardxudp";
     const v2 = form.mode === "forwardx" && form.forwardxVersion === "v2";
+    const supportsDirection = supportsReverseTunnel(form.mode, form.forwardxVersion);
+    if (user?.role !== "admin" || !supportsDirection) return null;
     const incompatibleTopology = !!(form.entryGroupId || form.exitGroupId || form.hopHostIds.length > 2 || form.loadBalanceEnabled);
     const reverse = isReverseTunnel(form);
     const entry = hosts?.find((host: any) => Number(host.id) === Number(form.entryHostId));
+    const showUdpPort = v2 && !reverse && (!forwardXUDP || form.udpOverTcp);
     return (
-      <div className="space-y-2">
-        <div className={v2 ? "grid grid-cols-2 gap-3" : undefined}>
-          <div className="min-w-0 space-y-2">
-            <Label htmlFor="tunnel-direction">{translateText("连接方向")}</Label>
-            <Select value={form.connectionDirection} onValueChange={(value: "forward" | "reverse") => {
-              setForm((prev) => ({
-                ...prev,
-                connectionDirection: value,
-                udpOverTcp: value === "reverse" ? false : prev.udpOverTcp,
-              }));
-            }}>
-              <SelectTrigger id="tunnel-direction">
-                <SelectValue>
-                  <span className="block truncate sm:hidden">{reverse ? translateText("反向") : translateText("正向")}</span>
-                  <span className="hidden truncate sm:block">
-                    {reverse ? translateText("反向 · 出口主动连接入口") : translateText("正向 · 入口主动连接出口")}
-                  </span>
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="forward">{translateText("正向 · 入口主动连接出口")}</SelectItem>
-                <SelectItem value="reverse" disabled={incompatibleTopology}>{translateText("反向 · 出口主动连接入口")}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          {v2 && (
+      <div className="min-w-0 space-y-2">
+        <div className="flex min-w-0 items-center gap-3">
+          <Label htmlFor="tunnel-direction" className="shrink-0">{translateText("连接方式")}</Label>
+          <Select
+            value={form.connectionDirection}
+            onValueChange={(value: TunnelConnectionMethod) => setForm((prev) => ({
+              ...prev,
+              connectionDirection: value,
+              udpOverTcp: value === "forward" && prev.udpOverTcp,
+            }))}
+          >
+            <SelectTrigger id="tunnel-direction" className="h-9 min-w-0 flex-1">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {TUNNEL_CONNECTION_METHODS.map((method) => (
+                <SelectItem key={method} value={method} disabled={method !== "forward" && incompatibleTopology}>
+                  {translateText(TUNNEL_CONNECTION_LABELS[method])}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {v2 && (
+          <div className={showUdpPort ? "grid grid-cols-2 gap-3" : undefined}>
             <div className="min-w-0 space-y-2">
-              <Label htmlFor="tunnel-wireguard-variant">{translateText("WireGuard 版本")}</Label>
+              <Label htmlFor="tunnel-wireguard-variant">{translateText("V2 传输方案")}</Label>
               <Select value={form.wireguardVariant} onValueChange={(value: WireGuardVariant) => {
-                setForm((prev) => ({ ...prev, wireguardVariant: value }));
+                setForm((prev) => ({
+                  ...prev,
+                  wireguardVariant: value,
+                }));
               }}>
                 <SelectTrigger id="tunnel-wireguard-variant">
                   <SelectValue>
-                    {form.wireguardVariant === "forwardxwg" ? "ForwardxWG" : translateText("WireGuard 原版")}
+                    {form.wireguardVariant === "forwardxwg"
+                      ? "ForwardxWG"
+                      : form.wireguardVariant === "forwardxudp"
+                        ? translateText("ForwardX UDP 混淆优化")
+                        : translateText("WireGuard 原版")}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="standard">{translateText("WireGuard 原版")}</SelectItem>
                   <SelectItem value="forwardxwg">{translateText("ForwardxWG 混淆版")}</SelectItem>
+                  <SelectItem value="forwardxudp">{translateText("ForwardX UDP 混淆优化")}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
-          )}
-        </div>
-        {v2 && form.wireguardVariant === "forwardxwg" && (
-          <p className="text-xs text-muted-foreground">{translateText("ForwardxWG 需要链路内所有节点运行 Agent 2.2.217 或更高版本")}</p>
-        )}
-        {incompatibleTopology && <p className="text-xs text-muted-foreground">{translateText("反向隧道仅支持单入口和单出口")}</p>}
-        {reverse && (
-          <>
-            <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
-              <label className="space-y-2">
-                <Label asChild><span>{translateText("入口连接地址")}</span></Label>
+            {showUdpPort && (
+              <div className="min-w-0 space-y-2">
+                <Label>{translateText("V2 UDP 端口")}</Label>
                 <Input
-                  value={form.reverseConnectHost}
-                  onChange={(event) => setForm((prev) => ({ ...prev, reverseConnectHost: event.target.value }))}
-                  placeholder={String(entry?.entryIp || entry?.ipv4 || entry?.ipv6 || entry?.ip || translateText("默认连接地址"))}
-                />
-              </label>
-              <label className="space-y-2">
-                <Label asChild><span>{translateText("入口隧道端口")}</span></Label>
-                <Input
-                  type="number" min={0} max={65535} step={1}
-                  value={form.reverseListenPort || ""}
-                  onChange={(event) => setForm((prev) => ({ ...prev, reverseListenPort: Number(event.target.value) || 0 }))}
+                  type="number"
+                  min={1}
+                  max={65535}
+                  inputMode="numeric"
+                  value={form.mimicPort > 0 ? form.mimicPort : ""}
                   placeholder={translateText("自动分配")}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setForm((prev) => ({ ...prev, mimicPort: value === "" ? 0 : Number.parseInt(value, 10) || 0 }));
+                  }}
                 />
-              </label>
-            </div>
-            <p className="text-xs text-muted-foreground">{translateText("出口 Agent 会主动连接入口。用户仍访问入口的业务端口")}</p>
-            <p className="text-xs text-muted-foreground">
-              {form.mode === "tls"
-                ? translateText("在入口放行隧道 TCP 端口")
-                : translateText("在入口放行隧道 UDP 端口")}
-            </p>
-          </>
+              </div>
+            )}
+          </div>
+        )}
+        {incompatibleTopology && <p className="text-xs text-muted-foreground">{translateText("内网穿透和反向连接仅支持单入口和单出口")}</p>}
+        {reverse && (
+          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+            <label className="space-y-2">
+              <Label asChild><span>{translateText("入口连接地址")}</span></Label>
+              <Input
+                value={form.reverseConnectHost}
+                onChange={(event) => setForm((prev) => ({ ...prev, reverseConnectHost: event.target.value }))}
+                placeholder={String(entry?.entryIp || entry?.ipv4 || entry?.ipv6 || entry?.ip || translateText("默认连接地址"))}
+              />
+            </label>
+            <label className="space-y-2">
+              <Label asChild><span>{translateText("入口隧道端口")}</span></Label>
+              <Input
+                type="number" min={0} max={65535} step={1}
+                value={form.reverseListenPort || ""}
+                onChange={(event) => setForm((prev) => ({ ...prev, reverseListenPort: Number(event.target.value) || 0 }))}
+                placeholder={translateText("自动分配")}
+              />
+            </label>
+          </div>
         )}
       </div>
     );
@@ -1992,9 +2019,9 @@ function TunnelsContent() {
   const renderForwardXVersionOptions = () => {
     if (form.mode !== "forwardx") return null;
     const versions = [
-      { value: "v1", label: "V1", transport: "AES-GCM", icon: ShieldCheck, description: translateText("FXP 认证加密传输，兼容现有链路") },
-      { value: "v2", label: "V2", transport: "WireGuard", icon: Network, description: translateText("内置 UDP 通道（无需安装系统 WireGuard）") },
-      { value: "v3", label: "V3", transport: "HTTP/WS/TLS", icon: Globe, description: translateText("伪装为常规 HTTP、WebSocket 或 TLS 流量") },
+      { value: "v1", label: "V1", transport: "AES-GCM", icon: ShieldCheck, description: translateText("FXP 加密传输") },
+      { value: "v2", label: "V2", transport: "UDP", icon: Network, description: translateText("UDP 加密通道") },
+      { value: "v3", label: "V3", transport: "HTTP/WS/TLS", icon: Globe, description: translateText("HTTP / WS / TLS 外层") },
     ] as const;
     return (
       <>
@@ -2012,7 +2039,6 @@ function TunnelsContent() {
                   onClick={() => setForm((prev) => ({
                     ...prev,
                     forwardxVersion: value,
-                    connectionDirection: value === "v2" ? prev.connectionDirection : "forward",
                     mimicPort: value === "v1" && !prev.udpOverTcp ? 0 : prev.mimicPort,
                   }))}
                 >
@@ -2026,24 +2052,6 @@ function TunnelsContent() {
             })}
           </div>
         </div>
-        {renderTunnelDirection()}
-        {form.forwardxVersion === "v2" && !isReverseTunnel(form) && (
-          <div className="space-y-2">
-            <Label>{translateText("WireGuard UDP 端口")}</Label>
-            <Input
-              type="number"
-              min={1}
-              max={65535}
-              inputMode="numeric"
-              value={form.mimicPort > 0 ? form.mimicPort : ""}
-              placeholder={translateText("自动分配")}
-              onChange={(event) => {
-                const value = event.target.value;
-                setForm((prev) => ({ ...prev, mimicPort: value === "" ? 0 : Number.parseInt(value, 10) || 0 }));
-              }}
-            />
-          </div>
-        )}
         {form.forwardxVersion === "v3" && (
           <div className="space-y-2">
             <Label>{translateText("V3 外层传输")}</Label>
@@ -2610,8 +2618,8 @@ function TunnelsContent() {
         </div>
       )}
       {nginxTunnelEnabled && isNginxTunnelModeValue(form.mode) && renderNginxCertFields()}
-      {form.mode !== "forwardx" && renderTunnelDirection()}
       {renderForwardXVersionOptions()}
+      {renderTunnelDirection()}
       <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 [&>*]:min-w-0">
         {!isReverseTunnel(form) && <div className="space-y-2">
           <Label>{translateText("出口监听端口")}</Label>
@@ -3398,8 +3406,8 @@ function TunnelsContent() {
                       </div>
                     )}
                     {nginxTunnelEnabled && isNginxTunnelModeValue(form.mode) && renderNginxCertFields()}
-                    {form.mode !== "forwardx" && renderTunnelDirection()}
                     {renderForwardXVersionOptions()}
+                    {renderTunnelDirection()}
                     <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 [&>*]:min-w-0">
                       {!isReverseTunnel(form) && <div className="space-y-2">
                         <Label>{translateText("出口监听端口")}</Label>

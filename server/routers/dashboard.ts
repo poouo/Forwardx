@@ -93,6 +93,7 @@ export const dashboardRouter = router({
         manualCanAddRules: user.manualCanAddRules,
         manualTrafficLimit: user.manualTrafficLimit,
         canAddRules: user.canAddRules,
+        forwardAccessPauseReason: user.forwardAccessPauseReason,
         gostRateLimitIn: user.gostRateLimitIn,
         gostRateLimitOut: user.gostRateLimitOut,
         expiresAt: user.expiresAt,

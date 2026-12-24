@@ -22,6 +22,13 @@ const (
 var dnsWatchScanMu sync.Mutex
 var agentDNSWatchWakeCh = make(chan struct{}, 1)
 
+// Protected by dnsWatchMu. Failed lookups keep the last confirmed RRset
+// temporarily. Observing a transition wakes reconciliation even if the IPs
+// before and after the outage are identical.
+var dnsWatchFailures = map[string]time.Time{}
+
+const nginxDNSGrace = 10 * time.Minute
+
 type dnsWatchCandidate struct {
 	IPs           []string
 	Confirmations int
@@ -53,8 +60,8 @@ func queuePendingDNSChanges(changes []dnsChangeReport) {
 	dnsWatchMu.Unlock()
 }
 
-func preserveDNSChangesAfterHeartbeat(changes []dnsChangeReport, reconciliationCoalesced bool) {
-	if !reconciliationCoalesced {
+func preserveDNSChangesAfterHeartbeat(changes []dnsChangeReport, reconciliationDeferred bool) {
+	if !reconciliationDeferred {
 		return
 	}
 	queuePendingDNSChanges(changes)
@@ -95,7 +102,8 @@ func agentDNSWatchScheduler() {
 			}
 		}
 		state := heartbeatStateSnapshotCopy()
-		watchSignature := dnsWatchItemsSignature(state.DNSWatch)
+		items := withNginxDNSWatches(state.DNSWatch)
+		watchSignature := dnsWatchItemsSignature(items)
 		now := time.Now()
 		if woke && !dnsWatchWakeNeedsScan(watchSignature, lastWatchSignature, now, nextScanAt) {
 			continue
@@ -148,6 +156,7 @@ func updateDNSWatchWithLookupAt(items []dnsWatchItem, lookup func(string) []stri
 	dnsWatchScanMu.Lock()
 	defer dnsWatchScanMu.Unlock()
 
+	items = withNginxDNSWatches(items)
 	watched := map[string]string{}
 	watchedItems := map[string][]dnsWatchItem{}
 	for _, item := range items {
@@ -161,16 +170,20 @@ func updateDNSWatchWithLookupAt(items []dnsWatchItem, lookup func(string) []stri
 		watchedItems[key] = append(watchedItems[key], item)
 	}
 
-	resolved := map[string][]string{}
-	for key, host := range watched {
-		if ips := lookup(host); len(ips) > 0 {
-			resolved[key] = ips
-		}
-	}
+	resolved := lookupWatchBatch(watched, lookup)
 
 	dnsWatchMu.Lock()
 	defer dnsWatchMu.Unlock()
 
+	// Reconciliation can seed new names while this scan waits for DNS.
+	for _, item := range nginxWatchNames {
+		if _, ok := watched[item.Host]; !ok {
+			watched[item.Host] = item.Host
+			if _, failed := dnsWatchFailures[item.Host]; !failed {
+				resolved[item.Host] = dnsWatchSnapshot[item.Host]
+			}
+		}
+	}
 	nextSnapshot := map[string][]string{}
 	for key, oldIPs := range dnsWatchSnapshot {
 		if _, ok := watched[key]; ok && len(oldIPs) > 0 {
@@ -188,14 +201,37 @@ func updateDNSWatchWithLookupAt(items []dnsWatchItem, lookup func(string) []stri
 	}
 
 	nextCandidates := map[string]dnsWatchCandidate{}
+	nextFailures := map[string]time.Time{}
 	var reports []dnsChangeReport
 	pendingConfirmation := false
 	for key, host := range watched {
 		ips := resolved[key]
+		failedAt, failed := dnsWatchFailures[key]
+		oldIPs, hadOld := dnsWatchSnapshot[key]
+		// A changed answer after an outage still needs confirmation. Do
+		// not re-enable an expired peer while that confirmation is pending.
+		confirming := failed && len(ips) > 0 && len(oldIPs) > 0 && !sameStringSlice(oldIPs, ips)
+		unavailable := len(ips) == 0 || confirming
+		expired := unavailable && failed && !failedAt.IsZero() && now.Sub(failedAt) >= nginxDNSGrace
+		if unavailable {
+			if !failed {
+				failedAt = now
+			} else if expired {
+				failedAt = time.Time{} // Grace expired. Report just once.
+			}
+			nextFailures[key] = failedAt
+		}
+		if failed != unavailable || expired {
+			for _, item := range watchedItems[key] {
+				if item.Scope == nginxWatchScope {
+					reports = append(reports, dnsChangeReport{Host: host, Scope: nginxWatchScope})
+					break
+				}
+			}
+		}
 		if len(ips) == 0 {
 			continue
 		}
-		oldIPs, hadOld := dnsWatchSnapshot[key]
 		if !hadOld || len(oldIPs) == 0 {
 			nextSnapshot[key] = append([]string(nil), ips...)
 			continue
@@ -230,6 +266,7 @@ func updateDNSWatchWithLookupAt(items []dnsWatchItem, lookup func(string) []stri
 		}
 
 		nextSnapshot[key] = append([]string(nil), ips...)
+		delete(nextFailures, key)
 		nextRetiredSnapshots[key] = dnsWatchRetiredSnapshot{
 			IPs:        append([]string(nil), oldIPs...),
 			ReplacedAt: now,
@@ -250,12 +287,42 @@ func updateDNSWatchWithLookupAt(items []dnsWatchItem, lookup func(string) []stri
 	}
 
 	dnsWatchSnapshot = nextSnapshot
+	dnsWatchFailures = nextFailures
 	dnsWatchCandidates = nextCandidates
 	dnsWatchRetiredSnapshots = nextRetiredSnapshots
 	if len(reports) > 0 {
 		appendPendingDNSChangesLocked(reports)
 	}
 	return pendingConfirmation || len(reports) > 0
+}
+
+// A single unreachable DNS name should not serialize all other watches.
+func lookupWatchBatch(names map[string]string, lookup func(string) []string) map[string][]string {
+	answers := make(map[string][]string, len(names))
+	if len(names) == 0 {
+		return answers
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	jobs := make(chan string)
+	for range min(len(names), 16) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for key := range jobs {
+				ips := lookup(names[key])
+				mu.Lock()
+				answers[key] = ips
+				mu.Unlock()
+			}
+		}()
+	}
+	for key := range names {
+		jobs <- key
+	}
+	close(jobs)
+	wg.Wait()
+	return answers
 }
 
 func appendPendingDNSChangesLocked(changes []dnsChangeReport) {
@@ -304,6 +371,10 @@ func normalizeDNSWatchHost(raw string) string {
 func lookupDNSWatchIPs(host string) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	return lookupDNSWatchIPsContext(ctx, host)
+}
+
+func lookupDNSWatchIPsContext(ctx context.Context, host string) []string {
 	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
 	if err != nil {
 		return nil

@@ -1,0 +1,24 @@
+<%+header%>
+<div class="cbi-map">
+	<h2>ForwardX Agent 日志</h2>
+	<fieldset class="cbi-section">
+		<form method="post" action="<%=url('admin','services','forwardx','clear')%>" style="display:flex;align-items:center;flex-wrap:wrap;gap:.75rem" onsubmit="return confirm('确定清空当前日志和归档日志吗？')">
+			<input type="hidden" name="token" value="<%=token%>" />
+			<span style="flex:1">默认保留最近 3 天的日志</span>
+			<a class="cbi-button cbi-button-reload" href="<%=url('admin','services','forwardx','logs')%>">刷新</a>
+			<input class="cbi-button cbi-button-remove" type="submit" value="清空日志" />
+		</form>
+		<% if cleared then %><p><%=cleared == "1" and "日志已清空。" or "部分日志未能清空。"%></p><% end %>
+		<% if state.message ~= "" then %><p role="status" style="color:#d97706"><%=pcdata(state.message)%></p><% end %>
+		<% if #files == 0 then %><p>暂无日志。</p><% end %>
+		<% for _, item in ipairs(files) do %>
+			<h3><%=pcdata(item.name)%></h3>
+			<pre style="max-height:50vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:1rem;background:#121b2d;color:#dce8f8;border-radius:6px"><%=pcdata(read_tail(item.path, 128 * 1024))%></pre>
+		<% end %>
+	</fieldset>
+</div>
+<script>
+var currentLog = document.querySelector('#maincontent pre, .cbi-map pre');
+if (currentLog) currentLog.scrollTop = currentLog.scrollHeight;
+</script>
+<%+footer%>

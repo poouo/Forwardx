@@ -3,7 +3,6 @@ import { t as translateText } from "@/i18n";
 import DashboardLayout from "@/components/DashboardLayout";
 import PaymentCheckoutDialog from "@/components/PaymentCheckoutDialog";
 import PaymentFeeBreakdown from "@/components/PaymentFeeBreakdown";
-import UsdtNetworkSelect from "@/components/UsdtNetworkSelect";
 import { PlanPurchaseQuantity, planPurchaseQuote, discountQuoteKey } from "@/components/PlanPurchaseQuantity";
 import { billingCycleLabel, PlanBillingCycleSelect } from "@/components/PlanBillingCycleSelect";
 import { PlanCheckoutBenefits } from "@/components/PlanCheckoutBenefits";
@@ -20,8 +19,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import DataSectionLoading from "@/components/DataSectionLoading";
 import { useUrlTab } from "@/hooks/useUrlTab";
 import { planDescription, planResourceText, planPortCountText, planRateLimitText, planTrafficQuotaText } from "@/lib/planDisplay";
+import { buildPaymentChoices } from "@/lib/paymentChoices";
 import { PlanDetails } from "@/components/PlanDetails";
-import { PlanTrafficModeBadge } from "@/components/PlanTrafficMode";
+import { PlanTrafficModeBadge, PlanTrafficResetBadge } from "@/components/PlanTrafficMode";
 import { MeteredRuleLimitBadge, ProductStockBadge } from "@/components/ProductStock";
 import { productStock } from "@shared/productStock";
 import { trpc } from "@/lib/trpc";
@@ -89,7 +89,9 @@ function planBenefitItems(plan: any) {
     translateText("可用资源 {0}", [planResourceText(plan)]),
   ];
   if (planBillingCycles(plan).some(cycle => cycle.durationDays > 30) && Number(plan.trafficLimit || 0) > 0) {
-    items.splice(2, 0, translateText("购买日起按月重置套餐流量"));
+    items.splice(2, 0, plan.trafficResetMode === "one_time"
+      ? translateText("有效期内累计使用套餐流量，到期后清零")
+      : translateText("购买日起按月重置套餐流量"));
   }
   return items;
 }
@@ -129,7 +131,7 @@ export function StorePlanCard({
           </Badge>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2"><ProductStockBadge product={plan} /><PlanTrafficModeBadge mode={plan.trafficMode} /></div>
+        <div className="flex flex-wrap items-center gap-2"><ProductStockBadge product={plan} /><PlanTrafficModeBadge mode={plan.trafficMode} /><PlanTrafficResetBadge mode={plan.trafficResetMode} /></div>
         {description ? (
           <div className="pearl-store-plan-details flex-1 rounded-md border border-border/40 p-4">
             <PlanDetails description={description} />
@@ -200,6 +202,7 @@ export default function Store() {
   });
   const [selectedPlan, setSelectedPlan] = useState<any | null>(null);
   const paymentMethods = availablePaymentMethods.filter(method => paymentMethodSupportsCurrency(method, selectedPlan?.currency || "CNY"));
+  const paymentChoices = buildPaymentChoices(paymentMethods as Array<{ value: string; label: string; networks?: GmPayNetwork[] }>);
   const [planQuantity, setPlanQuantity] = useState("1");
   const [billingCycleDays, setBillingCycleDays] = useState<number | undefined>();
   const [preferredPaymentType, setPaymentType] = useState<PaymentType>("stripe");
@@ -207,6 +210,7 @@ export default function Store() {
   const usdtNetworks = (paymentMethods.find(method => method.value === "usdt") as any)?.networks as GmPayNetwork[] | undefined;
   const [usdtNetwork, setUsdtNetwork] = useState<GmPayNetwork | undefined>();
   const selectedUsdtNetwork = usdtNetwork && usdtNetworks?.includes(usdtNetwork) ? usdtNetwork : usdtNetworks?.[0];
+  const selectedPaymentChoiceId = paymentType === "usdt" && selectedUsdtNetwork ? `usdt:${selectedUsdtNetwork}` : paymentType;
   const [payMode, setPayMode] = useState<"gateway" | "balance">("gateway");
   const [discountCode, setDiscountCode] = useState("");
   const [discountPreview, setDiscountPreview] = useState<any | null>(null);
@@ -478,22 +482,21 @@ export default function Store() {
                   </span>
                   {payMode === "balance" && <CheckCircle2 className="h-4 w-4" />}
                 </button>
-                {paymentMethods.map((method: any) => (
+                {paymentChoices.map((choice) => (
                   <button
-                    key={method.value}
+                    key={choice.id}
                     type="button"
-                    onClick={() => { setPayMode("gateway"); setPaymentType(method.value); }}
+                    onClick={() => { setPayMode("gateway"); setPaymentType(choice.paymentType as PaymentType); if (choice.network) setUsdtNetwork(choice.network); }}
                     className={`flex items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors ${
-                      payMode === "gateway" && paymentType === method.value
+                      payMode === "gateway" && selectedPaymentChoiceId === choice.id
                         ? "border-primary bg-primary/10 text-primary"
                         : "border-border/60 bg-background/60 hover:bg-muted/60"
                     }`}
                   >
-                    <span className="font-medium">{method.label}</span>
-                    {payMode === "gateway" && paymentType === method.value && <CheckCircle2 className="h-4 w-4" />}
+                    <span className="font-medium">{choice.label}</span>
+                    {payMode === "gateway" && selectedPaymentChoiceId === choice.id && <CheckCircle2 className="h-4 w-4" />}
                   </button>
                 ))}
-                {payMode === "gateway" && paymentType === "usdt" && <UsdtNetworkSelect networks={usdtNetworks} value={selectedUsdtNetwork} onChange={setUsdtNetwork} />}
                 {paymentMethods.length === 0 && (
                   <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">{translateText("暂无在线支付方式。")}</div>
                 )}

@@ -224,6 +224,19 @@ test("Agent installer uses one service-start function for all supported init sys
   assert.match(start, /"\/etc\/init\.d\/\$SERVICE_NAME" restart/);
 });
 
+test("Agent installer preserves package-managed OpenWrt procd services", () => {
+  const script = generateInstallScript("https://panel.example.com");
+  const manager = scriptSection(script, "is_openwrt_host() {", "read_config_value() {");
+  const detection = scriptSection(script, "current_service_manager() {", "print_agent_service_hints() {");
+  const service = scriptSection(script, "write_agent_service() {", "start_agent_service() {");
+  const uninstall = scriptSection(script, "do_uninstall() {", "# ============ 入口 ============");
+
+  assert.match(manager, /\/etc\/openwrt_release/);
+  assert.match(detection, /elif is_openwrt_host; then[\s\S]*echo "procd"/);
+  assert.match(service, /elif is_openwrt_host; then[\s\S]*保留 OpenWrt procd 服务定义/);
+  assert.match(uninstall, /opkg status forwardx-agent[\s\S]*opkg remove forwardx-agent/);
+});
+
 test("Agent install and upgrade do not install or modify host time synchronization", () => {
   const script = generateInstallScript("https://panel.example.com");
 
@@ -449,7 +462,7 @@ test("Nginx selection keeps optional setup out of normal upgrades and preserves 
   const script = generateInstallScript("https://panel.example.com");
   const helper = scriptSection(script, "install_selected_nginx() {", "do_install_tool() {");
   assert.match(helper, /no\) return 0/);
-  assert.match(helper, /ensure_nginx_runtime \|\| echo/);
+  assert.match(helper, /if ! ensure_nginx_runtime; then record_optional_install_failure/);
   const upgrade = scriptSection(script, "do_upgrade() {", "# ============ 入口 ============");
   assert.match(upgrade, /if \[ "\$FORWARDX_INSTALL_MIMIC" = yes \]; then prompt_install_mimic; fi/);
   assert.doesNotMatch(upgrade, /install_realm/);

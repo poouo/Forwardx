@@ -1,0 +1,12 @@
+<%+cbi/valueheader%>
+<strong id="forwardx-state" aria-live="polite">正在读取状态…</strong>
+<div id="forwardx-detail" style="margin-top:.4rem;overflow-wrap:anywhere"></div>
+<script>
+XHR.poll(5, '<%=url("admin", "services", "forwardx", "status")%>', null, function(xhr, data) {
+	var label = document.getElementById('forwardx-state');
+	label.textContent = !data ? '状态读取失败' : data.running ? '运行中' : data.enabled ? '未运行' : '已停用';
+	label.style.color = data && data.running ? '#16a34a' : '#d97706';
+	document.getElementById('forwardx-detail').textContent = data && data.message || '';
+});
+</script>
+<%+cbi/valuefooter%>
