@@ -3,7 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import { users } from "../drizzle/schema";
 import { getDb, withDatabaseTransaction } from "./dbRuntime";
 import { getSetting } from "./repositories/settingsRepository";
-import { getUserById, registerUser } from "./repositories/userRepository";
+import { createUser, getUserById } from "./repositories/userRepository";
 import { getEmailConfig } from "./email";
 import { ensureAllowedEmail } from "./routers/auth";
 import { withKeyedTaskLock } from "./keyedTaskLock";
@@ -41,8 +41,11 @@ export async function resolveGoogleAccount(identity: GoogleIdentity, bindingUser
     if (matches.length) throw new GoogleAuthError("existing_account");
     // Keep usernames compatible with the panel's existing 64-character limit.
     const username = identity.email.length <= 64 ? identity.email : `google-${crypto.randomBytes(16).toString("hex")}@forwardx.local`;
-    const id = await registerUser({ username, password: crypto.randomBytes(48).toString("hex"),
-      name: identity.name || identity.email.slice(0, 24), email: identity.email, emailVerified: true, emailVerifiedAt: new Date() });
+    // Google registration follows the OAuth policy: verify the email, but
+    // leave forwarding access for an administrator or subscription to grant.
+    const id = await createUser({ username, password: crypto.randomBytes(48).toString("hex"),
+      role: "user", canAddRules: false, name: identity.name || identity.email.slice(0, 24),
+      email: identity.email, emailVerified: true, emailVerifiedAt: new Date() });
     await db.update(users).set({ googleSubject: identity.subject, googleEmail: identity.email, googleLinkedAt: new Date(), password: GOOGLE_ONLY_PASSWORD }).where(eq(users.id, id));
     await bindAffiliateReferral(id, referralCode);
     return (await getUserById(id))!;

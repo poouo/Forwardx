@@ -113,7 +113,7 @@ try {
   assert.equal((await request(pending, anonymous)).headers.get("location"), "/");
   const me = (await rpc("auth.me", anonymous, undefined, true)).data;
   const id = me.id;
-  assert.equal(me.role, "user"); assert.equal(me.canAddRules, false); assert.equal(me.emailVerified, true);
+  assert.equal(me.role, "user"); assert.equal(me.canAddRules, false); assert.equal(me.allowForwardXTunnel, false); assert.equal(me.emailVerified, true);
   assert.ok((await rpc("google.settings", anonymous, undefined, true)).error);
   assert.ok((await rpc("google.saveSettings", anonymous, config)).error);
   assert.equal(me.password, undefined); assert.equal(me.googleSubject, undefined);
