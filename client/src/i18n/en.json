@@ -3526,7 +3526,7 @@
   "移除中...": "Removing...",
   "移动端不会渲染视频背景，并会回退到默认背景，避免浏览器持续解码视频导致卡顿。": "Video backgrounds are not rendered on mobile; the default background is used instead to avoid stutter from continuous video decoding.",
   "移动端会自动关闭背景虚化和缩放效果，只保留静态背景和不透明度，降低页面滚动卡顿。": "On mobile, background blur and zoom are turned off automatically; only the static background and opacity are kept to reduce scroll stutter.",
-  "已安排 {0} 台 Agent 滚动升级，首批推送 {1} 台{2}{3}{4}": "Rolling upgrade scheduled for {0} Agents; first batch {1}{2}{3}{4}",
+  "已安排 {0} 台 Agent 滚动升级，首批推送 {1} 台{2}{3}{4}{5}": "Rolling upgrade scheduled for {0} Agents, first batch {1}{2}{3}{4}{5}",
   "已安装": "Installed",
   "已安装插件": "Installed Plugins",
   "已绑定": "Linked",

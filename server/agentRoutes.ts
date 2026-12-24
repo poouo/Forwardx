@@ -194,7 +194,10 @@ async function openOwnedAgentEventStream(input: {
   const wasOnline = isHostStatusOnline(host);
   recordAuthenticatedAgentActivity(host.id);
   observePresenceCapableHostActivity(host.id);
-  if (agentVersion && getSeamlessMigrationState()?.phase !== "verifying") {
+  // During verification, relayed SSE is read-only. Keep presence in memory
+  // and let the admitted heartbeat request persist it on the new panel.
+  const verifying = getSeamlessMigrationState()?.phase === "verifying";
+  if (agentVersion && !verifying) {
     const upgradedRuntime = supportsRuntimeSync(agentVersion) && !supportsRuntimeSync(host.agentVersion);
     await db.updateHostHeartbeat(host.id, { agentVersion } as any);
     if (agentVersionChanged) {
@@ -211,10 +214,8 @@ async function openOwnedAgentEventStream(input: {
         console.warn(`[HostStatus] Online notify failed host=${host.id}: ${error instanceof Error ? error.message : String(error)}`);
       });
     }
-  } else {
-    // A successful token-authenticated stream is enough to restore liveness.
-    // Do not wait for a version-bearing full heartbeat when the Agent is
-    // reconnecting after an address change or while migration is verifying.
+  } else if (!verifying) {
+    // Restore liveness after an address change even without a version.
     await db.touchHostHeartbeat(host.id);
   }
 

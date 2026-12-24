@@ -17,6 +17,7 @@ test("subscription auto-renewal is timely, cycle-preserving, live-configured, an
     const runtime = await import(moduleUrl("server/dbRuntime.ts"));
     const schema = await import(moduleUrl("server/dbSchema.ts"));
     const billing = await import(moduleUrl("server/repositories/billingRepository.ts"));
+    const users = await import(moduleUrl("server/repositories/userRepository.ts"));
     const quote = (name) => '"' + name + '"';
     const insert = async (table, columns, values) => runtime.executeRaw(
       "INSERT INTO " + quote(table) + " (" + columns.map(quote).join(", ") + ") VALUES (" + values.map(() => "?").join(", ") + ")",
@@ -76,6 +77,9 @@ test("subscription auto-renewal is timely, cycle-preserving, live-configured, an
       // Admin plan settings remain live even when the saved contract snapshot
       // contains an older auto-renew value. Disabling is always allowed.
       await insert("user_subscriptions", ["id", "userId", "planId", "status", "source", "autoRenew", "planSnapshot", "startedAt", "expiresAt"], [22, 3, 2, "active", "balance", 1, snapshot({ oneTime: true, allowAutoRenew: true }), now, now + 86400]);
+      const summaries = await users.getUserTrafficSummaries();
+      assert.deepEqual(Object.fromEntries(summaries.map(row => [row.id, row.autoRenewEnabled])),
+        { 1: true, 2: false, 3: false }, "only the owner of an active, renewable subscription suppresses expiry reminders");
       await assert.rejects(() => billing.setUserSubscriptionAutoRenewal(22, 3, true), /未开放自动续费/);
       await billing.setUserSubscriptionAutoRenewal(22, 3, false);
 

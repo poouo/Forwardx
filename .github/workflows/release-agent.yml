@@ -80,7 +80,9 @@ jobs:
           if bash "$bundle/install.sh" --check; then exit 1; fi
 
       - name: Build OpenWrt Agent and LuCI packages
-        run: bash scripts/build-openwrt-packages.sh
+        run: |
+          bash scripts/build-openwrt-packages.sh
+          (cd dist/openwrt && sha256sum -c SHA256SUMS && mv SHA256SUMS SHA256SUMS.openwrt)
 
       - name: Upload Agent binaries to GitHub Release
         shell: bash
@@ -108,7 +110,7 @@ jobs:
             dist/openwrt/forwardx-agent-openwrt-arm64.ipk
             dist/openwrt/luci-app-forwardx-openwrt-x86_64.ipk
             dist/openwrt/luci-app-forwardx-openwrt-arm64.ipk
-            dist/openwrt/SHA256SUMS
+            dist/openwrt/SHA256SUMS.openwrt
           )
 
           for file in "${files[@]}"; do

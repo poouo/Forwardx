@@ -4337,7 +4337,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         reverseConnectHost: String(tunnel.reverseConnectHost || defaultTunnelHostAddress(tunnel)),
         reverseListenPort: Number(tunnel.reverseListenPort || 0),
         maxConnections: Math.max(0, ...fxpEntries.map((item: any) => Number(ruleEntries.find((r: any) => Number(r.id) === item.ruleId)?.maxConnections || 0))),
-        panelUrl: resolveAgentAdvertisedPanelUrl(),
+        panelUrl: await resolveAgentAdvertisedPanelUrl(host),
       } : {
         role: "reverse-exit",
         reverse: true,
@@ -4347,7 +4347,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         reverseConnectHost: String(tunnel.reverseConnectHost || defaultTunnelHostAddress(tunnel)),
         reverseConnectPort: Number(tunnel.reverseListenPort || 0),
         entries: fxpEntries,
-        panelUrl: resolveAgentAdvertisedPanelUrl(),
+        panelUrl: await resolveAgentAdvertisedPanelUrl(host),
       };
       const fxp = transportEnabled && fxpEntries.length > 0 ? await applyForwardXTransport(baseSpec, tunnel) : baseSpec;
       if (!fxp) continue;
