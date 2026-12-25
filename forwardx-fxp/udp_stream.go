@@ -9,6 +9,7 @@ package main
 // ordered, retransmitted byte pipe beneath it.
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -22,46 +23,33 @@ import (
 	"time"
 )
 
-const (
-	udpStreamChunkSize = 1024
-	udpStreamWindow    = 64
-	udpStreamRTO       = 150 * time.Millisecond
-	udpStreamMaxRetry  = 30
-)
-
-type udpStreamPending struct {
-	seq     uint64
-	payload []byte
-	sentAt  time.Time
-	retries int
-}
-
 type udpStreamConn struct {
-	conn *net.UDPConn
-	// ownsConn is false for streams demultiplexed from a shared UDP listener.
-	// Closing one logical stream must never tear down that listener.
-	ownsConn    bool
-	remote      *net.UDPAddr
-	key         string
-	tunnelID    int
-	ruleID      int
-	sessionID   uint64
-	dataSealer  *fxpUDPCodec
-	dataOpener  *fxpUDPCodec
-	ackSealer   *fxpUDPCodec
-	ackOpener   *fxpUDPCodec
-	closeSealer *fxpUDPCodec
-	closeOpener *fxpUDPCodec
+	conn      *net.UDPConn
+	remote    *net.UDPAddr
+	ruleID    int
+	sessionID uint64
+	opener    *fxpUDPCodec
+	fec       *fecLink
+	wireSeq   atomic.Uint64
+	ports     *udpStreamPorts
 
-	sendMu   sync.Mutex
-	sendNext uint64
-	pending  map[uint64]*udpStreamPending
-	ackNext  uint64
+	sendMu                           sync.Mutex
+	sendNext, cumulative, highestACK uint64
+	pending                          map[uint64]*udpStreamPending
+	flow                             streamFlow
+	largeChunks                      atomic.Bool
+	retryTimer                       *time.Timer
+	retries                          uint64
+	writeMu                          sync.Mutex
 
 	recvMu       sync.Mutex
 	recvNext     uint64
+	recvBytes    int
 	recvBuf      map[uint64][]byte
-	readBuf      []byte
+	readBuf      bytes.Buffer
+	ackCount     int
+	sackHigh     uint64
+	ackHeld      bool
 	readErr      error
 	peerClosed   bool
 	peerCloseSeq uint64
@@ -69,49 +57,48 @@ type udpStreamConn struct {
 	writeWake    chan struct{}
 	done         chan struct{}
 
+	closing           atomic.Bool
 	closed            atomic.Bool
 	closeOnce         sync.Once
 	lastReadDeadline  atomic.Int64
 	lastWriteDeadline atomic.Int64
 }
 
-func newUDPStreamConn(conn *net.UDPConn, remote *net.UDPAddr, key string, tunnelID, ruleID int, sessionID uint64) (*udpStreamConn, error) {
-	return newUDPStreamConnWithOwnership(conn, remote, key, tunnelID, ruleID, sessionID, true)
-}
-
-func newUDPStreamConnWithOwnership(conn *net.UDPConn, remote *net.UDPAddr, key string, tunnelID, ruleID int, sessionID uint64, ownsConn bool) (*udpStreamConn, error) {
-	dataSealer, err := newFXPUDPCodec(key, fxpUDPPacket{packetType: fxpUDPTypeStreamData, tunnelID: tunnelID, ruleID: ruleID, sessionID: sessionID})
+// Each hop owns one bidirectional FEC link per stream. The outer sequence
+// advances for every transmission (including repairs and retransmissions).
+// Only the inner stream sequence is reused when retrying a chunk.
+func newUDPStreamConn(conn *net.UDPConn, remote *net.UDPAddr, cfg config, id uint64, budget *fxpUDPQueueRuleBudget, dialer bool) (*udpStreamConn, error) {
+	if cfg.TransportVersion != "v2udp" {
+		return nil, errors.New("UDP streams require v2udp")
+	}
+	tx, rx := fxpUDPTypeStreamFEC, fxpUDPTypeStreamReturn
+	if !dialer {
+		tx, rx = rx, tx
+	}
+	ctx := fxpUDPPacket{packetType: tx, tunnelID: cfg.TunnelID, ruleID: cfg.RuleID, sessionID: id}
+	sealer, err := newFXPUDPCodec(cfg.Key, ctx)
 	if err != nil {
 		return nil, err
 	}
-	dataOpener, err := newFXPUDPCodec(key, fxpUDPPacket{packetType: fxpUDPTypeStreamData, tunnelID: tunnelID, ruleID: ruleID, sessionID: sessionID})
+	ctx.packetType = rx
+	opener, err := newFXPUDPCodec(cfg.Key, ctx)
 	if err != nil {
 		return nil, err
 	}
-	ackSealer, err := newFXPUDPCodec(key, fxpUDPPacket{packetType: fxpUDPTypeStreamAck, tunnelID: tunnelID, ruleID: ruleID, sessionID: sessionID})
-	if err != nil {
-		return nil, err
-	}
-	ackOpener, err := newFXPUDPCodec(key, fxpUDPPacket{packetType: fxpUDPTypeStreamAck, tunnelID: tunnelID, ruleID: ruleID, sessionID: sessionID})
-	if err != nil {
-		return nil, err
-	}
-	closeSealer, err := newFXPUDPCodec(key, fxpUDPPacket{packetType: fxpUDPTypeStreamClose, tunnelID: tunnelID, ruleID: ruleID, sessionID: sessionID})
-	if err != nil {
-		return nil, err
-	}
-	closeOpener, err := newFXPUDPCodec(key, fxpUDPPacket{packetType: fxpUDPTypeStreamClose, tunnelID: tunnelID, ruleID: ruleID, sessionID: sessionID})
+	seed, err := allocateFXPUDPSequenceSeed()
 	if err != nil {
 		return nil, err
 	}
 	stream := &udpStreamConn{
-		conn: conn, ownsConn: ownsConn, remote: remote, key: key, tunnelID: tunnelID, ruleID: ruleID, sessionID: sessionID,
-		dataSealer: dataSealer, dataOpener: dataOpener, ackSealer: ackSealer, ackOpener: ackOpener,
-		closeSealer: closeSealer, closeOpener: closeOpener,
+		conn: conn, remote: remote, ruleID: cfg.RuleID, sessionID: id, opener: opener,
 		sendNext: 1, recvNext: 1, pending: make(map[uint64]*udpStreamPending), recvBuf: make(map[uint64][]byte),
 		readWake: make(chan struct{}, 1), writeWake: make(chan struct{}, 1), done: make(chan struct{}),
 	}
-	go stream.retransmitLoop(stream.done)
+	stream.wireSeq.Store(seed)
+	stream.fec = bindFEC(cfg, budget, conn, remote, sealer, &stream.wireSeq, stream.deliver)
+	stream.fec.stream = stream
+	stream.flow.window = udpStreamWindow
+	stream.flow.startup = true
 	return stream, nil
 }
 
@@ -122,185 +109,57 @@ func (s *udpStreamConn) signal(ch chan struct{}) {
 	}
 }
 
-func (s *udpStreamConn) sendData(payload []byte) error {
-	if len(payload) == 0 {
-		return nil
-	}
-	for {
-		s.sendMu.Lock()
-		if s.closed.Load() {
-			s.sendMu.Unlock()
-			return net.ErrClosed
-		}
-		if len(s.pending) < udpStreamWindow {
-			seq := s.sendNext
-			s.sendNext++
-			copyPayload := append([]byte(nil), payload...)
-			pending := &udpStreamPending{seq: seq, payload: copyPayload, sentAt: time.Now()}
-			s.pending[seq] = pending
-			s.sendMu.Unlock()
-			if err := s.writeDataPacket(pending); err != nil {
-				s.fail(err)
-				return err
-			}
-			return nil
-		}
-		s.sendMu.Unlock()
-		deadline := s.writeDeadline()
-		if !s.waitSignal(s.writeWake, deadline) {
-			return osTimeout("udp stream write window")
-		}
-	}
-}
+func (s *udpStreamConn) fail(err error) { s.shutdown(err, false) }
 
-func (s *udpStreamConn) writeDataPacket(p *udpStreamPending) error {
-	packet := fxpUDPPacket{packetType: fxpUDPTypeStreamData, tunnelID: s.tunnelID, ruleID: s.ruleID, sessionID: s.sessionID, sequence: p.seq, payload: p.payload}
-	wire, err := s.dataSealer.sealPacket(packet)
-	if err != nil {
-		return err
-	}
-	_, err = s.conn.WriteToUDP(wire, s.remote)
-	return err
-}
-
-func (s *udpStreamConn) sendAck(ack uint64) error {
-	var payload [8]byte
-	binary.BigEndian.PutUint64(payload[:], ack)
-	s.sendMu.Lock()
-	seq := s.ackNext + 1
-	s.ackNext = seq
-	s.sendMu.Unlock()
-	wire, err := s.ackSealer.sealPacket(fxpUDPPacket{packetType: fxpUDPTypeStreamAck, tunnelID: s.tunnelID, ruleID: s.ruleID, sessionID: s.sessionID, sequence: seq, payload: payload[:]})
-	if err != nil {
-		return err
-	}
-	_, err = s.conn.WriteToUDP(wire, s.remote)
-	return err
-}
-
-func (s *udpStreamConn) handleWire(raw []byte) error {
-	header, err := parseFXPUDPHeader(raw)
-	if err != nil || header.tunnelID != s.tunnelID || header.ruleID != s.ruleID || header.sessionID != s.sessionID {
-		return err
-	}
-	s.recvMu.Lock()
-	defer s.recvMu.Unlock()
-	switch header.packetType {
-	case fxpUDPTypeStreamAck:
-		packet, err := s.ackOpener.openParsedPacket(raw, header)
-		if err != nil || len(packet.payload) != 8 {
-			return err
-		}
-		ack := binary.BigEndian.Uint64(packet.payload)
-		s.sendMu.Lock()
-		for seq := range s.pending {
-			if seq <= ack {
-				delete(s.pending, seq)
-			}
-		}
-		s.sendMu.Unlock()
-		s.signal(s.writeWake)
-		return nil
-	case fxpUDPTypeStreamData:
-		packet, err := s.dataOpener.openParsedPacket(raw, header)
-		if err != nil {
-			return err
-		}
-		if packet.sequence < s.recvNext {
-			_ = s.sendAck(s.recvNext - 1)
-			return nil
-		}
-		if _, exists := s.recvBuf[packet.sequence]; !exists {
-			s.recvBuf[packet.sequence] = append([]byte(nil), packet.payload...)
-		}
-		for {
-			payload, ok := s.recvBuf[s.recvNext]
-			if !ok {
-				break
-			}
-			delete(s.recvBuf, s.recvNext)
-			s.readBuf = append(s.readBuf, payload...)
-			s.recvNext++
-		}
-		if s.peerClosed && s.recvNext > s.peerCloseSeq && s.readErr == nil {
-			s.readErr = io.EOF
-		}
-		_ = s.sendAck(s.recvNext - 1)
-		s.signal(s.readWake)
-		return nil
-	case fxpUDPTypeStreamClose:
-		packet, err := s.closeOpener.openParsedPacket(raw, header)
-		if err != nil {
-			return err
-		}
-		if len(packet.payload) != 8 {
-			return errors.New("invalid udp stream close payload")
-		}
-		s.peerClosed = true
-		s.peerCloseSeq = binary.BigEndian.Uint64(packet.payload)
-		if s.recvNext > s.peerCloseSeq && s.readErr == nil {
-			s.readErr = io.EOF
-		}
-		s.signal(s.readWake)
-		return nil
-	default:
-		return errors.New("unexpected udp stream packet type")
-	}
-}
-
-func (s *udpStreamConn) retransmitLoop(done <-chan struct{}) {
-	ticker := time.NewTicker(udpStreamRTO / 2)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-done:
-			return
-		case now := <-ticker.C:
-			var resend []*udpStreamPending
-			s.sendMu.Lock()
-			for _, pending := range s.pending {
-				if now.Sub(pending.sentAt) < udpStreamRTO {
-					continue
-				}
-				if pending.retries >= udpStreamMaxRetry {
-					s.sendMu.Unlock()
-					s.fail(errors.New("udp stream retransmit limit exceeded"))
-					return
-				}
-				pending.retries++
-				pending.sentAt = now
-				resend = append(resend, pending)
-			}
-			s.sendMu.Unlock()
-			for _, pending := range resend {
-				if err := s.writeDataPacket(pending); err != nil {
-					s.fail(err)
-					return
-				}
-			}
-		}
-	}
-}
-
-func (s *udpStreamConn) fail(err error) {
+func (s *udpStreamConn) shutdown(err error, graceful bool) {
 	s.closeOnce.Do(func() {
-		s.readMuSetError(err)
 		s.closed.Store(true)
+		s.signal(s.writeWake)
+		s.sendMu.Lock()
+		if s.retryTimer != nil {
+			s.retryTimer.Stop()
+		}
+		streamExtraFlight.Add(-int64(max(0, len(s.pending)-udpStreamWindow)))
+		s.pending = nil
+		s.sendMu.Unlock()
+		if graceful {
+			s.sendClose()
+		}
+		s.fec.close()
+		observeFXPUDPSequence(&s.wireSeq)
+		s.recvMu.Lock()
+		s.resizeReceive(0, false)
+		s.recvBuf = nil
+		if s.readErr == nil {
+			s.readErr = err
+		}
+		s.recvMu.Unlock()
 		close(s.done)
-		if s.ownsConn {
-			_ = s.conn.Close()
+		if s.ports != nil {
+			s.ports.detach(s)
 		}
 		s.signal(s.readWake)
 		s.signal(s.writeWake)
 	})
 }
 
-func (s *udpStreamConn) readMuSetError(err error) {
-	s.recvMu.Lock()
-	defer s.recvMu.Unlock()
-	if s.readErr == nil {
-		s.readErr = err
+// Charge unread and out-of-order payload together. Moving a chunk from
+// the reorder map to the application buffer does not free its reservation.
+var streamExtraReceive atomic.Int64
+
+func (s *udpStreamConn) resizeReceive(size int, head bool) bool {
+	delta := int64(max(0, size-udpStreamReadLimit) - max(0, s.recvBytes-udpStreamReadLimit))
+	if delta != 0 {
+		used := streamExtraReceive.Add(delta)
+		// Leave one chunk of headroom to fill the first gap even when the
+		// shared pool is full. Otherwise no reader could release the backlog.
+		if delta > 0 && used > 64<<20 && (s.readBuf.Len() >= udpStreamReadLimit || !head) {
+			streamExtraReceive.Add(-delta)
+			return false
+		}
 	}
+	s.recvBytes = size
+	return true
 }
 
 func (s *udpStreamConn) Read(p []byte) (int, error) {
@@ -309,10 +168,24 @@ func (s *udpStreamConn) Read(p []byte) (int, error) {
 	}
 	for {
 		s.recvMu.Lock()
-		if len(s.readBuf) > 0 {
-			n := copy(p, s.readBuf)
-			s.readBuf = s.readBuf[n:]
+		if s.readBuf.Len() > 0 {
+			n, _ := s.readBuf.Read(p)
+			s.resizeReceive(max(0, s.recvBytes-n), false)
+			resume := s.ackHeld && s.readBuf.Len() < udpStreamReadLimit/2
+			if s.readBuf.Len() == 0 && s.readBuf.Cap() > udpStreamReadLimit {
+				s.readBuf = bytes.Buffer{}
+			}
 			s.recvMu.Unlock()
+			if resume {
+				s.fec.mu.Lock()
+				s.recvMu.Lock()
+				if !s.fec.closed && s.ackHeld && s.readBuf.Len() < udpStreamReadLimit/2 {
+					s.ackHeld = false
+					s.flushACKLocked()
+				}
+				s.recvMu.Unlock()
+				s.fec.mu.Unlock()
+			}
 			return n, nil
 		}
 		err := s.readErr
@@ -330,9 +203,15 @@ func (s *udpStreamConn) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	written := 0
 	for written < len(p) {
-		end := written + udpStreamChunkSize
+		chunk := udpStreamSafeChunk
+		if s.largeChunks.Load() {
+			chunk = udpStreamChunkSize
+		}
+		end := written + chunk
 		if end > len(p) {
 			end = len(p)
 		}
@@ -344,41 +223,148 @@ func (s *udpStreamConn) Write(p []byte) (int, error) {
 	return written, nil
 }
 
-func (s *udpStreamConn) Close() error {
-	s.closeOnce.Do(func() {
-		if !s.closed.Load() {
-			_ = s.sendClose()
+// Called under fec.mu. Only out-of-order chunks need a private copy.
+func (s *udpStreamConn) deliver(record []byte) {
+	if len(record) < 8 || len(record) > 8+udpStreamChunkSize {
+		return
+	}
+	seq := binary.BigEndian.Uint64(record)
+	s.recvMu.Lock()
+	defer s.recvMu.Unlock()
+	if s.readErr == io.EOF && seq < s.recvNext && !s.ackHeld {
+		s.flushACKLocked()
+		return
+	}
+	if s.readErr != nil || seq >= s.recvNext+streamMaxWindow {
+		return
+	}
+	immediate := false
+	next := s.recvNext
+	switch {
+	case len(record) == 8:
+		if seq+1 < next || seq < s.sackHigh {
+			return
 		}
-		s.readMuSetError(net.ErrClosed)
-		s.closed.Store(true)
-		close(s.done)
-		if s.ownsConn {
-			_ = s.conn.Close()
+		s.peerClosed, s.peerCloseSeq = true, seq
+		immediate = true
+	case seq == 0 || s.peerClosed && seq > s.peerCloseSeq:
+		return
+	case seq < next:
+		immediate = true
+	case seq > next:
+		if _, ok := s.recvBuf[seq]; !ok {
+			if !s.resizeReceive(s.recvBytes+len(record)-8, false) {
+				return
+			}
+			immediate = len(s.recvBuf) == 0
+			s.recvBuf[seq] = bytes.Clone(record[8:])
+			s.sackHigh = max(s.sackHigh, seq)
 		}
+	default:
+		if s.readBuf.Len() >= udpStreamReadLimit+streamMaxWindow*udpStreamChunkSize || !s.resizeReceive(s.recvBytes+len(record)-8, true) {
+			return
+		}
+		s.readBuf.Write(record[8:])
+		s.recvNext++
+		for len(s.recvBuf) > 0 {
+			data, ok := s.recvBuf[s.recvNext]
+			if !ok {
+				break
+			}
+			s.readBuf.Write(data)
+			delete(s.recvBuf, s.recvNext)
+			s.recvNext++
+		}
+		if len(s.recvBuf) == 0 {
+			s.sackHigh = 0
+		}
+		immediate = next == 1 || s.recvNext > next+1 || len(record) < 256 || s.readBuf.Len() >= udpStreamReadLimit-udpStreamChunkSize
+	}
+	if s.peerClosed && s.recvNext > s.peerCloseSeq {
+		s.readErr = io.EOF
+		immediate = true
+	}
+	if s.recvNext != next || s.readErr != nil {
 		s.signal(s.readWake)
-		s.signal(s.writeWake)
-	})
+	}
+	if s.readBuf.Len() >= udpStreamReadLimit {
+		s.ackHeld = true
+	}
+	s.ackCount++
+	if !s.ackHeld && (immediate || s.ackCount >= 8) {
+		s.flushACKLocked()
+	}
+}
+
+// Reuse the FEC tick to bound the wait for the last partial batch.
+func (s *udpStreamConn) flushACK() {
+	s.recvMu.Lock()
+	defer s.recvMu.Unlock()
+	if s.ackCount > 0 && !s.ackHeld {
+		s.flushACKLocked()
+	}
+}
+
+// Called under fec.mu then recvMu, including when a slow reader resumes.
+func (s *udpStreamConn) flushACKLocked() {
+	ack := s.recvNext - 1
+	var sack [10]byte
+	var body []byte
+	if s.sackHigh > ack+1 {
+		distance := s.sackHigh - ack
+		var mask uint64
+		for i := uint64(0); i < 64 && i+1 < distance; i++ {
+			if _, ok := s.recvBuf[s.sackHigh-i]; ok {
+				mask |= 1 << i
+			}
+		}
+		binary.BigEndian.PutUint16(sack[:], uint16(distance))
+		binary.BigEndian.PutUint64(sack[2:], mask)
+		body = sack[:]
+	}
+	s.fec.sendWire(fecFrame(fecStreamAck, ack, 0, 0, body))
+	s.ackCount = 0
+}
+
+func (s *udpStreamConn) Close() error {
+	if !s.closing.CompareAndSwap(false, true) {
+		return nil
+	}
+	// Allow an established stream to finish a repair and one timeout
+	// retransmission before retiring its session and shared source ports.
+	s.signal(s.writeWake)
+	s.sendMu.Lock()
+	wait := len(s.pending) > 0 && s.flow.rtt > 0
+	deadline := time.Now().Add(min(2*time.Second, 3*s.flow.rto()))
+	s.sendMu.Unlock()
+	for wait && !s.closed.Load() && s.waitSignal(s.writeWake, deadline) {
+		s.sendMu.Lock()
+		wait = len(s.pending) > 0
+		s.sendMu.Unlock()
+	}
+	s.shutdown(net.ErrClosed, true)
 	return nil
 }
 
-func (s *udpStreamConn) sendClose() error {
+func (s *udpStreamConn) sendClose() {
 	s.sendMu.Lock()
-	seq := s.ackNext + 1
-	s.ackNext = seq
-	finalDataSeq := s.sendNext - 1
+	final := s.sendNext - 1
 	s.sendMu.Unlock()
-	var payload [8]byte
-	binary.BigEndian.PutUint64(payload[:], finalDataSeq)
-	wire, err := s.closeSealer.sealPacket(fxpUDPPacket{
-		packetType: fxpUDPTypeStreamClose, tunnelID: s.tunnelID, ruleID: s.ruleID,
-		sessionID: s.sessionID, sequence: seq, payload: payload[:],
-	})
-	if err != nil {
-		return err
+	var record [8]byte
+	binary.BigEndian.PutUint64(record[:], final)
+	l := s.fec
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	l.flushBatch(now)
+	l.transmit(record[:], now)
+	l.flush(now)
+	for _, frame := range l.pendingRepairs {
+		l.sendWire(frame)
 	}
-	_, err = s.conn.WriteToUDP(wire, s.remote)
-	return err
+	l.pendingRepairs = nil
 }
+
 func (s *udpStreamConn) LocalAddr() net.Addr  { return s.conn.LocalAddr() }
 func (s *udpStreamConn) RemoteAddr() net.Addr { return s.remote }
 func (s *udpStreamConn) SetDeadline(t time.Time) error {
@@ -455,71 +441,6 @@ func (s *udpStreamConn) waitSignal(ch <-chan struct{}, deadline time.Time) bool 
 	}
 }
 
-type udpStreamServer struct {
-	conn     *net.UDPConn
-	cfg      config
-	mu       sync.Mutex
-	sessions map[string]*udpStreamConn
-	started  map[string]bool
-}
-
-func newUDPStreamServer(conn *net.UDPConn, cfg config) *udpStreamServer {
-	return &udpStreamServer{conn: conn, cfg: cfg, sessions: make(map[string]*udpStreamConn), started: make(map[string]bool)}
-}
-
-func udpStreamSessionKey(addr *net.UDPAddr, ruleID int, sessionID uint64) string {
-	return udpRuleSessionKey(addr, ruleID, sessionID)
-}
-
-// handlePacket returns a newly accepted stream connection on the first data
-// packet. The caller must run the connection handler and then close it.
-func (s *udpStreamServer) handlePacket(raw []byte, addr *net.UDPAddr) (*udpStreamConn, error) {
-	header, err := parseFXPUDPHeader(raw)
-	if err != nil || (header.packetType != fxpUDPTypeStreamData && header.packetType != fxpUDPTypeStreamAck && header.packetType != fxpUDPTypeStreamClose) || !packetMatchesConfig(header, s.cfg) {
-		return nil, err
-	}
-	key := udpStreamSessionKey(addr, header.ruleID, header.sessionID)
-	s.mu.Lock()
-	stream := s.sessions[key]
-	if stream == nil && header.packetType == fxpUDPTypeStreamData {
-		stream, err = newUDPStreamConnWithOwnership(s.conn, addr, s.cfg.Key, s.cfg.TunnelID, header.ruleID, header.sessionID, false)
-		if err == nil {
-			s.sessions[key] = stream
-		}
-	}
-	s.mu.Unlock()
-	if stream == nil {
-		return nil, nil
-	}
-	if err := stream.handleWire(raw); err != nil {
-		return nil, err
-	}
-	if header.packetType == fxpUDPTypeStreamData {
-		s.mu.Lock()
-		if !s.started[key] {
-			s.started[key] = true
-			s.mu.Unlock()
-			return stream, nil
-		}
-		s.mu.Unlock()
-	}
-	return nil, nil
-}
-
-func (s *udpStreamServer) remove(stream *udpStreamConn) {
-	if stream == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for key, candidate := range s.sessions {
-		if candidate == stream {
-			delete(s.sessions, key)
-			delete(s.started, key)
-		}
-	}
-}
-
 func dialUDPStream(selector *exitEndpointSelector, cfg config, selectionKey string) (*udpStreamConn, exitEndpoint, error) {
 	if selector == nil || selector.count() == 0 {
 		return nil, exitEndpoint{}, errors.New("no UDP exit endpoints")
@@ -542,55 +463,19 @@ func dialUDPStream(selector *exitEndpointSelector, cfg config, selectionKey stri
 			selector.markFailure(index, err)
 			continue
 		}
-		local, err := net.ListenUDP("udp", &net.UDPAddr{})
+		dialCfg := cfg
+		dialCfg.Key = udpEndpointKey(endpoint, cfg.Key)
+		stream, err := selector.streamPorts.attach(dialCfg, addr)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		tuneUDPConn(local, "stream entry", fxpUDPListenBufferBytes)
-		tuneOptimizedUDPConn(local, 4<<20)
-		sessionID, err := randomUint64()
-		if err != nil {
-			_ = local.Close()
-			lastErr = err
-			continue
-		}
-		stream, err := newUDPStreamConn(local, addr, endpoint.Key, cfg.TunnelID, cfg.RuleID, sessionID)
-		if err != nil {
-			_ = local.Close()
-			lastErr = err
-			continue
-		}
-		go udpStreamReadLoop(stream)
 		return stream, endpoint, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no UDP exit endpoint available")
 	}
 	return nil, exitEndpoint{}, lastErr
-}
-
-func udpStreamReadLoop(stream *udpStreamConn) {
-	if stream == nil || stream.conn == nil {
-		return
-	}
-	buf := make([]byte, 65535)
-	for {
-		n, addr, err := stream.conn.ReadFromUDP(buf)
-		if err != nil {
-			if !stream.closed.Load() {
-				stream.fail(err)
-			}
-			return
-		}
-		if stream.remote != nil && !udpAddrEqual(addr, stream.remote) {
-			continue
-		}
-		if err := stream.handleWire(buf[:n]); err != nil && !stream.closed.Load() {
-			stream.fail(err)
-			return
-		}
-	}
 }
 
 func handleEntryTCPOverUDP(client net.Conn, cfg config, selector *exitEndpointSelector, inLimiter, outLimiter *limiter) error {

@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { paymentCheckoutState, paymentPageUrl, paymentQrContent, paymentRemainingSeconds } from "./paymentCheckout";
+import { checkoutPageUrl, paymentCheckoutState, paymentPageUrl, paymentQrContent, paymentRemainingSeconds } from "./paymentCheckout";
+
+test("USDT checkout never uses a hosted link as a button or QR payload", () => {
+  const payUrl = "https://gateway.test/pay";
+  const old = { outTradeNo: "test", paymentType: "usdt", payUrl, qrCode: payUrl };
+  assert.equal(checkoutPageUrl(old), null);
+  assert.equal(paymentQrContent(old), null);
+  assert.equal(paymentQrContent({ ...old, paymentAddress: "TAddress" }), "TAddress");
+  assert.equal(checkoutPageUrl({ ...old, paymentType: "paypal" }), payUrl);
+});
 
 test("native WeChat links are QR payloads, never web page links", () => {
   const native = "weixin://wxpay/bizpayurl?pr=abc";

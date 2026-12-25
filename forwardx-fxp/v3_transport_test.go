@@ -6,7 +6,8 @@ import (
 	"errors"
 	"io"
 	"net"
-	"strings"
+	"runtime"
+	"syscall"
 	"testing"
 	"time"
 
@@ -194,7 +195,10 @@ func TestV3TCPExitRoutesRealTarget(t *testing.T) {
 			if err := <-targetErr; err != nil && !isClosedErr(err) {
 				t.Fatal(err)
 			}
-			if err := <-exitErr; err != nil && !isClosedErr(err) && !strings.Contains(err.Error(), "forcibly closed by the remote host") {
+			// Windows can report either WSAECONNABORTED or WSAECONNRESET
+			// when we explicitly close the pool after verifying the half-close.
+			if err := <-exitErr; err != nil && !isClosedErr(err) &&
+				!(runtime.GOOS == "windows" && (errors.Is(err, syscall.Errno(10053)) || errors.Is(err, syscall.Errno(10054)))) {
 				t.Fatal(err)
 			}
 		})

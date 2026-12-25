@@ -65,6 +65,25 @@ test("managed entry diagnostics accept only current authorized reports and prefl
         assert.equal((await runtime.queryRaw('SELECT "isRunning" FROM "forward_rules" WHERE "id"=?',[child.id]))[0].isRunning,1,"failed preflight must preserve existing runtime");
         const filtered=groups.filterForwardGroupFieldsForUse([resource]);
         assert.equal(filtered[0].entryRuntime,undefined,"shared use projections must not reveal other users' node errors");
+
+        // An exit can report rule state, but only the two listeners can
+        // acknowledge this removal. Simulate a failed rebuild on one entry.
+        await insert("hosts",{id:3,name:"exit",ip:"198.51.100.3",userId:1,agentToken:"test-token-3"});
+        await insert("forward_group_members",{groupId:1,memberType:"host",hostId:2,isEnabled:1});
+        await insert("tunnels",{id:81,name:"shared",entryHostId:1,entryGroupId:1,exitHostId:3,mode:"forwardx",forwardxVersion:"v1",listenPort:18000,userId:1});
+        await insert("forward_rules",{id:901,userId:1,hostId:1,tunnelId:81,name:"pending",sourcePort:10001,targetIp:"203.0.113.1",targetPort:443,forwardType:"gost",protocol:"tcp",pendingDelete:1,isRunning:1,isEnabled:0});
+        const removal={ruleId:901,tunnelId:81,sourcePort:10001,op:"remove",success:true,isRunning:false};
+        const pending=()=>runtime.queryRaw('SELECT "pendingDelete","isRunning" FROM "forward_rules" WHERE "id" = 901');
+        assert.equal((await report(removal,3)).body.ignored,true);
+        assert.equal((await report({...removal,op:"apply",success:false})).body.ignored,true);
+        assert.equal((await report({...removal,op:undefined,success:undefined,message:"fxp runtime missing"})).body.ignored,true);
+        assert.equal((await report({...removal,success:false,isRunning:true})).body.ignored,true);
+        assert.equal((await report({...removal,success:false})).body.ignored,true);
+        await report(removal,2);
+        await report(removal,2);
+        assert.deepEqual(await pending(),[{pendingDelete:1,isRunning:1}]);
+        await report(removal,1);
+        assert.deepEqual(await pending(),[]);
       } finally {if(server) await new Promise(resolve=>server.close(resolve));await runtime.closeDatabase();}
     `],{cwd:process.cwd(),env:{...process.env,DATABASE_TYPE:"sqlite",FORWARDX_TEST_DB:path.join(directory,"test.db"),FORWARDX_LOG_DIR:path.join(directory,"logs")},encoding:"utf8",timeout:60_000,windowsHide:true});
     assert.equal(result.status,0,result.stderr || result.stdout);

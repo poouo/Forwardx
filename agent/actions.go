@@ -518,6 +518,11 @@ func rememberDesiredStateAppliedAfterActions(state *desiredState, done []<-chan 
 }
 
 func desiredActionRecordConsistent(a action, kernelSnapshot *kernelForwardSnapshot) bool {
+	// A repeated removal can mean the prior ACK was lost or the listener
+	// came back after a restart. Run the ownership checks and ACK it again.
+	if a.Op == "remove" && a.RuleID > 0 && shouldReportActionStatus(a) {
+		return false
+	}
 	if actionRequiresKernelForwardConsistency(a) {
 		if kernelSnapshot == nil {
 			kernelSnapshot = newKernelForwardSnapshot()

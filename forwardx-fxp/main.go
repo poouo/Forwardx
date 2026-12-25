@@ -167,6 +167,8 @@ type listenerConnGates struct {
 }
 
 type exitEndpointSelector struct {
+	streamPorts udpStreamPorts
+
 	endpoints  []exitEndpoint
 	healthy    []bool
 	retryAfter []time.Time
@@ -903,6 +905,7 @@ type entryRuntime struct {
 	cfg       config
 	servers   []entryServer
 	sessionWG sync.WaitGroup
+	clients   *sync.Map // TCP sessions shared across edits of this rule
 	closeOnce sync.Once
 	closed    atomic.Bool
 }
@@ -915,7 +918,7 @@ func prepareEntryRuntime(cfg config) (*entryRuntime, error) {
 // reverse entries. A reverse entry never dials the private host directly. It
 // takes an authenticated peer from the control connection pool instead.
 func prepareEntryRuntimeWithReversePool(cfg config, reversePool *reversePeerPool) (*entryRuntime, error) {
-	runtime := &entryRuntime{cfg: cfg, servers: make([]entryServer, 0, 2)}
+	runtime := &entryRuntime{cfg: cfg, servers: make([]entryServer, 0, 2), clients: &sync.Map{}}
 	gate := newConnGate(cfg.MaxConnections, cfg.MaxIPs)
 	selector := newExitEndpointSelector(cfg.Exits, exitEndpoint{Host: cfg.ExitHost, Port: cfg.ExitPort, UDPPort: cfg.UDPExitPort, Key: cfg.Key}, cfg.ExitStrategy)
 	inLimiter := newLimiter(cfg.LimitIn)
@@ -933,7 +936,7 @@ func prepareEntryRuntimeWithReversePool(cfg config, reversePool *reversePeerPool
 				if reversePool != nil {
 					return acceptReverseEntryTCP(ln, cfg, reversePool, gate, inLimiter, outLimiter, &runtime.sessionWG)
 				}
-				return acceptEntryTCP(ln, cfg, gate, selector, inLimiter, outLimiter, &runtime.sessionWG)
+				return acceptEntryTCP(ln, cfg, gate, selector, inLimiter, outLimiter, runtime)
 			},
 			close: ln.Close,
 		})
@@ -1574,7 +1577,7 @@ func runReverseExit(done <-chan struct{}, cfg config) error {
 	}
 }
 
-func acceptEntryTCP(ln net.Listener, cfg config, gate *connGate, selector *exitEndpointSelector, inLimiter, outLimiter *limiter, sessionWG *sync.WaitGroup) error {
+func acceptEntryTCP(ln net.Listener, cfg config, gate *connGate, selector *exitEndpointSelector, inLimiter, outLimiter *limiter, runtime *entryRuntime) error {
 	for {
 		client, err := ln.Accept()
 		if err != nil {
@@ -1588,9 +1591,17 @@ func acceptEntryTCP(ln net.Listener, cfg config, gate *connGate, selector *exitE
 			_ = client.Close()
 			continue
 		}
-		sessionWG.Add(1)
+		runtime.clients.Store(client, struct{}{})
+		if runtime.closed.Load() {
+			runtime.clients.Delete(client)
+			release()
+			_ = client.Close()
+			return net.ErrClosed
+		}
+		runtime.sessionWG.Add(1)
 		go func() {
-			defer sessionWG.Done()
+			defer runtime.sessionWG.Done()
+			defer runtime.clients.Delete(client)
 			defer release()
 			if err := handleEntryTCP(client, cfg, selector, inLimiter, outLimiter); err != nil && !isClosedErr(err) {
 				log.Printf("entry tcp session error: %v", err)
@@ -3382,6 +3393,12 @@ func replayKey(cfg config, salt []byte) string {
 
 func newReplayCache(ttl time.Duration, max int) *replayCache {
 	return &replayCache{ttl: ttl, max: max, seen: make(map[string]time.Time)}
+}
+
+func (c *replayCache) contains(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.seen[key].After(time.Now())
 }
 
 func (c *replayCache) Add(key string) bool {

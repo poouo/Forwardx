@@ -15,8 +15,7 @@ import (
 	"time"
 )
 
-// This root-only local endpoint supports additions and per-listener edits.
-// Removing a listener still uses the Agent's existing replacement workflow.
+// The local control socket uses separate requests for additions and removals.
 type liveUDPTargets struct {
 	mu      sync.RWMutex
 	targets map[int]udpTarget
@@ -193,6 +192,9 @@ func (runtime *additiveFXPRuntime) apply(next config) error {
 			}
 			return fmt.Errorf("new listener rule=%d port=%d: %w", entry.RuleID, entry.ListenPort, err)
 		}
+		if previous := runtime.current[entry.RuleID]; previous != nil {
+			listener.clients = previous.clients
+		}
 		prepared = append(prepared, listener)
 	}
 	if runtime.cfg.udpTargetsLive != nil {
@@ -214,8 +216,49 @@ func (runtime *additiveFXPRuntime) apply(next config) error {
 	return nil
 }
 
+// Missing entries in an additive snapshot never imply removal. Only explicit
+// rule and listener identities may close a live entry. Retrying is idempotent.
+func (runtime *additiveFXPRuntime) remove(request config) error {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if runtime.closed || runtime.cfg.Role != "entry-group" || request.Role != runtime.cfg.Role ||
+		request.TunnelID != runtime.cfg.TunnelID || request.TransportVersion != runtime.cfg.TransportVersion || len(request.Entries) == 0 {
+		return errors.New("invalid removal identity")
+	}
+	retire := make(map[int]*entryRuntime)
+	for _, entry := range request.Entries {
+		if current := runtime.current[entry.RuleID]; current != nil {
+			if current.cfg.ListenPort != entry.ListenPort || current.cfg.Protocol != entry.Protocol {
+				return errors.New("listener reassigned")
+			}
+			retire[entry.RuleID] = current
+		}
+	}
+	if len(retire) >= len(runtime.current) {
+		return errors.New("last entry requires group shutdown")
+	}
+	for id, entry := range retire {
+		entry.close()
+		entry.clients.Range(func(client, _ any) bool {
+			_ = client.(net.Conn).Close()
+			return true
+		})
+		delete(runtime.current, id)
+	}
+	entries := make([]config, 0, len(runtime.current))
+	runtime.runtimes = make([]*entryRuntime, 0, len(runtime.current))
+	for _, entry := range runtime.cfg.Entries {
+		if current := runtime.current[entry.RuleID]; current != nil {
+			entries = append(entries, entry)
+			runtime.runtimes = append(runtime.runtimes, current)
+		}
+	}
+	runtime.cfg.Entries = entries
+	return nil
+}
+
 func (runtime *additiveFXPRuntime) ServeHTTP(w http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodPost || request.URL.Path != "/additive" {
+	if request.Method != http.MethodPost || (request.URL.Path != "/additive" && request.URL.Path != "/remove") {
 		http.NotFound(w, request)
 		return
 	}
@@ -230,7 +273,12 @@ func (runtime *additiveFXPRuntime) ServeHTTP(w http.ResponseWriter, request *htt
 		http.Error(w, "invalid trailing data", http.StatusBadRequest)
 		return
 	}
-	if err := runtime.apply(next); err != nil {
+	if request.URL.Path == "/remove" {
+		if err := runtime.remove(next); err != nil {
+			http.Error(w, "entry removal refused", http.StatusConflict)
+			return
+		}
+	} else if err := runtime.apply(next); err != nil {
 		// Do not echo keys, panel tokens or full configs in API errors/logs.
 		log.Printf("additive update refused tunnel=%d; existing listeners preserved: %v", next.TunnelID, err)
 		http.Error(w, "additive update refused; existing listeners preserved", http.StatusConflict)

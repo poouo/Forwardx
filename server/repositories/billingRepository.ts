@@ -4203,8 +4203,10 @@ export async function listPaymentOrders(limit = 100, userId?: number, selectedId
       feeAmountCents: paymentOrders.feeAmountCents,
       currency: paymentOrders.currency,
       tradeNo: paymentOrders.tradeNo,
-      payUrl: paymentOrders.payUrl,
-      qrCode: paymentOrders.qrCode,
+      // Old USDT orders can still contain hosted links. Keep them out of
+      // wallet history and billing lists as well as the checkout response.
+      payUrl: sql<string | null>`CASE WHEN ${paymentOrders.paymentType} = 'usdt' OR ${paymentOrders.provider} = 'gmpay' THEN NULL ELSE ${paymentOrders.payUrl} END`,
+      qrCode: sql<string | null>`CASE WHEN ${paymentOrders.paymentType} = 'usdt' OR ${paymentOrders.provider} = 'gmpay' THEN ${paymentOrders.paymentAddress} ELSE ${paymentOrders.qrCode} END`,
       failureReason: paymentOrders.failureReason,
       orderType: paymentOrders.orderType,
       planId: paymentOrders.planId,

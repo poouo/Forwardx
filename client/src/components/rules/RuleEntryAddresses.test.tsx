@@ -27,12 +27,17 @@ test("compact cards share inline entry/exit readouts while full cards retain the
 });
 
 test("cards and table entries copy the selected full address with no IPv6 expansion control", () => {
+  assert.match(card, /onClick=\{\(\) => entry.copyable && copyEntryAddress\(rule, entry.value\)\}/);
+  assert.match(table, /onClick=\{\(\) => primaryEntry.copyable && copyEntryAddress\(rule, primaryEntry.value\)\}/);
   for (const view of [card, table]) {
-    assert.match(view, /onClick=\{\(\) => entry.copyable && copyEntryAddress\(rule, entry.value\)\}/);
-    assert.match(view, /disabled=\{!entry.copyable\}/);
+    assert.match(view, /disabled=\{!\w+\.copyable\}/);
     assert.doesNotMatch(view, /Popover|RuleEntryAddresses|aria-haspopup/);
   }
   assert.match(table, /min-w-0 truncate/);
+  assert.match(table, /const primaryEntry = entryAddresses\[0\]/);
+  assert.match(table, /const additionalCount = Math\.max\(0, entryAddresses\.length - 1\)/);
+  assert.match(table, /\+\{additionalCount\}/);
+  assert.doesNotMatch(table, /entryAddresses\.map\(\(entry\) => \(/);
   assert.match(card, /title=\{entry.copyable \? translateText\("复制入口地址: \{0\}", \[entry.text\]\)/);
   assert.equal(formatAddressWithPort("2001:db8::1", 443), "[2001:db8::1]:443");
 });

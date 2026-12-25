@@ -18,6 +18,7 @@ type fecLink struct {
 	budget                   *fxpUDPQueueRuleBudget
 	used                     int
 	output                   func([]byte)
+	stream                   *udpStreamConn
 	sendWire                 func([]byte)
 	tx                       [fecLanes]*fecBlock
 	nextLane                 int
@@ -69,7 +70,7 @@ func bindFEC(cfg config, budget *fxpUDPQueueRuleBudget, conn *net.UDPConn, addr 
 	l.paths.routes[0] = fecPath{conn: conn, peer: addr}
 	// Only the dialing end opens additional ports. Replies must use the
 	// listening port so that the same NAT mapping works in both directions.
-	if codec.packetType == fxpUDPTypeReturn {
+	if codec.packetType == fxpUDPTypeReturn || codec.packetType == fxpUDPTypeStreamReturn {
 		for i := 1; i < fecPathCount; i++ {
 			l.paths.routes[i].conn = conn
 		}
@@ -216,6 +217,9 @@ func (l *fecLink) tick() {
 	l.slowTimer = false
 	now := time.Now()
 	l.maintain(now)
+	if l.stream != nil {
+		l.stream.flushACK()
+	}
 	// Keep both directions measured across short idle periods after a bulk
 	// transfer, including a download started by just one client datagram.
 	warm := l.probeBulk(now)
@@ -259,9 +263,10 @@ func (l *fecLink) send(data []byte) bool {
 	// Keep pacing outside the link mutex. The receiver must continue handling
 	// ACK, loss and repair feedback while a high-rate sender is being throttled.
 	if l != nil && l.pacer != nil {
-		// FEC and FXP framing add a small amount of wire overhead. Reserving
-		// 12% here keeps the token bucket from pacing only application bytes.
-		l.pacer.wait(len(data) + len(data)/8 + 64)
+		// The pacer measures delivered wire bytes. It learns parity and
+		// retransmission overhead from the authenticated frames it actually
+		// emits, then charges each business record at that wire-cost ratio.
+		l.pacer.wait(len(data))
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -298,9 +303,14 @@ func (l *fecLink) transmitFrame(data []byte, now time.Time, packed bool) {
 	for i := 0; i < total; i++ {
 		// Scatter consecutive losses across independent repair groups on
 		// busy streams. Three lanes avoid synchronizing with four paths.
+		// Keep interleaving across time-based flushes on a busy lossy
+		// stream. A single lost burst would otherwise block every later byte.
+		if l.stream != nil && !l.striped && l.loss >= .02 && now.Sub(l.lastBulk) < fecFlush {
+			l.striped = true
+		}
 		lane := l.nextLane
 		g := l.tx[lane]
-		if g != nil && now.Sub(g.at) >= fecFlush {
+		if g != nil && now.Sub(g.at) >= l.groupFlushInterval(now) {
 			l.flush(now)
 			lane = 0
 			g = nil
@@ -379,9 +389,25 @@ func (l *fecLink) transmitFrame(data []byte, now time.Time, packed bool) {
 	}
 }
 
+// On a persistently lossy stream, a slightly longer repair stripe reduces
+// the chance that one generation exhausts its parity and forces a costly
+// ordered-stream retransmission. Keep the short flush for clean paths and
+// sparse traffic so request latency is unchanged.
+func (l *fecLink) groupFlushInterval(now time.Time) time.Duration {
+	if l.stream != nil && l.loss >= .05 && now.Sub(l.lastBulk) < time.Second {
+		return 24 * time.Millisecond
+	}
+	return fecFlush
+}
+
 // Widen only after measured feedback. Sparse streams still flush on time.
 func (l *fecLink) generationLimit() int {
-	if l.cleanSamples >= 512 && l.loss < .003 {
+	if l.stream != nil && l.loss >= .05 {
+		return 32
+	}
+	// Two clean generations are enough evidence to use the full stripe. The
+	// longer than necessary, adding parity and encoder work to bulk traffic.
+	if l.cleanSamples >= 2*fecK && l.loss < .003 {
 		return fecK
 	}
 	if !l.lastFeedback.IsZero() {
@@ -421,6 +447,24 @@ func (l *fecLink) flush(now time.Time) {
 	l.nextLane, l.striped = 0, false
 }
 
+func (l *fecLink) initialRepairs(k int) int {
+	n := fecRepairs(k, l.loss)
+	if l.stream == nil {
+		return n
+	}
+	// Protect short interactions. On proven clean paths avoid spending two
+	// parity packets on each partially filled group of a paced transfer.
+	if l.cleanSamples >= 2*fecK && l.loss < .003 && k >= 8 {
+		return 1
+	}
+	// A lost byte blocks all later stream data. Add one shard of margin
+	// on lossy paths, keeping the small-group overhead bounded.
+	if l.loss >= .02 && k >= 16 {
+		return min(n+1, k)
+	}
+	return n
+}
+
 func (l *fecLink) flushLane(now time.Time, lane int) {
 	b := l.tx[lane]
 	if b == nil {
@@ -433,7 +477,7 @@ func (l *fecLink) flushLane(now time.Time, lane int) {
 	if b.k >= 16 {
 		l.lastBulk = now
 	}
-	repairs := fecRepairs(b.k, l.loss)
+	repairs := l.initialRepairs(b.k)
 	// Cover a short burst during the first round trip before any feedback.
 	if b.k >= 16 && l.lastFeedback.IsZero() {
 		repairs = max(4, repairs)
@@ -525,7 +569,7 @@ func (l *fecLink) receive(b []byte, now time.Time) {
 	kind := b[1]
 	idx := int(b[2])
 	k, id := int(b[3]), binary.BigEndian.Uint64(b[4:])
-	if id == 0 || id > 1<<62 {
+	if id == 0 && kind != fecStreamAck || id > 1<<62 {
 		return
 	}
 	body := b[fecHeader:]
@@ -552,6 +596,11 @@ func (l *fecLink) receive(b []byte, now time.Time) {
 		kind = fecData
 	}
 	switch kind {
+	case fecStreamAck:
+		if l.stream != nil && idx == 0 && k == 0 {
+			l.stream.acknowledge(id, body, now)
+		}
+		return
 	case fecReport:
 		if len(body) != fecReportSize || id <= l.feedbackID {
 			return
@@ -572,6 +621,9 @@ func (l *fecLink) receive(b []byte, now time.Time) {
 			l.loss = sample
 		} else {
 			l.loss = 0.75*l.loss + 0.25*sample
+		}
+		if l.stream != nil {
+			l.stream.largeChunks.Store(l.loss < .05 && l.pacer.lowQueue(now))
 		}
 		l.lastFeedback = now
 		l.pacer.feedback(sample, now)
@@ -751,7 +803,7 @@ func (l *fecLink) maintain(now time.Time) {
 		fxpVerbosef("V2 UDP tx=%d parity=%d rx=%d recovered=%d requests=%d loss=%.4f cache=%d paths=%d/%d/%d/%d", l.message, l.sentParity, l.receivedData, l.recovered, l.requested, l.loss, l.used, l.paths.routes[0].seq, l.paths.routes[1].seq, l.paths.routes[2].seq, l.paths.routes[3].seq)
 	}
 	for _, g := range l.tx {
-		if g != nil && now.Sub(g.at) >= fecFlush {
+		if g != nil && now.Sub(g.at) >= l.groupFlushInterval(now) {
 			l.flush(now)
 			break
 		}

@@ -17,7 +17,6 @@ export type GmPayCreateResponse = {
   token: string;
   status: number;
   expirationTime: number;
-  paymentUrl: string;
   network: GmPayNetwork;
 };
 
@@ -59,18 +58,6 @@ export function buildGmPayUrl(apiBase: string, path: string): string {
   const basePath = url.pathname.replace(/\/+$/, "");
   url.pathname = `${basePath}/${path.replace(/^\/+/, "")}`;
   return url.toString();
-}
-
-export function normalizeGmPayHostedUrl(value: string, apiBase: string): string {
-  const base = normalizeGmPayBase(apiBase);
-  if (!base) throw new Error("GM Pay 接口地址无效");
-  try {
-    const url = new URL(String(value || "").trim(), `${base}/`);
-    if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("invalid protocol");
-    return url.toString();
-  } catch {
-    throw new Error("GM Pay 返回的收银台地址无效");
-  }
 }
 
 function gmPaySignValue(value: GmPaySignValue): string {
@@ -182,18 +169,20 @@ export async function createGmPayOrder(config: {
   const data = payload.data;
   if (String(data.order_id || "") !== order.outTradeNo) throw new Error("GM Pay 返回的商户订单号不一致");
   if (String(data.token || "").toUpperCase() !== "USDT") throw new Error("GM Pay 返回的支付币种不是 USDT");
-  if (!data.trade_id || !data.payment_url) throw new Error("GM Pay 未返回交易号或收银台地址");
-  const paymentUrl = normalizeGmPayHostedUrl(String(data.payment_url), config.apiBase);
+  const receiveAddress = typeof data.receive_address === "string" ? data.receive_address.trim() : "";
+  const actualAmount = Number(data.actual_amount);
+  if (!data.trade_id || !/^[a-zA-Z0-9]+$/.test(receiveAddress) || !Number.isFinite(actualAmount) || actualAmount <= 0) {
+    throw new Error("GM Pay 未返回有效的交易号、USDT 收款地址或应付数量");
+  }
   return {
     tradeId: String(data.trade_id),
     orderId: String(data.order_id),
     amount: Number(data.amount || 0),
-    actualAmount: Number(data.actual_amount || 0),
-    receiveAddress: String(data.receive_address || ""),
+    actualAmount,
+    receiveAddress,
     token: String(data.token || "").toUpperCase(),
     status: Number(data.status || 0),
     expirationTime: normalizeGmPayExpiration(data.expiration_time),
-    paymentUrl,
     network: (order.network || config.network) as GmPayNetwork,
   };
 }

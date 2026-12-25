@@ -256,12 +256,16 @@ func runningFXPListenerCanPreserve(a action) bool {
 }
 
 func requestFXPAddition(ctx context.Context, path string, payload []byte) error {
+	return requestFXPUpdate(ctx, path, "/additive", payload)
+}
+
+func requestFXPUpdate(ctx context.Context, path, operation string, payload []byte) error {
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", path)
 	}}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 15 * time.Second}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/additive", bytes.NewReader(payload))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix"+operation, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
@@ -276,6 +280,69 @@ func requestFXPAddition(ctx context.Context, path string, payload []byte) error 
 		return fmt.Errorf("local incremental API refused update (HTTP %d)", response.StatusCode)
 	}
 	return nil
+}
+
+// The running process can retire listeners even when the executable on
+// disk is temporarily unavailable. Only fall back to rebuilding on an
+// unavailable control API, never after a committed removal.
+func syncFXPRemoval(existing *fxpProcess, desired fxpSpec) (bool, error) {
+	if existing == nil || existing.configPath == "" || desired.Reverse {
+		return false, nil
+	}
+	raw, err := os.ReadFile(existing.configPath)
+	var runtime fxpSpec
+	if err != nil || json.Unmarshal(raw, &runtime) != nil || runtime.ControlSocket != existing.configPath+".sock" ||
+		fxpServerID(runtime) != fxpServerID(desired) {
+		return false, nil
+	}
+	keep := make(map[int]bool, len(desired.Entries))
+	for _, entry := range desired.Entries {
+		keep[entry.RuleID] = true
+	}
+	request := fxpSpec{Role: desired.Role, TransportVersion: desired.TransportVersion, TunnelID: desired.TunnelID}
+	for _, entry := range existing.spec.Entries {
+		if !keep[entry.RuleID] {
+			request.Entries = append(request.Entries, fxpSpec{RuleID: entry.RuleID, ListenPort: entry.ListenPort, Protocol: entry.Protocol})
+		}
+	}
+	if len(request.Entries) == 0 {
+		return true, nil
+	}
+	// Retain the actual runtime's injected credentials and WireGuard proxies.
+	remaining := runtime.Entries[:0]
+	for _, entry := range runtime.Entries {
+		if keep[entry.RuleID] {
+			remaining = append(remaining, entry)
+		}
+	}
+	if len(remaining) != len(desired.Entries) {
+		return false, nil
+	}
+	runtime.Entries = remaining
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return false, err
+	}
+	if err := requestFXPUpdate(context.Background(), runtime.ControlSocket, "/remove", payload); err != nil {
+		logf("fxp listener removal unavailable tunnel=%d; rebuilding group: %v", desired.TunnelID, err)
+		return false, nil
+	}
+	data, err := json.Marshal(runtime)
+	if err == nil {
+		err = writeManagedConfigAtomic(existing.configPath, data, 0600)
+	}
+	if err == nil {
+		err = persistFXPSpec(desired)
+	}
+	if err != nil {
+		return true, err
+	}
+	fxpMu.Lock()
+	existing.spec = desired
+	existing.signature = fxpServerSignature(desired)
+	fxpMu.Unlock()
+	invalidateLocalRuntimeReadinessCache()
+	return true, nil
 }
 
 func syncFXPAdditive(cfg Config, existing *fxpProcess, desired fxpSpec, persistenceEnabled bool, message *actionMessage) bool {

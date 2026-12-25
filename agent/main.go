@@ -2101,7 +2101,8 @@ func readLocalRuntimeStatePayload() localRuntimeStatePayload {
 	}
 	primeServiceActivity(serviceNames)
 	activeFXPSpecs := activeFXPSpecsSnapshot()
-	activeFXPEntries := activeFXPEntrySpecsSnapshot()
+	activeFXPEntries := flattenFXPEntrySpecs(activeFXPSpecs)
+	ruleStates = mergeActiveFXPEntries(ruleStates, activeFXPEntries)
 	var persistedFXPEntries []fxpSpec
 	persistedFXPLoaded := false
 	rules := make([]localRuntimeRuleState, 0, len(ruleStates))
@@ -2181,8 +2182,28 @@ func readLocalRuntimeStatePayload() localRuntimeStatePayload {
 	return localRuntimeStatePayload{Rules: rules, Tunnels: tunnels, Services: readiness.serviceStates}
 }
 
-func activeFXPEntrySpecsSnapshot() []fxpSpec {
-	return flattenFXPEntrySpecs(activeFXPSpecsSnapshot())
+// Older Agents erased port files even when the FXP group was left running.
+// Report those listeners again so the panel can send targeted orphan cleanup.
+func mergeActiveFXPEntries(states []localRuleState, entries []fxpSpec) []localRuleState {
+	if len(entries) == 0 {
+		return states
+	}
+	known := make(map[string]bool, len(states))
+	for _, state := range states {
+		known[runningRuleIDPortKey(state.RuleID, atoi(state.Port))] = true
+	}
+	for _, entry := range entries {
+		key := runningRuleIDPortKey(entry.RuleID, entry.ListenPort)
+		if key == "" || known[key] || !isSharedFXPEntry(entry) {
+			continue
+		}
+		known[key] = true
+		states = append(states, localRuleState{
+			Port: strconv.Itoa(entry.ListenPort), Protocol: entry.Protocol, ForwardType: "forwardx",
+			RuleID: entry.RuleID, TunnelID: entry.TunnelID, TargetIP: entry.TargetIP, TargetPort: entry.TargetPort,
+		})
+	}
+	return states
 }
 
 func activeFXPSpecsSnapshot() []fxpSpec {
@@ -2621,6 +2642,9 @@ type selfTest struct {
 }
 
 type fxpSpec struct {
+	// Local staging metadata only, never sent to the runtime or persisted.
+	removalEpoch  uint64
+	removals      map[int][]fxpSpec
 	ControlSocket string `json:"controlSocket,omitempty"`
 	Role          string `json:"role"`
 	// Reverse marks a ForwardX runtime whose private-side peer dials the
@@ -5121,6 +5145,7 @@ func handleActionJobWithRuntimeSnapshot(cfg Config, a action, releaseRuntimeGate
 	logVerbosef("action start op=%s statusType=%s rule=%d tunnel=%d forwardType=%s port=%d protocol=%s", a.Op, a.StatusType, a.RuleID, a.TunnelID, a.ForwardType, a.SourcePort, a.Protocol)
 	logIPv6ActionDiagnostic(a)
 	logActionPortHandoff(a)
+	var savedMarker runningRule
 	if a.Op == "apply" {
 		cleanup := cleanupStaleRuntimeBeforeApply(cfg, a, actionMessage, previousRuntime)
 		if !cleanup.ok {
@@ -5181,17 +5206,21 @@ func handleActionJobWithRuntimeSnapshot(cfg Config, a action, releaseRuntimeGate
 			ok = true
 			skippedStaleRemove = true
 		} else {
-			stopFailoverProxy(a.RuleID, a.SourcePort)
 			if a.Fxp != nil {
-				ok = stopFXP(*a.Fxp, a.FXPEntryGroup, actionMessage) && ok
+				ok = stopFXP(*a.Fxp, a.FXPEntryGroup, actionMessage)
 			}
-			cleanupLocalManagedRuleServices(a)
-			for _, name := range managedServiceNamesForAction(a) {
-				cleanupManagedService(name)
-			}
-			ok = runShellBatch(a.Commands) && ok
-			if shouldReportActionStatus(a) && !actionRequiresKernelForwardConsistency(a) {
-				removeState(a.SourcePort)
+			// Cleanup commands can delete port markers themselves. Leave the
+			// original rule intact if the shared process could not be replaced.
+			if ok {
+				if a.RuleID > 0 && shouldReportActionStatus(a) {
+					savedMarker = ruleMarkerBeforeCleanup(a.SourcePort)
+				}
+				stopFailoverProxy(a.RuleID, a.SourcePort)
+				cleanupLocalManagedRuleServices(a)
+				for _, name := range managedServiceNamesForAction(a) {
+					cleanupManagedService(name)
+				}
+				ok = runShellBatch(a.Commands)
 			}
 		}
 		if releaseRuntimeGate != nil {
@@ -5219,8 +5248,22 @@ func handleActionJobWithRuntimeSnapshot(cfg Config, a action, releaseRuntimeGate
 		}
 	}
 
-	if ok && !skippedStaleRemove && a.Op == "remove" && shouldReportActionStatus(a) && actionRequiresKernelForwardConsistency(a) {
-		removeState(a.SourcePort)
+	if !skippedStaleRemove && a.Op == "remove" && shouldReportActionStatus(a) {
+		if ok && (savedMarker.RuleID == 0 || savedMarker.RuleID == a.RuleID) {
+			removeState(a.SourcePort)
+		}
+		// Panel shell batches can unlink these files before failing. Restore
+		// the prior owner, including a disjoint TCP/UDP sibling on this port.
+		if savedMarker.RuleID > 0 && (!ok || savedMarker.RuleID != a.RuleID) &&
+			readRuleIDByPort(strconv.Itoa(a.SourcePort)) == 0 {
+			writeRunningRuleState(savedMarker)
+		}
+		if !ok {
+			if actionMessage.get() == "" {
+				actionMessage.set("remove failed rule=%d tunnel=%d port=%d", a.RuleID, a.TunnelID, a.SourcePort)
+			}
+			requestLocalRuntimeStateUpload()
+		}
 	}
 	if skippedStaleRemove {
 		requestLocalRuntimeStateUpload()
@@ -5231,8 +5274,7 @@ func handleActionJobWithRuntimeSnapshot(cfg Config, a action, releaseRuntimeGate
 		invalidateLocalRuntimeReadinessCache()
 		return ok
 	}
-	running := ok && a.Op == "apply"
-	reportActionStatus(cfg, a, running, actionMessage.get())
+	reportActionStatus(cfg, a, ok, actionMessage.get())
 	invalidateLocalRuntimeReadinessCache()
 	return ok
 }
@@ -5420,11 +5462,11 @@ func managedRuntimeConfigListenSummary(path string, port int) string {
 	return strings.Join(matches, ",")
 }
 
-func reportActionStatus(cfg Config, a action, running bool, message string) {
+func reportActionStatus(cfg Config, a action, success bool, message string) {
 	if !shouldReportActionStatus(a) {
 		return
 	}
-	enqueueActionStatusReport(cfg, a, running, message)
+	enqueueActionStatusReport(cfg, a, success, message)
 }
 
 func shouldSkipRemoveForReassignedPort(a action) bool {
@@ -7999,6 +8041,17 @@ func writeRuleTunnelState(port string, tunnelID int) {
 		return
 	}
 	_ = os.Remove(path)
+}
+
+func ruleMarkerBeforeCleanup(port int) runningRule {
+	key := strconv.Itoa(port)
+	id := readRuleIDByPort(key)
+	if id <= 0 {
+		return runningRule{}
+	}
+	ip, target, protocol, _ := readTargetInfo(key)
+	return runningRule{RuleID: id, SourcePort: port, TunnelID: readRuleTunnelIDByPort(key),
+		ForwardType: readForwardTypeByPort(key), TargetIP: ip, TargetPort: target, Protocol: protocol}
 }
 
 func writeRunningRuleState(r runningRule) {

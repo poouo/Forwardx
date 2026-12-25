@@ -1432,7 +1432,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     nextFamilyRefresh.delete(host.id);
     const familyErrors=new Set<number>();
     const resolvedHostRuleTargets = await mapWithConcurrency(agentHostRules as any[], 32, async (rule: any) => {
-      if (!rule.targetIp) return null;
+      if (!rule.targetIp || runtimeBool(rule.pendingDelete)) return null;
       if (rule.forwardType === "nginx" && !rule.targetFamily) {
         if (isValidTargetHost(rule.targetIp) && runtimeBool(rule.isEnabled) && !runtimeBool(rule.pendingDelete)) {
           addDnsWatch(dnsWatches, rule.targetIp, "nginx-upstream");
@@ -1654,6 +1654,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
 
     const chainTargetsByRuleId = new Map<number, { targetIp: string; targetPort: number; originalTargetIp?: string }>();
     await mapWithConcurrency(agentHostRules as any[], 16, async (rule: any) => {
+      if (runtimeBool(rule.pendingDelete)) return;
       const chainTarget = await resolveForwardChainTarget(rule);
       if (!chainTarget) return;
       const oldTargetIp = String(rule.targetIp || "").trim();
@@ -4258,6 +4259,8 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       if (port <= 0) return true;
       const local = findLocalRuleState(port, rule.protocol, Number(rule?.id || 0));
       if (!local) return true;
+      const lanes = forwardRuleProtocols(rule.protocol, "both");
+      if (!forwardRuleProtocols(local.protocol, "both").some(lane => lanes.includes(lane))) return true;
       if (isKernelForwardRule(rule)) return true;
       return Number(local.ruleId || 0) === Number(rule?.id || 0);
     };
@@ -4285,7 +4288,8 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       const id = Number(rule?.id || 0);
       if (id <= 0) return;
       if (runtimeBool((rule as any).pendingDelete)) {
-        await db.finalizeForwardRuleDelete(id);
+        const tunnel = tunnelById.get(Number(rule.tunnelId));
+        await db.acknowledgeRuleRemoval(id, Number(host.id), tunnel ? tunnelEntryHostIds(tunnel) : [Number(rule.hostId)]);
       } else {
         await db.updateRuleRunningStatus(id, false);
       }
@@ -4582,6 +4586,13 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     for (const rule of rules) {
       if ((rule as any)._skipRuntimeApply) continue;
       const ruleTunnel = (rule as any).tunnelId ? tunnelById.get((rule as any).tunnelId) as any : null;
+      if (runtimeBool(rule.pendingDelete) && ruleTunnel && rule.runtimeDiagnostic) {
+        const acknowledged = db.ruleRemovalConfirmedHosts(rule.runtimeDiagnostic);
+        const entries = tunnelEntryHostIds(ruleTunnel);
+        // Do not repeatedly tear down a confirmed entry while a peer is
+        // offline. A reappearing local listener still gets orphan cleanup.
+        if (acknowledged.includes(Number(host.id)) && entries.some(id => !acknowledged.includes(id))) continue;
+      }
       const ruleProtocolEnabled = isRuleProtocolEnabled(forwardProtocolSettings, rule, ruleTunnel);
       const useRuleGuard = await shouldUseRuleGuard(rule);
       const ruleGuardPolicy = useRuleGuard ? await ruleProtocolPolicy(rule) : emptyProtocolPolicy;

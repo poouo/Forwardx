@@ -4367,7 +4367,7 @@
   "Epusdt v2 请选择 HMAC-SHA256；旧版保留 MD5。切换前请处理完未支付订单。": "Use HMAC-SHA256 for Epusdt v2 or MD5 for legacy gateways. Resolve pending orders before switching.",
   "HMAC-SHA256（Epusdt v2）": "HMAC-SHA256 (Epusdt v2)",
   "MD5（旧版兼容）": "MD5 (legacy)",
-  "GM Pay / Epusdt 托管收银台。": "GM Pay / Epusdt hosted checkout.",
+  "通过 GM Pay / Epusdt 在面板内扫码支付。": "Scan the QR code in the panel to pay via GM Pay / Epusdt.",
   "GM Pay 连接正常{0}": "GM Pay connection successful{0}",
   "GM Pay 网关检测失败": "GM Pay gateway check failed",
   "GOST 隧道": "GOST Tunnel",

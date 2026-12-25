@@ -331,6 +331,26 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
   }
 
   const wasRunning = !!(rule as any).isRunning;
+  if ((rule as any).pendingDelete || payload.op === "remove") {
+    const entryHosts = ruleTunnel ? ruleTunnelEntryHostIds : [Number(rule.hostId)];
+    // Old Agents send no operation/result. Accept their clean stop or the
+    // surviving FXP group's startup notice, never a failure diagnostic.
+    const legacyStop = payload.op == null && payload.success == null && (!message ||
+      (isForwardXTunnel(ruleTunnel) && /^fxp runtime: .*entry (tcp|udp) listening on /i.test(message)));
+    const confirmed = isRunning === false && reportedRulePort === currentRulePort &&
+      entryHosts.includes(Number(host.id)) &&
+      ((payload.op === "remove" && payload.success === true) || legacyStop);
+    if (!confirmed || (rule.isEnabled && !rule.pendingDelete)) {
+      if (shouldLogStatus(`remove:${ruleId}:${host.id}`, "unconfirmed", true)) {
+        appendPanelLog("warn", `[Rule] removal unconfirmed rule=${ruleId} ${hostLogText} port=${currentRulePort} message=${logMessage}`);
+      }
+      return { status: 200, body: { success: true, ignored: true } };
+    }
+    if (rule.pendingDelete) {
+      await db.acknowledgeRuleRemoval(ruleId, Number(host.id), entryHosts);
+      return { status: 200, body: { success: true } };
+    }
+  }
   // Persist diagnostics only for managed direct-forwarding children. Apply existing
   // host/topology/staleness checks above before accepting any error details.
   let runtimeDiagnostic: string | null | undefined;

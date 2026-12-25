@@ -421,7 +421,12 @@ func sharedFXPEntryGroupMutationForAction(actionIndex int, item action) (sharedF
 	}, true
 }
 
+// Staging runs outside fxpControlMu. A queued sibling must not reapply a
+// pre-removal group after the old listener and snapshot have been retired.
+var fxpRemovalEpoch atomic.Uint64
+
 func attachDesiredSharedFXPEntryGroups(actions []action) {
+	epoch := fxpRemovalEpoch.Load()
 	mutations := make([]sharedFXPEntryGroupMutation, 0, len(actions))
 	groups := map[string]*mutableSharedFXPEntryGroup{}
 	for index, item := range actions {
@@ -477,7 +482,22 @@ func attachDesiredSharedFXPEntryGroups(actions []action) {
 		staged[key] = filterFXPApplyGroupForDesiredRules(group.snapshot())
 	}
 	for _, mutation := range mutations {
+		if mutation.appendEntry || mutation.spec.RuleID <= 0 {
+			continue
+		}
 		group := staged[mutation.key]
+		if group.removals == nil {
+			group.removals = make(map[int][]fxpSpec)
+		}
+		group.removals[mutation.spec.RuleID] = append(group.removals[mutation.spec.RuleID], mutation.spec)
+		staged[mutation.key] = group
+	}
+	for _, mutation := range mutations {
+		group := staged[mutation.key]
+		group.removalEpoch = epoch
+		if mutation.appendEntry {
+			group.removals = nil
+		}
 		groupCopy := group
 		actions[mutation.actionIndex].FXPEntryGroup = &groupCopy
 	}
@@ -1341,18 +1361,19 @@ func startFXP(cfg Config, spec fxpSpec, desiredGroup *fxpSpec, actionMessage *ac
 	return startFXPLocked(cfg, spec, desiredGroup, actionMessage)
 }
 
+func fxpApplyGroupLocked(spec fxpSpec, staged *fxpSpec) (fxpSpec, bool) {
+	if staged == nil || staged.removalEpoch != fxpRemovalEpoch.Load() {
+		// Rebase just this apply on the last committed membership.
+		return desiredSharedFXPEntryGroup(&spec, nil)
+	}
+	group := normalizeFXPSpec(*staged)
+	return group, fxpEntryGroupContains(group, spec)
+}
+
 func startFXPLocked(cfg Config, spec fxpSpec, desiredGroup *fxpSpec, actionMessage *actionMessage) bool {
 	spec = normalizeFXPSpec(spec)
 	if isSharedFXPEntry(spec) {
-		var group fxpSpec
-		ok := false
-		if desiredGroup != nil {
-			group = normalizeFXPSpec(*desiredGroup)
-			ok = isFXPEntryGroup(group) && group.TransportVersion == spec.TransportVersion && group.TunnelID == spec.TunnelID && fxpEntryGroupContains(group, spec)
-		}
-		if desiredGroup == nil {
-			group, ok = desiredSharedFXPEntryGroup(&spec, nil)
-		}
+		group, ok := fxpApplyGroupLocked(spec, desiredGroup)
 		if !ok {
 			actionMessage.set("fxp entry group invalid tunnel=%d rule=%d port=%d", spec.TunnelID, spec.RuleID, spec.ListenPort)
 			return false
@@ -1680,6 +1701,29 @@ func stopFXP(spec fxpSpec, desiredGroup *fxpSpec, actionMessage *actionMessage) 
 	return stopFXPLocked(spec, desiredGroup, actionMessage)
 }
 
+// Removal can run after a concurrent addition, or without a usable snapshot.
+// Retire only explicitly removed members of the live group, in a single
+// rebuild for a batch. Preserve the current group options and sibling edits.
+func liveFXPRemovalPlan(current, request fxpSpec, staged *fxpSpec) fxpSpec {
+	remaining := make([]fxpSpec, 0, len(current.Entries))
+	for _, entry := range current.Entries {
+		remove := fxpRemovalMatchesEntry(request, entry)
+		if !remove && staged != nil && staged.removalEpoch == fxpRemovalEpoch.Load() {
+			for _, other := range staged.removals[entry.RuleID] {
+				if fxpRemovalMatchesEntry(other, entry) {
+					remove = true
+					break
+				}
+			}
+		}
+		if !remove {
+			remaining = append(remaining, entry)
+		}
+	}
+	current.Entries = remaining
+	return current
+}
+
 func stopFXPLocked(spec fxpSpec, desiredGroup *fxpSpec, actionMessage *actionMessage) bool {
 	requestedTransportVersion := strings.TrimSpace(spec.TransportVersion)
 	spec = normalizeFXPSpec(spec)
@@ -1692,8 +1736,27 @@ func stopFXPLocked(spec fxpSpec, desiredGroup *fxpSpec, actionMessage *actionMes
 		if desiredGroup != nil {
 			group = normalizeFXPSpec(*desiredGroup)
 			groupKnown = isFXPEntryGroup(group) &&
+				desiredGroup.removalEpoch == fxpRemovalEpoch.Load() &&
 				(spec.TunnelID <= 0 || group.TunnelID == spec.TunnelID) &&
 				(strings.TrimSpace(spec.TransportVersion) == "" || group.TransportVersion == spec.TransportVersion)
+		}
+		var current *fxpProcess
+		if spec.TunnelID > 0 && spec.TransportVersion != "" {
+			fxpMu.Lock()
+			current = fxpServers[fxpEntryGroupServerIDForSpec(spec)]
+			if current == nil && !spec.Reverse {
+				reverse := spec
+				reverse.Reverse = true
+				if candidate := fxpServers[fxpEntryGroupServerIDForSpec(reverse)]; candidate != nil {
+					spec.Reverse = true
+					current = candidate
+				}
+			}
+			if current != nil {
+				group = liveFXPRemovalPlan(current.spec, spec, desiredGroup)
+				groupKnown = true
+			}
+			fxpMu.Unlock()
 		}
 		hasRemaining := groupKnown && len(group.Entries) > 0
 		if !groupKnown {
@@ -1703,20 +1766,51 @@ func stopFXPLocked(spec fxpSpec, desiredGroup *fxpSpec, actionMessage *actionMes
 		if tunnelID <= 0 {
 			tunnelID = group.TunnelID
 		}
+		selector := fxpRuntimeSelector{role: "entry", tunnelID: tunnelID, ruleID: spec.RuleID, listenPort: spec.ListenPort, protocol: spec.Protocol}
+		if hasRemaining && selector.matches(group) {
+			actionMessage.set("fxp removal plan still includes rule=%d port=%d", spec.RuleID, spec.ListenPort)
+			return false
+		}
+		group.removals = nil
 		if hasRemaining {
-			cfg, _ := loadConfig(activeConfigPath)
-			if !startFXPProcessLocked(cfg, group, actionMessage) {
-				logf("fxp entry group rebuild failed after removal tunnel=%d rule=%d port=%d: %s", group.TunnelID, spec.RuleID, spec.ListenPort, actionMessage.get())
+			handled, err := syncFXPRemoval(current, group)
+			if err != nil {
+				actionMessage.set("fxp removal commit failed tunnel=%d rule=%d: %v", tunnelID, spec.RuleID, err)
 				return false
+			}
+			if !handled {
+				cfg, _ := loadConfig(activeConfigPath)
+				if !startFXPProcessLocked(cfg, group, actionMessage) {
+					logf("fxp entry group rebuild failed after removal tunnel=%d rule=%d port=%d: %s", group.TunnelID, spec.RuleID, spec.ListenPort, actionMessage.get())
+					return false
+				}
 			}
 		} else if tunnelID > 0 {
 			transportVersion := spec.TransportVersion
 			if group.TransportVersion != "" {
 				transportVersion = group.TransportVersion
 			}
-			stopFXPRuntime(fxpSpec{Role: fxpEntryGroupRole, TransportVersion: transportVersion, TunnelID: tunnelID})
+			owner := fxpSpec{Role: fxpEntryGroupRole, Reverse: spec.Reverse, TransportVersion: transportVersion, TunnelID: tunnelID}
+			if !stopFXPSpecsLocked([]fxpSpec{owner}, selector) {
+				actionMessage.set("fxp entry group stop failed tunnel=%d rule=%d port=%d", tunnelID, spec.RuleID, spec.ListenPort)
+				return false
+			}
 			spec.TransportVersion = transportVersion
+			if isFXPEntryGroup(group) {
+				removePersistedFXPSpec(group)
+			}
 			removePersistedFXPSpec(spec)
+			for _, stored := range loadPersistedFXPSpecs() {
+				if fxpRemovalMatchesEntry(spec, stored) {
+					actionMessage.set("fxp entry snapshot removal failed tunnel=%d rule=%d", tunnelID, spec.RuleID)
+					return false
+				}
+			}
+		}
+		fxpRemovalEpoch.Add(1)
+		if !waitForFXPSelectorEndpointFree(selector, 2*time.Second) {
+			actionMessage.set("fxp listener still busy after remove tunnel=%d rule=%d port=%d", tunnelID, spec.RuleID, spec.ListenPort)
+			return false
 		}
 		return true
 	}

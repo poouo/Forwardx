@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import crypto from "node:crypto";
 import test from "node:test";
-import { buildGmPayUrl, createGmPayOrder, gmPaySign, normalizeGmPayBase, normalizeGmPayHostedUrl, verifyGmPaySignature, type GmPaySignatureAlgorithm } from "./gmPay";
+import { buildGmPayUrl, createGmPayOrder, gmPaySign, normalizeGmPayBase, verifyGmPaySignature, type GmPaySignatureAlgorithm } from "./gmPay";
 
 test("normalizes GM Pay roots and documented endpoint URLs", () => {
   assert.equal(normalizeGmPayBase("https://pay.example.com/"), "https://pay.example.com");
@@ -15,8 +15,6 @@ test("normalizes GM Pay roots and documented endpoint URLs", () => {
     "https://pay.example.com/base/payments/gmpay/v1/config",
   );
   assert.equal(normalizeGmPayBase("javascript:alert(1)"), "");
-  assert.equal(normalizeGmPayHostedUrl("/cashier/GM100", "https://pay.example.com/base"), "https://pay.example.com/cashier/GM100");
-  assert.throws(() => normalizeGmPayHostedUrl("javascript:alert(1)", "https://pay.example.com"), /收银台地址无效/);
 });
 
 test("GMPay request signature matches the upstream documentation vector", () => {
@@ -87,7 +85,7 @@ test("canonical numeric values match Go decimal formatting for small crypto amou
   }
 });
 
-for (const algorithm of ["md5", "hmac-sha256"] as const) test(`creates a hosted USDT order with a ${algorithm} signed form request`, async (t) => {
+for (const algorithm of ["md5", "hmac-sha256"] as const) test(`creates a direct USDT order with a ${algorithm} signed form request`, async (t) => {
   const server = http.createServer((req, res) => {
     let raw = "";
     req.setEncoding("utf8");
@@ -117,7 +115,6 @@ for (const algorithm of ["md5", "hmac-sha256"] as const) test(`creates a hosted 
           token: "USDT",
           status: 1,
           expiration_time: 1_800_000_000,
-          payment_url: "https://pay.example.com/pay/checkout-counter/GM100",
         },
       }));
     });
@@ -143,5 +140,6 @@ for (const algorithm of ["md5", "hmac-sha256"] as const) test(`creates a hosted 
   });
   assert.equal(result.tradeId, "GM100");
   assert.equal(result.actualAmount, 1.4);
-  assert.equal(result.paymentUrl, "https://pay.example.com/pay/checkout-counter/GM100");
+  assert.equal(result.receiveAddress, "TAddress");
+  assert.equal("paymentUrl" in result, false);
 });

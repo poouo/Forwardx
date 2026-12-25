@@ -17,6 +17,8 @@ type fecPacer struct {
 	tokens     float64
 	last       time.Time
 	observed   int64
+	offered    int64
+	overhead   float64
 	windowAt   time.Time
 	queueDelay time.Duration
 	rttAt      time.Time
@@ -35,6 +37,15 @@ func (p *fecPacer) rttFeedback(rtt, minRTT time.Duration, now time.Time) {
 	p.rttAt = now
 }
 
+func (p *fecPacer) lowQueue(now time.Time) bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.rttAt.IsZero() && now.Sub(p.rttAt) < time.Second && p.queueDelay <= 25*time.Millisecond
+}
+
 const (
 	fecPacerBurst = 2 * time.Millisecond
 	fecPacerMin   = 8 * 1024 * 1024 / 8 // 8 Mbit/s in bytes/s
@@ -42,7 +53,7 @@ const (
 
 func newFECPacer() *fecPacer {
 	now := time.Now()
-	return &fecPacer{last: now, windowAt: now}
+	return &fecPacer{last: now, windowAt: now, overhead: 1.15}
 }
 
 func (p *fecPacer) noteSent(n int, now time.Time) {
@@ -77,7 +88,12 @@ func (p *fecPacer) feedback(loss float64, now time.Time) {
 	var observed float64
 	if elapsed >= 0.05 {
 		observed = float64(p.observed) / elapsed
+		if p.offered > 0 && p.observed > 0 {
+			ratio := float64(p.observed) / float64(p.offered)
+			p.overhead = min(4.0, max(1.05, .7*p.overhead+.3*ratio))
+		}
 		p.observed = 0
+		p.offered = 0
 		p.windowAt = now
 	}
 	if observed == 0 {
@@ -130,6 +146,8 @@ func (p *fecPacer) wait(n int) {
 		return
 	}
 	p.mu.Lock()
+	p.offered += int64(n)
+	charge := float64(n) * p.overhead
 	if p.rate <= 0 {
 		p.mu.Unlock()
 		return
@@ -142,7 +160,7 @@ func (p *fecPacer) wait(n int) {
 	}
 	// Charge a large datagram as debt. Waiting until it fits the bucket
 	// would hang forever for a datagram larger than the burst allowance.
-	p.tokens = min(p.burst(), p.tokens+p.rate*now.Sub(p.last).Seconds()) - float64(n)
+	p.tokens = min(p.burst(), p.tokens+p.rate*now.Sub(p.last).Seconds()) - charge
 	p.last = now
 	wait := time.Duration(-p.tokens / p.rate * float64(time.Second))
 	p.mu.Unlock()

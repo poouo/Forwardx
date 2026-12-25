@@ -5105,22 +5105,30 @@ function RulesContent() {
 
   const renderTableTransferEntry = (rule: any) => {
     const { entryAddresses, entryTitle } = getRuleTransferDisplay(rule);
+    const primaryEntry = entryAddresses[0];
+    const additionalCount = Math.max(0, entryAddresses.length - 1);
+    const fullEntryList = entryAddresses.map((entry) => entry.text).join("\n");
     return (
-      <div className="flex min-w-0 items-center gap-1 overflow-hidden font-mono text-[11px] leading-5">
-        {entryAddresses.map((entry) => (
+      <div className="flex min-w-0 items-center gap-1 overflow-hidden font-mono text-[11px] leading-5" title={fullEntryList}>
+        {primaryEntry && (
           <button
-            key={`${entry.label}:${entry.value}`}
+            key={`${primaryEntry.label}:${primaryEntry.value}`}
             type="button"
-            onClick={() => entry.copyable && copyEntryAddress(rule, entry.value)}
-            disabled={!entry.copyable}
+            onClick={() => primaryEntry.copyable && copyEntryAddress(rule, primaryEntry.value)}
+            disabled={!primaryEntry.copyable}
             className="group inline-flex min-w-0 max-w-full shrink items-center gap-1 rounded border border-border/40 bg-muted/30 px-1.5 py-0.5 text-left transition-colors enabled:hover:bg-muted/70 disabled:cursor-default disabled:text-muted-foreground"
-            title={entry.copyable ? `${entryTitle}${entryAddresses.length > 1 ? ` (${entry.label})` : ""}` : entry.text}
+            title={primaryEntry.copyable ? `${entryTitle}${entryAddresses.length > 1 ? ` (${primaryEntry.label})` : ""}` : primaryEntry.text}
           >
-            {entryAddresses.length > 1 && <span className="shrink-0 text-[11px] text-muted-foreground">{entry.label}</span>}
-            <code className="min-w-0 truncate">{entry.text}</code>
-            {entry.copyable && <Copy className="h-3 w-3 shrink-0 text-muted-foreground opacity-60 group-hover:opacity-100" />}
+            {entryAddresses.length > 1 && <span className="shrink-0 text-[11px] text-muted-foreground">{primaryEntry.label}</span>}
+            <code className="min-w-0 truncate">{primaryEntry.text}</code>
+            {primaryEntry.copyable && <Copy className="h-3 w-3 shrink-0 text-muted-foreground opacity-60 group-hover:opacity-100" />}
           </button>
-        ))}
+        )}
+        {additionalCount > 0 && (
+          <span className="shrink-0 rounded border border-border/40 px-1.5 py-0.5 text-[10px] leading-4 text-muted-foreground" title={fullEntryList}>
+            +{additionalCount}
+          </span>
+        )}
       </div>
     );
   };

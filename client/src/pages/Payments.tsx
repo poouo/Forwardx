@@ -812,7 +812,7 @@ export default function Payments() {
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2"><CircleDollarSign className="h-5 w-5" /> USDT</CardTitle>
-                <CardDescription>{translateText("GM Pay / Epusdt 托管收银台。")}</CardDescription>
+                <CardDescription>{translateText("通过 GM Pay / Epusdt 在面板内扫码支付。")}</CardDescription>
               </CardHeader>
               <CardContent className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 md:grid-cols-2">
                 <div className="flex items-center justify-between rounded-lg border bg-background/70 px-4 py-3 md:col-span-2">

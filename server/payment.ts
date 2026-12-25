@@ -1093,6 +1093,17 @@ const PAYMENT_QUERY_INTERVAL_MS = 30_000;
 
 type StoredPaymentOrder = NonNullable<Awaited<ReturnType<typeof db.getPaymentOrderByOutTradeNo>>>;
 
+// Merchant identity contains the gateway base URL. Keep it and callback data
+// server-side even when a callback finishes before createOrder returns.
+function checkoutResponse(order: StoredPaymentOrder) {
+  const { merchantIdentity, rawNotify, clientIp, ...checkout } = order;
+  if (order.provider === "gmpay" || order.paymentType === "usdt") {
+    checkout.payUrl = null;
+    checkout.qrCode = checkout.paymentAddress || null;
+  }
+  return checkout;
+}
+
 function pendingPaymentExpired(order: StoredPaymentOrder) {
   return order.status === "pending" && order.expiresAt != null && new Date(order.expiresAt).getTime() <= Date.now();
 }
@@ -1398,10 +1409,12 @@ export const paymentRouter = router({
       }
       const expired = pendingPaymentExpired(order);
       if (expired) await closePaymentOrderAndReleaseDiscount(order.outTradeNo, "expired");
-      if (expired || order.status !== "pending" || (!order.payUrl && !order.qrCode)) {
+      const checkout = checkoutResponse(order);
+      if (expired || order.status !== "pending" || (!checkout.payUrl && !checkout.qrCode)
+        || (checkout.paymentType === "usdt" && !(Number(checkout.paymentTokenAmount) > 0))) {
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "该订单已无法继续支付" });
       }
-      const { outTradeNo, subject, payUrl, qrCode, paymentType, paymentNetwork, paymentAddress, paymentTokenAmount, amountCents, baseAmountCents, feeAmountCents, currency, expiresAt } = order;
+      const { outTradeNo, subject, payUrl, qrCode, paymentType, paymentNetwork, paymentAddress, paymentTokenAmount, amountCents, baseAmountCents, feeAmountCents, currency, expiresAt } = checkout;
       return { outTradeNo, subject, payUrl, qrCode, paymentType, paymentNetwork, paymentAddress, paymentTokenAmount, amountCents, baseAmountCents, feeAmountCents, currency, expiresAt };
     }),
 
@@ -1556,11 +1569,11 @@ export const paymentRouter = router({
           const gmPayOrder = await createGmPayOrder(config.gmpay, { outTradeNo, subject, amountCents, notifyUrl, returnUrl, network: usdtNetwork });
           paymentResult = {
             tradeNo: gmPayOrder.tradeId,
-            payUrl: gmPayOrder.paymentUrl,
-            qrCode: gmPayOrder.receiveAddress || null,
+            payUrl: null,
+            qrCode: gmPayOrder.receiveAddress,
             paymentNetwork: usdtNetwork,
-            paymentAddress: gmPayOrder.receiveAddress || null,
-            paymentTokenAmount: Number.isFinite(gmPayOrder.actualAmount) && gmPayOrder.actualAmount > 0 ? String(gmPayOrder.actualAmount) : null,
+            paymentAddress: gmPayOrder.receiveAddress,
+            paymentTokenAmount: String(gmPayOrder.actualAmount),
             expiresAt: earlierGatewayExpiry(expiresAt, gmPayOrder.expirationTime),
           };
         } else {
@@ -1587,7 +1600,7 @@ export const paymentRouter = router({
           ...(paymentResult.expiresAt ? { expiresAt: paymentResult.expiresAt } : {}),
         } as any);
         appendPanelLog("info", `[Payment] order created user=${ctx.user.id} provider=${provider} outTradeNo=${outTradeNo} return=${returnPath}`);
-        return order || pendingOrder;
+        return checkoutResponse(order || pendingOrder);
       } catch (error: any) {
         // Only a still-pending order may be closed as failed. A provider
         // callback can complete the order while the create request is unwinding.
@@ -1595,7 +1608,7 @@ export const paymentRouter = router({
         const latest = await db.getPaymentOrderByOutTradeNo(outTradeNo);
         if (latest && ["paid", "processing", "completed"].includes(latest.status)) {
           appendPanelLog("warn", `[Payment] create response failed after verified payment order=${outTradeNo} status=${latest.status}`);
-          return latest;
+          return checkoutResponse(latest);
         }
         await db.recordPaymentOrderFailure(outTradeNo, paymentOrderFailureMessage(error), ["failed"]);
         appendPanelLog("error", `[Payment] order create failed user=${ctx.user.id} provider=${provider} outTradeNo=${outTradeNo}: ${error?.message || error}`);

@@ -24,6 +24,7 @@ const (
 
 	fecWideProbe
 	fecWideAck
+	fecStreamAck // cumulative stream ACK, authenticated but never batched
 
 	fecVersion     = 5
 	fecPacked      = 0x80 // high bit of fragment index, datagram boundaries in payload
@@ -253,6 +254,13 @@ func (l *fecLink) deliver(s []byte, now time.Time) {
 	if id > 1<<62 || d.delivered.seen(id) || d.ready[id] != nil {
 		return
 	}
+	// Streams already reorder by their inner sequence. Deliver immediately
+	// so the stream can SACK later chunks while the FEC gap is repaired.
+	if l.stream != nil && count == 1 {
+		d.delivered.accept(id)
+		l.unpack(p, packed)
+		return
+	}
 	if d.next == 0 {
 		d.next = 1
 	}
@@ -301,7 +309,7 @@ func (l *fecLink) deliver(s []byte, now time.Time) {
 		if count > 1 {
 			d.unlink(m)
 		}
-		if id < d.next {
+		if l.stream != nil || id < d.next {
 			d.emit(l, id, m)
 		} else {
 			d.ready[id] = m

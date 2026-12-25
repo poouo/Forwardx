@@ -23,7 +23,7 @@ ForwardX 支持套餐购买、余额充值、订单回调和权益自动发放�
 | 微信支付 APIv3 | 微信 | 支持 Native 扫码和 H5 支付 |
 | Stripe Checkout | Stripe | 通过 Checkout 页面支付并使用 Webhook 确认 |
 | PayPal Checkout | PayPal | 支持正式收款和管理员沙盒测试，可配置收款币种 |
-| GM Pay / Epusdt | USDT | 通过托管收银台支付，支持面板列出的网络 |
+| GM Pay / Epusdt | USDT | 选择网络后，在面板内扫码或复制收款地址转账 |
 
 管理员在「支付对接」配置通道、测试下单，并在基础设置中选择支付宝和微信按钮使用 EasyPay 还是官方通道。全部支付订单（包括充值、套餐和测试订单）统一在「账单与兑换 → 账单流水」分页查看；余额流水也单独分页。普通用户只能看到已启用且配置完整的方式。
 
@@ -156,7 +156,7 @@ payment_intent.payment_failed
 
 ## USDT
 
-USDT 通道使用兼容 GM Pay / Epusdt 的托管收银台。配置项：
+USDT 订单在面板内支付，二维码只包含收款地址。网关创建订单时须返回收款地址 `receive_address` 和应付数量 `actual_amount`。仅返回收银台链接的网关无法使用。旧订单如果缺少转账信息，请重新下单。
 
 | 配置项 | 说明 |
 | --- | --- |

@@ -22,14 +22,12 @@ const (
 	fxpUDPVersion    = byte(3)
 	fxpUDPTypeData   = byte(1)
 	fxpUDPTypeReturn = byte(2)
-	// v2udp carries TCP streams through the same authenticated UDP socket.
-	// These packet types are kept separate from datagram forwarding so a
-	// stream packet can never be mistaken for a user UDP payload.
-	fxpUDPTypeStreamData  = byte(3)
-	fxpUDPTypeStreamAck   = byte(4)
-	fxpUDPTypeStreamClose = byte(5)
-	fxpUDPHeaderSize      = 32
-	fxpUDPReplayBits      = 64
+	// The authenticated packet type separates the two stream directions
+	// from each other and from user datagrams. Types 3-5 were pre-FEC.
+	fxpUDPTypeStreamFEC    = byte(6)
+	fxpUDPTypeStreamReturn = byte(7)
+	fxpUDPHeaderSize       = 32
+	fxpUDPReplayBits       = 64
 )
 
 type fxpUDPPacket struct {
@@ -670,7 +668,6 @@ func (s *udpDirectEntrySession) close() {
 
 func serveExitUDPDirect(conn *net.UDPConn, cfg config) error {
 	sessions := map[string]*udpDirectExitSession{}
-	streamServer := newUDPStreamServer(conn, cfg)
 	policy := defaultFXPUDPSessionPolicy()
 	targetsByRule := make(map[int]udpTarget, len(cfg.UDPTargets))
 	for _, target := range cfg.UDPTargets {
@@ -694,6 +691,8 @@ func serveExitUDPDirect(conn *net.UDPConn, cfg config) error {
 		}
 		return budget
 	}
+	streamServer := newUDPStreamServer(conn, cfg, queueBudgetForRule)
+	defer streamServer.close()
 	var sessionsMu sync.Mutex
 	var workerWG sync.WaitGroup
 	detachSessionLocked := func(session *udpDirectExitSession) bool {
@@ -756,7 +755,7 @@ func serveExitUDPDirect(conn *net.UDPConn, cfg config) error {
 			return err
 		}
 		header, err := parseFXPUDPHeader(buf[:n])
-		if err == nil && (header.packetType == fxpUDPTypeStreamData || header.packetType == fxpUDPTypeStreamAck || header.packetType == fxpUDPTypeStreamClose) {
+		if err == nil && header.packetType == fxpUDPTypeStreamFEC {
 			stream, streamErr := streamServer.handlePacket(buf[:n], peerAddr)
 			if streamErr != nil && !isClosedErr(streamErr) {
 				fxpUDPDropLog.Printf("exit udp stream packet rejected tunnel=%d peer=%s: %v", cfg.TunnelID, peerAddr, streamErr)
@@ -1074,9 +1073,10 @@ func (s *udpDirectExitSession) close() {
 func serveRelayUDPDirect(conn *net.UDPConn, cfg config, selector *exitEndpointSelector) error {
 	sessionsByUpstream := map[string]*udpDirectRelaySession{}
 	sessionsByID := map[uint64]*udpDirectRelaySession{}
-	streamServer := newUDPStreamServer(conn, cfg)
 	policy := defaultFXPUDPSessionPolicy()
 	queueBudget := newDefaultFXPUDPQueueRuleBudget()
+	streamServer := newUDPStreamServer(conn, cfg, func(int) *fxpUDPQueueRuleBudget { return queueBudget })
+	defer streamServer.close()
 	var sessionsMu sync.Mutex
 	var workerWG sync.WaitGroup
 	extras := fecExtraSockets(cfg, conn, &workerWG, func(id uint64, src *net.UDPAddr, wire []byte) {
@@ -1200,7 +1200,7 @@ func serveRelayUDPDirect(conn *net.UDPConn, cfg config, selector *exitEndpointSe
 			continue
 		}
 		header, err := parseFXPUDPHeader(buf[:n])
-		if err == nil && (header.packetType == fxpUDPTypeStreamData || header.packetType == fxpUDPTypeStreamAck || header.packetType == fxpUDPTypeStreamClose) {
+		if err == nil && header.packetType == fxpUDPTypeStreamFEC {
 			stream, streamErr := streamServer.handlePacket(buf[:n], addr)
 			if streamErr != nil && !isClosedErr(streamErr) {
 				fxpUDPDropLog.Printf("relay udp stream packet rejected tunnel=%d peer=%s: %v", cfg.TunnelID, addr, streamErr)
@@ -1714,7 +1714,7 @@ func openFXPUDPPacket(raw []byte, key string) (fxpUDPPacket, error) {
 
 func validateFXPUDPContext(packet fxpUDPPacket) error {
 	if packet.packetType != fxpUDPTypeData && packet.packetType != fxpUDPTypeReturn &&
-		packet.packetType != fxpUDPTypeStreamData && packet.packetType != fxpUDPTypeStreamAck {
+		packet.packetType != fxpUDPTypeStreamFEC && packet.packetType != fxpUDPTypeStreamReturn {
 		return errors.New("invalid udp packet type")
 	}
 	if packet.tunnelID < 0 || packet.ruleID < 0 || packet.sessionID == 0 {

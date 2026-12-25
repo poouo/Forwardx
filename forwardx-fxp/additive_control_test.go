@@ -122,14 +122,14 @@ func testControlledFXPAddsRules(t *testing.T, mode string) {
 			t.Fatal("old UDP session failed")
 		}
 	}
-	post := func(cfg config, want int) {
+	update := func(operation string, cfg config, want int) {
 		t.Helper()
 		transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", cfg.ControlSocket)
 		}}
 		defer transport.CloseIdleConnections()
 		data, _ := json.Marshal(cfg)
-		response, err := (&http.Client{Transport: transport, Timeout: 5 * time.Second}).Post("http://unix/additive", "application/json", bytes.NewReader(data))
+		response, err := (&http.Client{Transport: transport, Timeout: 5 * time.Second}).Post("http://unix/"+operation, "application/json", bytes.NewReader(data))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -139,6 +139,7 @@ func testControlledFXPAddsRules(t *testing.T, mode string) {
 			t.Fatalf("HTTP=%d want=%d: %s", response.StatusCode, want, body)
 		}
 	}
+	post := func(cfg config, want int) { update("additive", cfg, want) }
 	check()
 	exit.UDPTargets = append(exit.UDPTargets, udpTarget{RuleID: 2, TargetIP: "127.0.0.1", TargetPort: targetPort})
 	post(exit, http.StatusNoContent)
@@ -164,7 +165,7 @@ func testControlledFXPAddsRules(t *testing.T, mode string) {
 	if _, err := io.ReadFull(newTCP, reply); err != nil || string(reply) != "new" {
 		t.Fatalf("new TCP rule: %q %v", reply, err)
 	}
-	newTCP.Close()
+	defer newTCP.Close()
 	// Editing one member replaces only that listener; the existing sibling
 	// session remains usable while the shared process stays alive.
 	editedMember := group
@@ -195,6 +196,28 @@ func testControlledFXPAddsRules(t *testing.T, mode string) {
 	post(edited, http.StatusNoContent)
 	post(normalizeConfig(config{Role: "entry-group", TunnelID: group.TunnelID, ControlSocket: group.ControlSocket, Entries: group.Entries[:1]}), http.StatusConflict)
 	check()
+	remove := group
+	remove.Entries = []config{entry(2, firstPort)}
+	update("remove", remove, http.StatusConflict)
+	remove.Entries = []config{entry(2, secondPort)}
+	update("remove", remove, http.StatusNoContent)
+	update("remove", remove, http.StatusNoContent)
+	check()
+	_ = newTCP.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := newTCP.Read(reply); err == nil || os.IsTimeout(err) {
+		t.Fatalf("deleted TCP session still open: %v", err)
+	}
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(secondPort))
+	tcp, err := net.Listen("tcp", address)
+	if err != nil {
+		t.Fatalf("deleted TCP listener still bound: %v", err)
+	}
+	tcp.Close()
+	udp, err := net.ListenPacket("udp", address)
+	if err != nil {
+		t.Fatalf("deleted UDP socket still bound: %v", err)
+	}
+	udp.Close()
 }
 
 func TestFXPControlRefusesToOverwriteRegularFiles(t *testing.T) {

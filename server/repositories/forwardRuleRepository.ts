@@ -1261,6 +1261,7 @@ export async function markForwardRulePendingDelete(id: number) {
     // Templates never own an Agent listener and cannot acknowledge removal.
     isRunning: sql`CASE WHEN COALESCE(${forwardRules.isForwardGroupTemplate}, ${sqlBool(false)}) = ${sqlBool(true)} THEN ${sqlBool(false)} ELSE ${sqlBool(true)} END`,
     pendingDelete: true,
+    runtimeDiagnostic: null,
     updatedAt: nowDate(),
   }).where(and(eq(forwardRules.id, id), eq(forwardRules.pendingDelete, false)));
 }
@@ -1279,6 +1280,41 @@ export async function settlePendingForwardGroupTemplates(hostId?: number) {
 
 export async function finalizeForwardRuleDelete(id: number) {
   return withDatabaseTransaction(() => finalizeForwardRuleDeleteInTransaction(id));
+}
+
+export function ruleRemovalConfirmedHosts(diagnostic: string | null | undefined): number[] {
+  if (!diagnostic) return [];
+  try {
+    const hosts = JSON.parse(diagnostic)?.removedFromHosts;
+    return Array.isArray(hosts) ? hosts.filter(Number.isSafeInteger) : [];
+  } catch {
+    return [];
+  }
+}
+
+// A tunnel can listen on several entry hosts. Keep partial acknowledgements
+// on the pending row so panel restarts and concurrent reports are safe.
+export async function acknowledgeRuleRemoval(id: number, hostId: number, entryHostIds: number[]) {
+  if (!entryHostIds.includes(hostId)) return;
+  if (entryHostIds.length === 1) return finalizeForwardRuleDelete(id);
+  await withDatabaseTransaction(async () => {
+    const db = await getDb();
+    if (!db) return;
+    if (getDatabaseKind() !== "sqlite") {
+      await queryRaw(`SELECT ${quoteIdentifier("id")} FROM ${quoteIdentifier("forward_rules")} WHERE ${quoteIdentifier("id")} = ? FOR UPDATE`, [id]);
+    }
+    const rule = await getForwardRuleById(id);
+    if (!rule?.pendingDelete) return;
+    const confirmed = new Set(ruleRemovalConfirmedHosts(rule.runtimeDiagnostic));
+    confirmed.add(hostId);
+    if (entryHostIds.every(entry => confirmed.has(entry))) {
+      await finalizeForwardRuleDeleteInTransaction(id);
+      return;
+    }
+    await db.update(forwardRules).set({
+      runtimeDiagnostic: JSON.stringify({ removedFromHosts: [...confirmed] }),
+    }).where(and(eq(forwardRules.id, id), eq(forwardRules.pendingDelete, true)));
+  });
 }
 
 async function finalizeForwardRuleDeleteInTransaction(id: number) {
@@ -1408,12 +1444,10 @@ export async function toggleForwardRule(id: number, isEnabled: boolean) {
 export async function updateRuleRunningStatus(id: number, isRunning: boolean, runtimeDiagnostic?: string | null) {
   const db = await getDb();
   if (!db) return;
-  const rule = await getForwardRuleById(id);
-  if (rule && (rule as any).pendingDelete && !isRunning) {
-    await finalizeForwardRuleDelete(id);
-    return;
-  }
-  await db.update(forwardRules).set({ isRunning, ...(runtimeDiagnostic !== undefined ? {runtimeDiagnostic} : {}), updatedAt: nowDate() }).where(eq(forwardRules.id, id));
+  // A delayed apply result must never settle a deletion, including one
+  // requested between the status route's identity check and this write.
+  await db.update(forwardRules).set({ isRunning, ...(runtimeDiagnostic !== undefined ? {runtimeDiagnostic} : {}), updatedAt: nowDate() })
+    .where(and(eq(forwardRules.id, id), eq(forwardRules.pendingDelete, false)));
 }
 
 export async function markForwardRulesNotRunning(ids: number[]) {
@@ -1423,7 +1457,8 @@ export async function markForwardRulesNotRunning(ids: number[]) {
     .map((id) => Number(id))
     .filter((id) => Number.isInteger(id) && id > 0)));
   if (ruleIds.length === 0) return 0;
-  await db.update(forwardRules).set({ isRunning: false, updatedAt: nowDate() }).where(inArray(forwardRules.id, ruleIds));
+  await db.update(forwardRules).set({ isRunning: false, updatedAt: nowDate() })
+    .where(and(inArray(forwardRules.id, ruleIds), eq(forwardRules.pendingDelete, false)));
   return ruleIds.length;
 }
 

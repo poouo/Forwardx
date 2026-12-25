@@ -3,7 +3,7 @@ import QRCode from "qrcode";
 import { t } from "@/i18n";
 import { trpc } from "@/lib/trpc";
 import { toast } from "@/lib/localizedToast";
-import { formatUsdtAmount, paymentCheckoutState, paymentPageUrl, paymentQrContent, paymentRemainingSeconds, type CheckoutOrder } from "@/lib/paymentCheckout";
+import { checkoutPageUrl, formatUsdtAmount, isUsdtCheckout, paymentCheckoutState, paymentQrContent, paymentRemainingSeconds, type CheckoutOrder } from "@/lib/paymentCheckout";
 import { GM_PAY_NETWORK_LABELS, type GmPayNetwork } from "@shared/paymentNetworks";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { Button } from "@/components/ui/button";
@@ -34,9 +34,9 @@ export default function PaymentCheckoutDialog({ order, onClose }: { order: Check
   const [qr, setQr] = useState<{ content: string; data?: string; failed?: boolean } | null>(null);
   const [now, setNow] = useState(Date.now);
   const content = order ? paymentQrContent(order) : null;
-  const pageUrl = paymentPageUrl(order?.payUrl);
+  const pageUrl = checkoutPageUrl(order);
   const usdtNetwork = order?.paymentNetwork as GmPayNetwork | undefined;
-  const isUsdt = order?.paymentType === "usdt" || !!usdtNetwork || !!order?.paymentAddress;
+  const isUsdt = isUsdtCheckout(order);
   const copyValue = async (value: string) => {
     if (await copyTextToClipboard(value)) toast.success(t("已复制"));
     else toast.error(t("复制失败"));

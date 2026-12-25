@@ -113,12 +113,26 @@ for (const algorithm of ["md5", "hmac-sha256"] as const) test(`GM Pay ${algorith
     assert.equal(params.amount,"1.00");
     assert.equal(params.notify_url,"https://panel.example.test/api/payment/webhook/gmpay");
     creates++;
-    return new Response(JSON.stringify({status_code:200,data:{trade_id:"GM-"+params.order_id,order_id:params.order_id,amount:1,actual_amount:0.14,token:"USDT",payment_url:"/pay/checkout-counter/"+params.order_id}}));
+    return new Response(JSON.stringify({status_code:200,data:{trade_id:"GM-"+params.order_id,order_id:params.order_id,amount:1,actual_amount:0.14,receive_address:"TAddress",token:"USDT",payment_url:"/pay/checkout-counter/"+params.order_id}}));
   };
   const order = await admin.createOrder({amount:1,paymentType:"usdt"});
   assert.equal(creates,1);
   assert.equal(order.status,"pending");
-  assert.equal(order.payUrl,"https://gm.example.test/pay/checkout-counter/"+order.outTradeNo);
+  assert.equal(order.payUrl,null);
+  assert.equal(order.qrCode,"TAddress");
+  assert.equal(order.paymentTokenAmount,"0.14");
+  assert.equal("merchantIdentity" in order,false);
+  const stored = await db.getPaymentOrderByOutTradeNo(order.outTradeNo);
+  assert.equal(stored.payUrl,null);
+  assert.match(stored.merchantIdentity,/gm\.example\.test/);
+  const legacyUrl = "https://gm.example.test/pay/checkout-counter/"+order.outTradeNo;
+  await db.updatePaymentOrder(order.outTradeNo,{payUrl:legacyUrl,qrCode:legacyUrl});
+  const resumed = await admin.resumeOrder({outTradeNo:order.outTradeNo});
+  assert.equal(resumed.payUrl,null);
+  assert.equal(resumed.qrCode,"TAddress");
+  for (const response of [order, resumed, await admin.myOrders(), await admin.myOrdersPage({})]) {
+    assert.doesNotMatch(JSON.stringify(response),/gm\.example\.test|checkout-counter/);
+  }
   const payload = {pid:"1000",trade_id:order.tradeNo,order_id:order.outTradeNo,amount:1,actual_amount:0.14,receive_address:"TAddress",token:"USDT",block_transaction_id:"tx-id",status:2};
   const post = fields => originalFetch(origin+"/api/payment/webhook/gmpay",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(fields)});
   const valid = {...payload,signature:signature(payload)};
@@ -139,6 +153,15 @@ for (const algorithm of ["md5", "hmac-sha256"] as const) test(`GM Pay ${algorith
   assert.equal(await balance(),100);
   const {getPanelLogs} = await import(moduleUrl("server/_core/panelLogger.ts"));
   assert.equal((await getPanelLogs()).some(log=>log.message.includes(gm.gmpay.secretKey)),false);
+`));
+
+test("USDT rejects hosted-only orders and missing amounts without exposing the gateway", () => scenario(String.raw`
+  await admin.updateConfig({...base,enabled:true,maxPendingOrders:0,gmpay:{...base.gmpay,enabled:true,apiBase:"https://gm.example.test",pid:"1000",secretKey:"gm-secret"}});
+  for (const fields of [{actual_amount:1},{receive_address:"TAddress"},{receive_address:"https://gm.example.test/pay",actual_amount:1}]) {
+    globalThis.fetch = async (_, options) => Response.json({status_code:200,data:{trade_id:"test",order_id:options.body.get("order_id"),token:"USDT",payment_url:"https://gm.example.test/pay",...fields}});
+    await assert.rejects(admin.createOrder({amount:1,paymentType:"usdt"}),err=>err.code==="BAD_GATEWAY" && !err.message.includes("gm.example.test"));
+  }
+  assert.equal((await admin.myOrdersPage({pendingOnly:true})).totalItems,0);
 `));
 
 test("EasyPay signs the complete API request and configuration validation rejects unusable WeChat modes", () => scenario(String.raw`

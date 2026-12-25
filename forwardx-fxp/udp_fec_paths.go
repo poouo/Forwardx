@@ -32,20 +32,24 @@ func fecExtraSockets(cfg config, base *net.UDPConn, wg *sync.WaitGroup, onPacket
 		tuneUDPConn(extra, "FXP UDP secondary", fxpUDPListenBufferBytes)
 		tuneOptimizedUDPConn(extra, fxpUDPListenBufferBytes)
 		extras = append(extras, extra)
-		startFXPUDPSessionWorker(wg, func() {
-			buf := make([]byte, fecWideWire+1)
-			for {
-				n, src, err := extra.ReadFromUDP(buf)
-				if err != nil {
-					return
-				}
-				if id, ok := fxpUDPSessionID(buf[:n]); ok && n <= fecWideWire && onPacket != nil {
-					onPacket(id, src, buf[:n])
-				}
-			}
-		})
+		startFECReader(extra, wg, onPacket)
 	}
 	return extras
+}
+
+func startFECReader(conn *net.UDPConn, wg *sync.WaitGroup, onPacket func(uint64, *net.UDPAddr, []byte)) {
+	startFXPUDPSessionWorker(wg, func() {
+		buf := make([]byte, fecWideWire+1)
+		for {
+			n, src, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if id, ok := fxpUDPSessionID(buf[:n]); ok && n <= fecWideWire && onPacket != nil {
+				onPacket(id, src, buf[:n])
+			}
+		}
+	})
 }
 
 func fecPeer(cfg config, addr *net.UDPAddr) *net.UDPAddr {
@@ -160,7 +164,7 @@ func fecPathSeqAfter(a, b uint32) bool {
 }
 
 func (l *fecLink) pathReceive(body []byte, src *net.UDPAddr, now time.Time) bool {
-	if len(body) < fecHeader || len(body) > fecMaxFrame || body[0] != fecVersion || int(body[12]) >= fecPathCount || body[1] < fecData || body[1] > fecWideAck {
+	if len(body) < fecHeader || len(body) > fecMaxFrame || body[0] != fecVersion || int(body[12]) >= fecPathCount || body[1] < fecData || body[1] > fecStreamAck || body[1] == fecStreamAck && l.stream == nil {
 		return false
 	}
 	index := int(body[12])

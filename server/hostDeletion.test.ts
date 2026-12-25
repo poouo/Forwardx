@@ -52,7 +52,7 @@ test("member removal synchronizes templates, preserves healthy siblings and safe
       assert.equal(impact.blocked, false);
       assert.equal(impact.pendingCleanupCount, 1);
       await assert.rejects(() => deletion.deleteHostWithImpact(1, true), /清理/);
-      await rules.updateRuleRunningStatus(removed.id, false);
+      await rules.finalizeForwardRuleDelete(removed.id);
       await deletion.deleteHostWithImpact(1);
       assert.deepEqual(await runtime.queryRaw('SELECT "id" FROM "hosts" WHERE "id" = 1'), []);
       assert.deepEqual(await runtime.queryRaw('SELECT "hostId" FROM "forward_rules" WHERE "id" = 100'), [{ hostId: 2 }]);
@@ -221,10 +221,14 @@ test("disabled topology changes and historical tombstones release only obsolete 
         assert.equal(impact.pendingCleanupCount, 1);
         await assert.rejects(() => deletion.deleteHostWithImpact(oldHost), /清理/);
         await rules.markForwardRulesNotRunning([obsolete.id]);
+        await rules.updateRuleRunningStatus(obsolete.id, false);
+        assert.deepEqual(await state(obsolete.id), { isRunning: 1, pendingDelete: 1 }, "drift and failed applies cannot acknowledge removal");
+        // Model a historical row already acknowledged by its Agent.
+        await runtime.executeRaw('UPDATE "forward_rules" SET "isRunning" = 0 WHERE "id" = ?', [obsolete.id]);
         await rules.markForwardRulePendingDelete(obsolete.id);
         await groups.syncForwardGroupRules(chainGroup);
         assert.deepEqual(await state(obsolete.id), { isRunning: 0, pendingDelete: 1 }, "do not re-arm acknowledged removal");
-        await rules.updateRuleRunningStatus(obsolete.id, false);
+        await rules.finalizeForwardRuleDelete(obsolete.id);
         await deletion.deleteHostWithImpact(oldHost);
         assert.equal((await state(retained.id)).pendingDelete, 0);
       }
@@ -238,7 +242,7 @@ test("disabled topology changes and historical tombstones release only obsolete 
       await groups.syncForwardGroupRules(110);
       assert.deepEqual(await state(oldDirect.id), { isRunning: 1, pendingDelete: 1 });
       assert.ok(await child(1400, 14));
-      await rules.updateRuleRunningStatus(oldDirect.id, false);
+      await rules.finalizeForwardRuleDelete(oldDirect.id);
       await deletion.deleteHostWithImpact(13);
 
       // Tunnel members can change entry host without changing member/tunnel IDs.
@@ -254,7 +258,7 @@ test("disabled topology changes and historical tombstones release only obsolete 
       await rules.updateRuleRunningStatus(newTunnel.id, true);
       assert.equal((await deletion.prepareHostDeletion(15)).blocked, false);
       assert.deepEqual(await state(newTunnel.id), { isRunning: 1, pendingDelete: 0 });
-      await rules.updateRuleRunningStatus(oldTunnel.id, false);
+      await rules.finalizeForwardRuleDelete(oldTunnel.id);
       await deletion.deleteHostWithImpact(15);
       await assert.rejects(() => deletion.deleteHostWithImpact(16, true), /moving tunnel/);
       await assert.rejects(() => deletion.deleteHostWithImpact(17, true), /moving tunnel/);
@@ -266,7 +270,7 @@ test("disabled topology changes and historical tombstones release only obsolete 
       await groups.deleteForwardGroup(112);
       assert.deepEqual(await state(1600), { isRunning: 0, pendingDelete: 1 });
       assert.equal((await deletion.prepareHostDeletion(18)).pendingCleanupCount, 1);
-      for (const row of deletedChildren) await rules.updateRuleRunningStatus(row.id, false);
+      for (const row of deletedChildren) await rules.finalizeForwardRuleDelete(row.id);
       // Historical releases marked a template running forever; repair it.
       await runtime.executeRaw('UPDATE "forward_rules" SET "isRunning" = 1 WHERE "id" = 1600');
       assert.equal((await deletion.getHostDeletionImpact(18)).pendingCleanupCount, 0);
@@ -281,7 +285,7 @@ test("disabled topology changes and historical tombstones release only obsolete 
       const emptyChild = await child(1700, 20);
       await runtime.executeRaw('DELETE FROM "forward_group_members" WHERE "groupId" = 113');
       assert.equal((await deletion.prepareHostDeletion(20)).blocked, false);
-      await rules.updateRuleRunningStatus(emptyChild.id, false);
+      await rules.finalizeForwardRuleDelete(emptyChild.id);
       await deletion.deleteHostWithImpact(20);
       assert.deepEqual(await state(1700), { isRunning: 0, pendingDelete: 0 });
       await groups.replaceForwardGroupMembers(113, [member(21)]);
@@ -296,7 +300,7 @@ test("disabled topology changes and historical tombstones release only obsolete 
       await groups.syncForwardGroupRules(114);
       assert.deepEqual(await state(1800), { isRunning: 0, pendingDelete: 1 });
       assert.equal((await deletion.prepareHostDeletion(22)).blocked, true, "actual membership still blocks");
-      await rules.updateRuleRunningStatus(collectionChild.id, false);
+      await rules.finalizeForwardRuleDelete(collectionChild.id);
       await groups.deleteForwardGroup(114);
       await deletion.deleteHostWithImpact(22);
 
@@ -324,7 +328,7 @@ test("disabled topology changes and historical tombstones release only obsolete 
       const moved = original.map(row => row.pendingDelete ? row : { ...row, hostId: 26, isRunning: 0 });
       assert.deepEqual(await ruleRows(), moved);
       assert.equal((await deletion.prepareHostDeletion(24)).pendingCleanupCount, 1, "an actual pending deletion survives entry sync");
-      await rules.updateRuleRunningStatus(1912, false);
+      await rules.finalizeForwardRuleDelete(1912);
       await deletion.deleteHostWithImpact(24);
 
       // Reproduce the former panel behavior by changing only the tunnel's entry.

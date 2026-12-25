@@ -35,7 +35,16 @@ export function paymentPageUrl(value?: string | null) {
   } catch { return null; }
 }
 
+export function isUsdtCheckout(order?: CheckoutOrder | null) {
+  return order?.paymentType === "usdt" || !!order?.paymentNetwork || !!order?.paymentAddress;
+}
+
+export function checkoutPageUrl(order?: CheckoutOrder | null) {
+  return isUsdtCheckout(order) ? null : paymentPageUrl(order?.payUrl);
+}
+
 export function paymentQrContent(order: CheckoutOrder) {
+  if (isUsdtCheckout(order)) return order.paymentAddress || null;
   return order.qrCode || (order.payUrl && !paymentPageUrl(order.payUrl) ? order.payUrl : null);
 }
 

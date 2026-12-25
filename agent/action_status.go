@@ -13,6 +13,8 @@ const actionStatusRetryMinDelay = time.Second
 const actionStatusRetryMaxDelay = 30 * time.Second
 
 type actionStatusPayload struct {
+	Op                  string `json:"op,omitempty"`
+	Success             bool   `json:"success"`
 	RuleID              int    `json:"ruleId"`
 	TunnelID            int    `json:"tunnelId"`
 	StatusType          string `json:"statusType,omitempty"`
@@ -53,8 +55,16 @@ func actionStatusReportKey(payload actionStatusPayload) string {
 	return fmt.Sprintf("%s:%d:%d:%d", statusType, payload.RuleID, payload.TunnelID, payload.SourcePort)
 }
 
-func enqueueActionStatusReport(cfg Config, a action, running bool, message string) {
+func enqueueActionStatusReport(cfg Config, a action, success bool, message string) {
+	running := success
+	if a.Op == "remove" && a.StatusType != "runtime" {
+		// Older panels only understand isRunning. A failed removal cannot
+		// confirm the listener stopped, so keep it eligible for cleanup.
+		running = !success
+	}
 	payload := actionStatusPayload{
+		Op:          a.Op,
+		Success:     success,
 		RuleID:      a.RuleID,
 		TunnelID:    a.TunnelID,
 		StatusType:  strings.TrimSpace(a.StatusType),

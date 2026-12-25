@@ -593,6 +593,21 @@ func TestFECPacerLargeDatagramAndRandomLoss(t *testing.T) {
 	}
 }
 
+func TestFECPacerAccountsForMeasuredWireOverhead(t *testing.T) {
+	p := newFECPacer()
+	now := p.windowAt.Add(100 * time.Millisecond)
+	p.rttFeedback(330*time.Millisecond, 300*time.Millisecond, now)
+	p.wait(1 << 20)
+	p.noteSent(2<<20, now)
+	p.feedback(.25, now)
+	if p.overhead <= 1.15 || p.overhead >= 2 {
+		t.Fatalf("wire overhead ratio not learned: %.3f", p.overhead)
+	}
+	if p.rate <= 0 {
+		t.Fatal("queued loss did not activate pacing")
+	}
+}
+
 func TestFECPacerSevereQueuedLossBacksOffImmediately(t *testing.T) {
 	p := newFECPacer()
 	now := p.windowAt.Add(100 * time.Millisecond)
