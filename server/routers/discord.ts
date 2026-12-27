@@ -1,3 +1,4 @@
+import { appEnabled } from "../panelApps";
 import crypto from "node:crypto";
 import { z } from "zod";
 import { adminProcedure, protectedProcedure, publicProcedure, router } from "../_core/trpc";
@@ -13,6 +14,7 @@ import { authRateLimitState, recordTwoFactorFailure, clearAuthAccountFailures } 
 
 export const discordRouter = router({
   loginStatus: publicProcedure.query(async () => {
+    if (!await appEnabled("messaging")) return { enabled: false, botId: "" };
     const settings = await getNotificationSettings("discord");
     return { enabled: settings.active, botId: settings.botId };
   }),

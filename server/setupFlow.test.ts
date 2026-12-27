@@ -178,6 +178,133 @@ test("setup test/save endpoints return localized DB errors without persisting fa
   `);
 });
 
+test("fresh setup is lite and an upgrade preserves existing features without rewriting business data", () => {
+  runSetupFlow(String.raw`
+    await caller.createAdmin({ email: "owner@example.test", password: "test-password-123" });
+    const { appRouter } = await import(url("server/routers.ts"));
+    const { appSetting, appIds } = await import(url("shared/panelApps.ts"));
+    const { needsCommerceMaintenance } = await import(url("server/panelApps.ts"));
+    assert.equal(await needsCommerceMaintenance(), false);
+    const settings = await import(url("server/repositories/settingsRepository.ts"));
+    const ctx = { user: { id: 1, role: "admin" }, req: { headers: {} }, res: {} };
+    const admin = appRouter.createCaller(ctx);
+    assert.deepEqual((await admin.system.publicInfo()).enabledApps, []);
+    await assert.rejects(admin.supportTickets.status(), { code: "NOT_FOUND" });
+    await assert.rejects(admin.operations.reportSettings(), { code: "NOT_FOUND" });
+    await assert.rejects(admin.payment.getConfig(), { code: "NOT_FOUND" });
+    await assert.rejects(admin.plans.storeStatus(), { code: "NOT_FOUND" });
+    await assert.rejects(appRouter.createCaller({ ...ctx, user: { id: 2, role: "user" } }).apps.list(), { code: "FORBIDDEN" });
+    if (fs.existsSync("dist/app-catalog.json")) {
+      const { serveAppAssets } = await import(url("server/appPackages.ts"));
+      const express = (await import("express")).default;
+      const app = express();
+      serveAppAssets(app);
+      const http = await new Promise(resolve => {
+        const listener = app.listen(0, "127.0.0.1", () => resolve(listener));
+      });
+      http.unref();
+      const catalog = (await admin.apps.list()).packages;
+      const getPage = id => fetch("http://127.0.0.1:" + http.address().port + "/" + catalog.find(p => p.id === id).files[0]);
+      assert.equal((await getPage("tickets")).status, 404);
+      const pack = await admin.apps.offline("tickets");
+      await assert.rejects(admin.apps.change({ id: "tickets", action: "install", data: "AA==" }));
+      assert.deepEqual((await admin.system.publicInfo()).enabledApps, []);
+      await admin.apps.change({ id: "tickets", action: "install", data: pack.data });
+      await settings.setSettings({ supportTicketsEnabled: "true" });
+      await runtime.reconnectDatabase();
+      assert.deepEqual((await admin.system.publicInfo()).enabledApps, ["tickets"]);
+      assert.ok(await admin.supportTickets.status());
+      const response = await getPage("tickets");
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get("content-type"), /javascript/);
+      assert.ok((await response.text()).length > 100);
+      assert.equal((await getPage("commerce")).status, 404);
+      await admin.apps.change({ id: "tickets", action: "disable" });
+      await assert.rejects(admin.supportTickets.status(), { code: "NOT_FOUND" });
+      await admin.apps.change({ id: "tickets", action: "uninstall" });
+      assert.equal(await settings.getSetting("supportTicketsEnabled"), "true");
+      assert.equal((await getPage("tickets")).status, 404);
+      await admin.apps.change({ id: "commerce", action: "install", local: true });
+      await admin.apps.change({ id: "commerce", action: "uninstall" });
+      assert.equal(await needsCommerceMaintenance(), true);
+      http.close();
+    }
+    // Old databases may also have setupDataChoice=new-panel.
+    await runtime.executeRaw('DELETE FROM "system_settings" WHERE "key" = ?', [appSetting]);
+    await settings.setSettings({ setupDataChoice: "new-panel", sidebarMenu: '{"operations":false}', storeEnabled: "true" });
+    await runtime.reconnectDatabase();
+    assert.deepEqual((await admin.system.publicInfo()).enabledApps, [...appIds]);
+    assert.equal((await admin.system.publicInfo()).sidebarMenu.operations, false);
+    assert.ok(await admin.plans.storeStatus());
+    assert.equal(await settings.getSetting(appSetting), null);
+    assert.equal(await settings.getSetting("storeEnabled"), "true");
+  `);
+});
+
+test("packaged services install and unload on a lite server without compatibility files", {
+  skip: !fs.existsSync("dist/app-runtime.js"),
+}, () => {
+  runSetupFlow(String.raw`
+    await caller.createAdmin({ email: "apps@example.test", password: "test-password-123" });
+    process.env.FORWARDX_DEV_PANEL = "1";
+    const sandbox = fs.mkdtempSync(path.resolve("dist", "test-lite-"));
+    const dist = path.join(sandbox, "dist");
+    fs.mkdirSync(dist);
+    try {
+      for (const file of fs.readdirSync("dist")) {
+        if (file.endsWith(".js") || file === "app-catalog.json") fs.copyFileSync(path.join("dist", file), path.join(dist, file));
+      }
+      const { getActiveRouter } = await import(pathToFileURL(path.join(dist, "app-runtime.js")).href);
+      const ctx = { user: { id: 1, role: "admin" }, req: { headers: {} }, res: {} };
+      const current = async () => (await getActiveRouter()).createCaller(ctx);
+      const initial = await current();
+      const { installed, packages } = await initial.apps.list();
+      assert.deepEqual(installed, []);
+      const paths = {
+        commerce: "plans.storeStatus", payments: "payment.getConfig", operations: "operations.reportSettings",
+        tickets: "supportTickets.status", announcements: "announcements.list", affiliates: "affiliates.registrationStatus",
+        lookingGlass: "lookingGlass.hosts", messaging: "telegram.status",
+      };
+      const invoke = async id => {
+        const [group, endpoint] = paths[id].split(".");
+        return (await current())[group][endpoint]();
+      };
+      assert.equal(packages.length, Object.keys(paths).length);
+      for (const pack of packages) {
+        assert.equal(pack.offline, false);
+        assert.equal(pack.available, false);
+        await assert.rejects(invoke(pack.id), { code: "NOT_FOUND" });
+        const data = fs.readFileSync(path.join("dist/app-compat", pack.name)).toString("base64");
+        await initial.apps.change({ id: pack.id, action: "install", data });
+        await invoke(pack.id);
+      }
+      await assert.rejects(initial.apps.change({ id: "commerce", action: "uninstall" }));
+      const previous = await current();
+      const oldCopy = path.join(process.env.FORWARDX_TEST_DIRECTORY, "panel-apps", "tickets-" + "0".repeat(64) + ".fxmod");
+      fs.writeFileSync(oldCopy, "obsolete");
+      for (const pack of packages.reverse()) {
+        await initial.apps.change({ id: pack.id, action: "uninstall" });
+        await assert.rejects(invoke(pack.id), { code: "NOT_FOUND" });
+        assert.equal((await initial.apps.list()).packages.find(item => item.id === pack.id).available, false);
+      }
+      assert.equal(fs.existsSync(oldCopy), false);
+      await assert.rejects(previous.supportTickets.status(), { code: "NOT_FOUND" });
+      assert.deepEqual(await (await current()).payment.availableMethods(), []);
+      assert.deepEqual((await initial.apps.list()).installed, []);
+      // Restore a pre-module database with the compatibility archive, offline.
+      await runtime.executeRaw('DELETE FROM "system_settings" WHERE "key" = ?', ["panelAppsV1"]);
+      const upgraded = await import(url("dist/app-runtime.js"));
+      const restored = (await upgraded.getActiveRouter()).createCaller(ctx);
+      assert.equal((await restored.apps.list()).legacy, true);
+      for (const [group, endpoint] of Object.values(paths).map(value => value.split("."))) {
+        await restored[group][endpoint]();
+      }
+    } finally {
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  `);
+});
+
 test("initial admin email login is case-insensitive and an existing admin always completes setup", () => {
   runSetupFlow(String.raw`
     assert.equal((await caller.status()).defaultDatabaseType, runtime.getSchemaDialect());
@@ -329,9 +456,11 @@ test("an active panel migration keeps setup open after administrator rows arrive
   runSetupFlow(String.raw`
     const http = await import("node:http");
     const os = await import("node:os");
-    const localAddress = Object.values(os.networkInterfaces())
-      .flat()
-      .find((entry) => entry?.family === "IPv4" && !entry.internal)?.address;
+    // Prefer a LAN address over a VPN benchmark-range adapter on developer machines.
+    const addresses = Object.values(os.networkInterfaces()).flat()
+      .filter(entry => entry?.family === "IPv4" && !entry.internal);
+    const localAddress = (addresses.find(entry => /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(entry.address))
+      ?? addresses[0])?.address;
     assert.ok(localAddress, "a non-loopback IPv4 address is required for the migration test");
     let finishRequest = () => {};
     let markRequestSeen;

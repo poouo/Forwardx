@@ -321,3 +321,221 @@ func TestUDPStreamACKBlackout(t *testing.T) {
 		t.Fatalf("blackout retries: %d", tx.retries)
 	}
 }
+
+func TestUDPStreamHandshakeDoesNotSeedBulkRate(t *testing.T) {
+	now := time.Now()
+	f := streamFlow{window: udpStreamWindow, startup: true}
+	const rtt = 200 * time.Millisecond
+	f.feedbackBytes(now, rtt, 1, 37, false)
+	now = now.Add(2 * time.Second)
+	f.feedback(now, rtt, 8, true)
+	if f.bandwidth != 0 {
+		t.Fatal("idle wait included in first bulk sample")
+	}
+	f.feedback(now.Add(20*time.Millisecond), rtt, 8, true)
+	if f.bandwidth != 16*udpStreamSafeChunk/.02 {
+		t.Fatalf("initial rate: %v", f.bandwidth)
+	}
+	f.feedback(now.Add(30*time.Millisecond), rtt, 64, true)
+	if f.bandwidth != 16*udpStreamSafeChunk/.02 {
+		t.Fatal("compressed ACK inflated rate")
+	}
+}
+
+func TestUDPStreamRepairDelayAndPersistentQueue(t *testing.T) {
+	now := time.Now()
+	f := streamFlow{window: udpStreamWindow, startup: true}
+	const rtt = 200 * time.Millisecond
+	f.feedback(now, rtt, 4, true)
+	for i := 1; i <= 5; i++ {
+		f.feedback(now.Add(time.Duration(i)*40*time.Millisecond), rtt+32*time.Millisecond, 4, true)
+	}
+	if !f.startup || f.queue != 0 {
+		t.Fatalf("transient delay ended startup: %v", f.queue)
+	}
+	for i := 6; i <= 16; i++ {
+		f.feedback(now.Add(time.Duration(i)*40*time.Millisecond), rtt+60*time.Millisecond, 4, true)
+	}
+	if f.startup || f.inflated < 2 {
+		t.Fatal("persistent queue did not end startup")
+	}
+}
+
+func TestUDPStreamSlowUplinkCanDrain(t *testing.T) {
+	now := time.Now()
+	f := streamFlow{window: udpStreamWindow, base: 200 * time.Millisecond, baseAt: now, rtt: 650 * time.Millisecond}
+	f.feedback(now, 650*time.Millisecond, 4, true)
+	f.feedback(now.Add(200*time.Millisecond), 650*time.Millisecond, 4, true)
+	if f.window >= udpStreamWindow || f.window < 16 {
+		t.Fatalf("uplink window %d", f.window)
+	}
+	f.pace(now, 8, udpStreamSafeChunk)
+	if wait := f.pace(now, 9, udpStreamSafeChunk); wait <= 10*time.Millisecond || wait > 40*time.Millisecond {
+		t.Fatalf("uplink wait %v", wait)
+	}
+}
+
+func TestUDPStreamWaitsForInitialParity(t *testing.T) {
+	now := time.Now()
+	for _, stream := range []bool{true, false} {
+		l := newFECLink(nil, func([]byte) {}, func([]byte) {})
+		if stream {
+			l.stream = &udpStreamConn{}
+		}
+		g := l.track(1, now)
+		l.maintain(now.Add(25 * time.Millisecond))
+		if (g.attempts == 0) != stream {
+			t.Fatalf("stream=%v attempts=%d", stream, g.attempts)
+		}
+		l.maintain(now.Add(45 * time.Millisecond))
+		if g.attempts != 1 {
+			t.Fatalf("missing repair request for stream=%v", stream)
+		}
+		l.close()
+	}
+}
+
+func TestUDPStreamTrainUsesOnlyOriginalSpans(t *testing.T) {
+	var train streamTrain
+	start := time.Now()
+	packet := make([]byte, 1024)
+	packet[9] = 4
+	binary.BigEndian.PutUint64(packet, 1)
+	train.observe(packet, start)
+	packet[8] = 2 // even with a lost fragment, the span covers two intervals
+	train.observe(packet, start.Add(4*time.Millisecond))
+	packet[8] = 1
+	train.observe(packet, start.Add(5*time.Millisecond))
+	packet[8] = 3
+	train.observe(packet, start.Add(6*time.Millisecond))
+	// Starting a new record after an idle period adds no bytes or time.
+	binary.BigEndian.PutUint64(packet, 2)
+	packet[8] = 0
+	train.observe(packet, start.Add(time.Second))
+	want := int(float64(len(packet)+fecHeader+fxpUDPHeaderSize+fxpUDPAuthTagSize+28)/.002/streamRateUnit + .5)
+	if got := train.report(); got != want || train.report() != 0 {
+		t.Fatalf("serialization estimate %d, want %d once", got, want)
+	}
+}
+
+func TestUDPStreamReportCompatibility(t *testing.T) {
+	now := time.Now()
+	var report []byte
+	l := newFECLink(nil, func(frame []byte) { report = frame }, func([]byte) {})
+	defer l.close()
+	l.stream = &udpStreamConn{}
+	l.train.bytes, l.train.elapsed = 512*streamRateUnit, time.Second
+	l.sample = 64
+	l.maintain(now)
+	if len(report) != fecHeader+fecReportSize || report[1] != fecReport || binary.BigEndian.Uint16(report[2:4]) != 512 {
+		t.Fatalf("unexpected stream report %x", report)
+	}
+	l.receive(report, now)
+	if l.stream.flow.wireRate != 512*streamRateUnit {
+		t.Fatal("report ignored")
+	}
+	// Older senders leave both unused fields zero. Process their loss
+	// sample, without overwriting or refreshing the new estimate.
+	report[2], report[3] = 0, 0
+	binary.BigEndian.PutUint64(report[4:], 2)
+	binary.BigEndian.PutUint16(report[fecHeader+2:], 16)
+	l.receive(report, now.Add(time.Second))
+	if l.loss <= 0 || l.stream.flow.wireAt != now {
+		t.Fatal("legacy report failed")
+	}
+}
+
+func TestUDPStreamPacingClocks(t *testing.T) {
+	now := time.Now()
+	s := &udpStreamConn{fec: &fecLink{}}
+	f := &s.flow
+	f.window = udpStreamWindow
+	if s.paceRecord(now, 0, 8192) != 0 || s.paceRecord(now, 1, 8192) != 25*time.Millisecond {
+		t.Fatal("cold bulk flight was not paced by bytes")
+	}
+	now = now.Add(3 * time.Second)
+	f.pacingRate = 1000 * 1024
+	f.wireFeedback(now, 125, 0) // 2,048,000 B/s
+	if s.paceRecord(now, 0, 4096) != 0 {
+		t.Fatal("idle stream retained debt")
+	}
+	s.fec.wireBytes.Add(12 * 1024)
+	if wait := s.paceRecord(now, 1, 4096); wait != 6*time.Millisecond {
+		t.Fatalf("wire deadline %v", wait)
+	}
+	s.fec.wireBytes.Add(4 * 1024)
+	if wait := s.paceRecord(now, 2, 4096); wait != 8*time.Millisecond {
+		t.Fatalf("parity was charged twice, deadline %v", wait)
+	}
+	s.fec.wireBytes.Add(256 << 10)
+	if s.paceRecord(now.Add(3*time.Second), 0, 4096) != 0 {
+		t.Fatal("stale estimate throttled a new flight")
+	}
+}
+
+func TestUDPStreamLossyWireRate(t *testing.T) {
+	now := time.Now()
+	f := streamFlow{base: 150 * time.Millisecond, rtt: 160 * time.Millisecond, wireLoss: .30,
+		wireRate: 2e6, bandwidth: 40e6}
+	if got := f.lossyWireRate(now); got != 1.8e6 {
+		t.Fatalf("missing samples bypassed cap: %v", got)
+	}
+	f.bandwidthSamples[0] = streamBandwidthSample{now.Add(-2 * time.Second), 80e6}
+	f.bandwidthSamples[1] = streamBandwidthSample{now, 8e6}
+	f.bandwidthSamples[2] = streamBandwidthSample{now, 12e6}
+	if got := f.lossyWireRate(now); got < 30e6 || got > 31e6 {
+		t.Fatalf("distorted train or compressed ACK determined rate: %v", got)
+	}
+	f.queue = 30 * time.Millisecond
+	if got := f.lossyWireRate(now); got < 19e6 || got > 20e6 {
+		t.Fatalf("queue did not drain: %v", got)
+	}
+	f.wireRate = 50e6
+	if got := f.lossyWireRate(now); got != 45e6 {
+		t.Fatalf("credible wire cap changed: %v", got)
+	}
+	f.wireRate, f.wireLoss = 2e6, .06
+	if got := f.lossyWireRate(now); got != 1.8e6 {
+		t.Fatalf("low loss triggered fallback: %v", got)
+	}
+}
+
+func TestUDPStreamStartupProbeRequiresFreshEvidence(t *testing.T) {
+	now := time.Now()
+	f := streamFlow{startup: true, bandwidth: 1 << 20, rtt: 200 * time.Millisecond, base: 200 * time.Millisecond}
+	if got := f.probeRate(now, 1.85); got != f.bandwidth {
+		t.Fatal("probed without receiver observation")
+	}
+	f.wireFeedback(now, 65535, .25)
+	if got := f.probeRate(now, 1.85); got != 4<<20 {
+		t.Fatalf("unbounded coalesced probe: %.0f", got)
+	}
+	if got := f.probeRate(now, .85); got != f.bandwidth {
+		t.Fatal("probed during congestion backoff")
+	}
+	if got := f.probeRate(now.Add(2*f.base), 1.85); got != 1<<20 {
+		t.Fatal("probe replaced measured rate")
+	}
+	f.startupProbeEnd = time.Time{}
+	if got := f.probeRate(now.Add(2*time.Second), 1.85); got != f.bandwidth {
+		t.Fatal("probed on stale feedback")
+	}
+}
+
+func TestUDPStreamRepairWaitTracksPathRTT(t *testing.T) {
+	tx, _ := streamTestPair(t)
+	now := time.Now()
+	tx.fec.sendWire = func([]byte) {}
+	r := &tx.fec.paths.routes[0]
+	r.ack, r.rtt = now, 270*time.Millisecond
+	g := tx.fec.track(1, now)
+	tx.fec.maintain(now.Add(40 * time.Millisecond))
+	tx.fec.maintain(now.Add(250 * time.Millisecond))
+	if g.attempts != 1 {
+		t.Fatal("requested another repair with the first still in flight")
+	}
+	tx.fec.maintain(now.Add(350 * time.Millisecond))
+	if g.attempts != 2 {
+		t.Fatal("second repair not requested before expiry")
+	}
+}

@@ -1,4 +1,5 @@
-import { APP_VERSION } from "../shared/versions";
+import { bundledAgentChecksums } from "./agentAssets";
+import { AGENT_VERSION, APP_VERSION } from "../shared/versions";
 import { createHash } from "node:crypto";
 import { managementAsset } from "./managementAssets";
 import { FORWARDX_RUNTIME_VERSION } from "../shared/runtimeBuild";
@@ -50,6 +51,7 @@ function shellQuote(value: string) {
  * @param defaultPanelUrl 面板地址（当用户未通过 PANEL_URL 环境变量指定时使用）
  */
 export function generateInstallScript(defaultPanelUrl: string, options: AgentInstallScriptOptions = {}): string {
+  const panelHashes = options.localBundle ? new Map<string, string>() : bundledAgentChecksums();
   const fallbackReleaseVersion = getPreviousReleaseVersion(APP_VERSION);
   const fallbackReleaseLine = fallbackReleaseVersion
     ? `FALLBACK_RELEASE_VERSION="\${FALLBACK_RELEASE_VERSION:-${fallbackReleaseVersion}}"`
@@ -710,6 +712,18 @@ export function generateInstallScript(defaultPanelUrl: string, options: AgentIns
     '  else',
     '    return 1',
     '  fi',
+    // Match the exact panel URL. Other versions, mirrors and GitHub downloads
+    // must still use the upstream release manifest, even after a panel attempt.
+    '  if [ "$URL" = "$(panel_asset_url "$VERSION" "$ASSET")" ]; then',
+    '    case "$VERSION/$ASSET" in',
+    ...Array.from(panelHashes, ([name, digest]) =>
+      `      ${APP_VERSION}/${name}|${AGENT_VERSION}/${name}) HASH=${digest} ;;`),
+    '    esac',
+    '    if [ -n "${HASH:-}" ]; then',
+    '      printf "%s  %s\\n" "$HASH" "$FILE" | sha256sum -c >/dev/null 2>&1',
+    '      return $?',
+    '    fi',
+    '  fi',
     '  if [ "${RELEASE_SHA_VERSION:-}" != "$VERSION" ]; then',
     '    RELEASE_SHA_MANIFEST=$(curl -fsSL --proto "=https" --proto-redir "=https" --max-time 45 --connect-timeout "$FORWARDX_CURL_CONNECT_TIMEOUT" "https://github.com/poouo/Forwardx/releases/download/v${VERSION}/SHA256SUMS") || return 1',
     '    RELEASE_SHA_VERSION="$VERSION"',
@@ -738,7 +752,7 @@ export function generateInstallScript(defaultPanelUrl: string, options: AgentIns
     '  if [ "$RC" = "0" ] && [ -s "$TMP_FILE" ]; then',
     '    if ! verify_release_binary "$URL" "$TMP_FILE"; then',
     '      rm -f "$TMP_FILE" "$STATUS_FILE"',
-    '      echo "[错误] $LABEL 未通过 GitHub 发布校验和验证"',
+    '      echo "[错误] $LABEL 未通过发布文件 SHA-256 校验"',
     '      return 1',
     '    fi',
     '    if ! elf_binary_healthy "$TMP_FILE"; then',

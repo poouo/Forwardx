@@ -1082,7 +1082,7 @@ func resetAgentStressState() {
 	}
 
 ingressDrained:
-	actionQueue = make(chan actionJob, actionQueueCapacity)
+	actionQueue = make(chan *actionJob, actionQueueCapacity)
 	atomic.StoreInt64(&actionPendingCount, 0)
 
 	queuedActionMu.Lock()

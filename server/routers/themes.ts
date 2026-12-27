@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { zipSync, strToU8 } from "fflate";
 import { adminProcedure, publicProcedure, router } from "../_core/trpc";
 import { THEME_API_VERSION, THEME_ARCHIVE_FORMATS, THEME_LIMITS, THEME_PARTS, themeTemplateFiles } from "../../shared/themes";
 import { downloadThemeArchive } from "../themeDownload";
@@ -35,7 +34,8 @@ export const themesRouter = router({
   remove: adminProcedure.input(z.object({ id })).mutation(({ input }) => removeTheme(input.id)),
   styles: publicProcedure.input(z.object({ id, revision: z.string().regex(/^[a-f0-9]{64}$/) }))
     .query(({ input }) => publicThemeStyles(input.id, input.revision)),
-  template: adminProcedure.input(z.object({ base: base.default("teal") }).default({})).query(({ input }) => {
+  template: adminProcedure.input(z.object({ base: base.default("teal") }).default({})).query(async ({ input }) => {
+    const { zipSync, strToU8 } = await import("fflate");
     const files = themeTemplateFiles(input.base);
     const archive = zipSync(Object.fromEntries(Object.entries(files).map(([name, text]) => [name, strToU8(text)])));
     return { filename: `forwardx-theme-${input.base}-starter.zip`, archiveBase64: Buffer.from(archive).toString("base64") };

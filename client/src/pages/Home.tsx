@@ -1,3 +1,4 @@
+import { usePanelApp } from "@/lib/usePanelApp";
 import { getFormatLocale } from "@/i18n";
 import { t as translateText } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -32,20 +33,14 @@ import {
   Wifi,
   Zap,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "@/lib/localizedToast";
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip as RTooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+// Avoid downloading and parsing Recharts for an empty dashboard.
+const DashboardCharts = lazy(async () => {
+  const { Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip: RTooltip, XAxis, YAxis } = await import("recharts");
+  const charts = { Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, RTooltip, XAxis, YAxis };
+  return { default: ({ children }: { children: (components: typeof charts) => ReactNode }) => children(charts) };
+});
 
 const LOGIN_WELCOME_TOAST_KEY = "forwardx.loginWelcome";
 const TRAFFIC_PIE_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-4)", "var(--chart-5)", "var(--chart-3)", "#14b8a6", "#ec4899", "#f97316", "#64748b", "#a3a3a3"];
@@ -338,40 +333,44 @@ function TrafficPieSection({
             ? "sm:grid-cols-[220px_minmax(0,1fr)] sm:items-center sm:gap-x-6 xl:grid-cols-[260px_minmax(0,1fr)]"
             : "sm:grid-cols-[170px_minmax(0,1fr)] lg:grid-cols-1 2xl:grid-cols-[170px_minmax(0,1fr)]")}>
             <div className={cn("h-44 min-w-0", wide && "sm:h-56")}>
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart margin={{ top: 4, right: 4, bottom: 4, left: 4 }}>
-                  <Pie
-                    data={chartData}
-                    dataKey="value"
-                    nameKey="name"
-                    cx="50%"
-                    cy="50%"
-                    startAngle={90}
-                    endAngle={-270}
-                    innerRadius="60%"
-                    outerRadius="80%"
-                    paddingAngle={2}
-                    minAngle={3}
-                    cornerRadius={6}
-                    label={false}
-                    labelLine={false}
-                    isAnimationActive={shouldAnimate}
-                    animationBegin={shouldAnimate ? 80 : 0}
-                    animationDuration={shouldAnimate ? 900 : 0}
-                    animationEasing="ease-out"
-                    onAnimationEnd={() => setHasAnimated(true)}
-                  >
-                    {chartData.map((item) => (
-                      <Cell key={item.id} fill={item.color} stroke="transparent" strokeWidth={0} />
-                    ))}
-                  </Pie>
-                  <text x="50%" y="46%" textAnchor="middle" dominantBaseline="central" className="fill-foreground text-sm font-semibold tabular-nums">
-                    {formatBytes(total)}
-                  </text>
-                  <text x="50%" y="59%" textAnchor="middle" dominantBaseline="central" className="fill-muted-foreground text-[11px]">{translateText("合计")}</text>
-                  <RTooltip content={<PieTooltipContent />} wrapperStyle={{ pointerEvents: "none" }} />
-                </PieChart>
-              </ResponsiveContainer>
+              <Suspense fallback={<Skeleton className="h-full w-full" />}>
+                <DashboardCharts>{({ PieChart, Pie, Cell, RTooltip, ResponsiveContainer }) => (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart margin={{ top: 4, right: 4, bottom: 4, left: 4 }}>
+                      <Pie
+                        data={chartData}
+                        dataKey="value"
+                        nameKey="name"
+                        cx="50%"
+                        cy="50%"
+                        startAngle={90}
+                        endAngle={-270}
+                        innerRadius="60%"
+                        outerRadius="80%"
+                        paddingAngle={2}
+                        minAngle={3}
+                        cornerRadius={6}
+                        label={false}
+                        labelLine={false}
+                        isAnimationActive={shouldAnimate}
+                        animationBegin={shouldAnimate ? 80 : 0}
+                        animationDuration={shouldAnimate ? 900 : 0}
+                        animationEasing="ease-out"
+                        onAnimationEnd={() => setHasAnimated(true)}
+                      >
+                        {chartData.map((item) => (
+                          <Cell key={item.id} fill={item.color} stroke="transparent" strokeWidth={0} />
+                        ))}
+                      </Pie>
+                      <text x="50%" y="46%" textAnchor="middle" dominantBaseline="central" className="fill-foreground text-sm font-semibold tabular-nums">
+                        {formatBytes(total)}
+                      </text>
+                      <text x="50%" y="59%" textAnchor="middle" dominantBaseline="central" className="fill-muted-foreground text-[11px]">{translateText("合计")}</text>
+                      <RTooltip content={<PieTooltipContent />} wrapperStyle={{ pointerEvents: "none" }} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                )}</DashboardCharts>
+              </Suspense>
             </div>
             <div className={cn("max-h-44 min-w-0 overflow-y-auto pe-2 text-xs [scrollbar-gutter:stable]", wide && "sm:max-h-56")}>
               {chartData.map((item, index) => (
@@ -534,6 +533,7 @@ export function DashboardStatusOverview({ isAdmin, loading, onlineHosts, totalHo
 }
 
 function DashboardContent() {
+  const commerce = usePanelApp("commerce");
   const motionEnabled = useMotionEnabled();
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
@@ -543,14 +543,15 @@ function DashboardContent() {
     staleTime: 5000,
     placeholderData: (previousData) => previousData,
   });
-  const { data: wallet, isLoading: walletLoading } = trpc.billing.me.useQuery(undefined, { enabled: !isAdmin, placeholderData: (previousData) => previousData });
-  const { data: trafficBilling, isLoading: trafficBillingLoading } = trpc.trafficBilling.status.useQuery(undefined, { placeholderData: (previousData) => previousData });
+  const { data: wallet, isLoading: walletLoading } = trpc.billing.me.useQuery(undefined, { enabled: commerce && !isAdmin, placeholderData: (previousData) => previousData });
+  const { data: trafficBilling, isLoading: trafficBillingLoading } = trpc.trafficBilling.status.useQuery(undefined, { enabled: commerce, placeholderData: (previousData) => previousData });
   const utils = trpc.useUtils();
   const { data: checkIn } = trpc.plans.trafficCheckInStatus.useQuery(undefined, {
+    enabled: commerce,
     refetchInterval: adaptivePollingInterval(pollingInterval("slow")),
   });
   const { data: subscriptions = [], isLoading: subscriptionsLoading } = trpc.plans.mySubscriptions.useQuery(undefined, {
-    enabled: !isAdmin,
+    enabled: commerce && !isAdmin,
     refetchInterval: adaptivePollingInterval(pollingInterval("slow", !!checkIn?.enabled)),
     placeholderData: (previousData) => previousData,
   });
@@ -882,6 +883,7 @@ function DashboardContent() {
                   className="mt-1 text-xl font-semibold tabular-nums"
                 />
               </div>
+              {commerce && <>
               <div className="pearl-hover-card rounded-lg border border-border/50 bg-background/35 p-3">
                 <p className="flex items-center gap-1 text-xs text-muted-foreground">
                   <WalletCards className="h-3 w-3" />{translateText("账户余额")}</p>
@@ -941,6 +943,7 @@ function DashboardContent() {
                   className="mt-1 truncate text-xl font-semibold"
                 />
               </div>
+              </>}
             </div>
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
@@ -988,33 +991,37 @@ function DashboardContent() {
             ) : chartData.length === 0 ? (
               <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{translateText("暂无流量数据")}</div>
             ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="trafficInGradient" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="var(--traffic-in)" stopOpacity={0.3} />
-                      <stop offset="95%" stopColor="var(--traffic-in)" stopOpacity={0.02} />
-                    </linearGradient>
-                    <linearGradient id="trafficOutGradient" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="var(--traffic-out)" stopOpacity={0.18} />
-                      <stop offset="95%" stopColor="var(--traffic-out)" stopOpacity={0.01} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid vertical={false} strokeDasharray="3 5" stroke="var(--color-border)" />
-                  <XAxis dataKey="label" tick={{ fontSize: 11 }} minTickGap={60} interval="preserveStartEnd" />
-                  <YAxis
-                    tick={{ fontSize: 11 }}
-                    // A non-breaking space keeps "5.76 GB" on one line; Recharts wraps ticks at spaces.
-                    tickFormatter={(value) => formatBytes(value).replace(" ", "\u00A0")}
-                    width={68}
-                    domain={[0, (dataMax: number) => Math.max(1024, Math.ceil((dataMax || 0) * 1.2))]}
-                    allowDecimals={false}
-                  />
-                  <RTooltip content={<TrafficTooltipContent />} cursor={{ stroke: "var(--color-muted-foreground)", strokeDasharray: "3 3" }} />
-                  <Area isAnimationActive={motionEnabled} animationDuration={600} type="monotone" dataKey="bytesIn" name={translateText("入向")} stroke="var(--traffic-in)" strokeWidth={2} fill="url(#trafficInGradient)" dot={false} />
-                  <Area isAnimationActive={motionEnabled} animationDuration={600} type="monotone" dataKey="bytesOut" name={translateText("出向")} stroke="var(--traffic-out)" strokeWidth={2} strokeDasharray="6 4" fill="url(#trafficOutGradient)" dot={false} />
-                </AreaChart>
-              </ResponsiveContainer>
+              <Suspense fallback={<Skeleton className="h-full w-full" />}>
+                <DashboardCharts>{({ AreaChart, Area, CartesianGrid, XAxis, YAxis, RTooltip, ResponsiveContainer }) => (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="trafficInGradient" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="var(--traffic-in)" stopOpacity={0.3} />
+                          <stop offset="95%" stopColor="var(--traffic-in)" stopOpacity={0.02} />
+                        </linearGradient>
+                        <linearGradient id="trafficOutGradient" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="var(--traffic-out)" stopOpacity={0.18} />
+                          <stop offset="95%" stopColor="var(--traffic-out)" stopOpacity={0.01} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid vertical={false} strokeDasharray="3 5" stroke="var(--color-border)" />
+                      <XAxis dataKey="label" tick={{ fontSize: 11 }} minTickGap={60} interval="preserveStartEnd" />
+                      <YAxis
+                        tick={{ fontSize: 11 }}
+                        // A non-breaking space keeps "5.76 GB" on one line; Recharts wraps ticks at spaces.
+                        tickFormatter={(value) => formatBytes(value).replace(" ", "\u00A0")}
+                        width={68}
+                        domain={[0, (dataMax: number) => Math.max(1024, Math.ceil((dataMax || 0) * 1.2))]}
+                        allowDecimals={false}
+                      />
+                      <RTooltip content={<TrafficTooltipContent />} cursor={{ stroke: "var(--color-muted-foreground)", strokeDasharray: "3 3" }} />
+                      <Area isAnimationActive={motionEnabled} animationDuration={600} type="monotone" dataKey="bytesIn" name={translateText("入向")} stroke="var(--traffic-in)" strokeWidth={2} fill="url(#trafficInGradient)" dot={false} />
+                      <Area isAnimationActive={motionEnabled} animationDuration={600} type="monotone" dataKey="bytesOut" name={translateText("出向")} stroke="var(--traffic-out)" strokeWidth={2} strokeDasharray="6 4" fill="url(#trafficOutGradient)" dot={false} />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}</DashboardCharts>
+              </Suspense>
             )}
           </div>
         </CardContent>

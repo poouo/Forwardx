@@ -153,7 +153,7 @@ export const passwordRecovery = createPasswordRecoveryService({
       const result = await sendMail({ to: recoveryDestination(user, channel), subject: "ForwardX 密码重置", text: `请通过以下链接设置新密码（15 分钟内有效，只能成功使用一次）：\n${link}\n\n如非本人操作，请忽略此消息。不要向他人转发该链接。` });
       if (result.skipped) throw new Error("Recovery email was not sent");
     } else {
-      const { sendTelegramMessage } = await import("./telegramBot");
+      const { sendTelegramMessage } = await import("./messagingRuntime");
       const safeLink = link.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
       await sendTelegramMessage(recoveryDestination(user, channel), `ForwardX 密码重置\n\n请通过以下链接设置新密码（15 分钟内有效，只能成功使用一次）：\n${safeLink}\n\n如非本人操作，请忽略此消息。不要向他人转发该链接。`);
     }

@@ -85,9 +85,19 @@ function scenario(code: string) {
 }
 
 for (const algorithm of ["md5", "hmac-sha256"] as const) test(`GM Pay ${algorithm} config, checkout and authenticated callbacks credit exactly once`, () => scenario(`const algorithm = ${JSON.stringify(algorithm)};` + String.raw`
-  const gm = {...base,enabled:true,maxPendingOrders:0,gmpay:{...base.gmpay,enabled:true,apiBase:"https://gm.example.test",pid:"1000",secretKey:"gm-secret-never-log",signatureAlgorithm:algorithm}};
+  assert.equal(base.receiptNotifyEnabled, false);
+  assert.equal(base.channelErrorNotifyEnabled, false);
+  const notices = [];
+  const {bots} = await import(moduleUrl("server/modules/messaging.ts"));
+  bots.sendTelegramMessage = async (id, text) => notices.push({id, text});
+  await runtime.executeRaw("UPDATE users SET telegramId = ? WHERE id = 1", ["121212"]);
+  await db.setSetting("telegramBotEnabled", "true");
+  await db.setSetting("telegramBotToken", "mock-token");
+  const gm = {...base,receiptNotifyEnabled:true,channelErrorNotifyEnabled:true,enabled:true,maxPendingOrders:0,gmpay:{...base.gmpay,enabled:true,apiBase:"https://gm.example.test",pid:"1000",secretKey:"gm-secret-never-log",signatureAlgorithm:algorithm}};
   const legacy = {...gm,gmpay:{...gm.gmpay}};
   delete legacy.gmpay.signatureAlgorithm;
+  delete legacy.receiptNotifyEnabled;
+  delete legacy.channelErrorNotifyEnabled;
   await db.setSetting("paymentConfig",JSON.stringify(legacy));
   assert.equal((await admin.getConfig()).gmpay.signatureAlgorithm,"md5");
   const saved = await admin.updateConfig(gm);
@@ -97,6 +107,8 @@ for (const algorithm of ["md5", "hmac-sha256"] as const) test(`GM Pay ${algorith
   // Older clients omitting the new field must not reset a saved v2 selection.
   await admin.updateConfig({...legacy,gmpay:{...legacy.gmpay,secretKey:""}});
   assert.equal((await admin.getConfig()).gmpay.signatureAlgorithm,algorithm);
+  assert.equal((await admin.getConfig()).receiptNotifyEnabled,true);
+  assert.equal((await admin.getConfig()).channelErrorNotifyEnabled,true);
   assert.equal((await payment.getPaymentConfig()).gmpay.secretKey,gm.gmpay.secretKey);
   await assert.rejects(admin.updateConfig({...gm,gmpay:{...gm.gmpay,signatureAlgorithm:"auto-downgrade"}}));
   await assert.rejects(otherUser.updateConfig(gm));
@@ -151,6 +163,13 @@ for (const algorithm of ["md5", "hmac-sha256"] as const) test(`GM Pay ${algorith
   assert.equal((await post(valid)).status,200);
   assert.equal((await db.getPaymentOrderByOutTradeNo(order.outTradeNo)).status,"completed");
   assert.equal(await balance(),100);
+  for (let i=0;i<100 && !notices.some(n => n.text.includes("收款通知"));i++) {
+    await new Promise(resolve => setTimeout(resolve,10));
+  }
+  assert.equal(notices.filter(n => n.text.includes("收款通知")).length,1,JSON.stringify(notices));
+  assert.equal(notices.filter(n => n.text.includes("支付渠道异常")).length,1,JSON.stringify(notices));
+  assert.ok(notices.every(n => n.id==="121212" && n.text.includes(order.outTradeNo)));
+  assert.doesNotMatch(JSON.stringify(notices),/gm-secret|mock-token|TAddress/);
   const {getPanelLogs} = await import(moduleUrl("server/_core/panelLogger.ts"));
   assert.equal((await getPanelLogs()).some(log=>log.message.includes(gm.gmpay.secretKey)),false);
 `));

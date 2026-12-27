@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -260,7 +261,10 @@ var agentLogRetentionPrunedAt time.Time
 var agentLogMaintenanceOnce sync.Once
 var activeConfigPath string
 var runtimePanelURL atomic.Value
-var actionQueue = make(chan actionJob, actionQueueCapacity)
+
+// Only queue references to the jobs already allocated by actionIngress.
+// Keep the full burst capacity without reserving thousands of idle action structs.
+var actionQueue = make(chan *actionJob, actionQueueCapacity)
 var actionEpochMu sync.Mutex
 var latestActionIssuedAt = map[string]int64{}
 
@@ -295,7 +299,7 @@ var countingChainSignatures = map[string]string{}
 var countingChainCheckedAt = map[string]time.Time{}
 var countingChainRepairPending = map[string]bool{}
 var countingChainRepairCleanup = map[string]bool{}
-var countingChainRepairQueue = make(chan runningRule, actionQueueCapacity)
+var countingChainRepairQueue = make(chan *runningRule, actionQueueCapacity)
 var countingChainRepairWorkersOnce sync.Once
 var runtimeActionMu sync.Mutex
 var runtimeActionCache = map[string]runtimeActionState{}
@@ -2748,6 +2752,12 @@ type guardRule struct {
 }
 
 func main() {
+	// The Agent is idle for long periods between heartbeats. Let the Go GC
+	// reclaim startup and control-plane garbage earlier instead of holding a
+	// 100% heap-growth target. Explicit operator GOGC settings still win.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(25)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--plugin-bbr" {
 		if err := runBBRPlugin(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "BBR 管理失败："+err.Error())

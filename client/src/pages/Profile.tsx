@@ -1,3 +1,4 @@
+import { usePanelApp } from "@/lib/usePanelApp";
 import { getFormatLocale } from "@/i18n";
 import { t as translateText } from "@/i18n";
 import { useAuth } from "@/_core/hooks/useAuth";
@@ -68,7 +69,8 @@ function ProfileContent() {
   const [mobileUpdateInfo, setMobileUpdateInfo] = useState<MobileAppUpdateResult | null>(null);
 
   const isAdmin = user?.role === "admin";
-  const { data: discordStatus } = trpc.discord.status.useQuery(undefined, { enabled: !!user, refetchOnWindowFocus: true });
+  const messaging = usePanelApp("messaging");
+  const { data: discordStatus } = trpc.discord.status.useQuery(undefined, { enabled: messaging && !!user, refetchOnWindowFocus: true });
 
   const avatarQuotaQuery = trpc.users.avatarQuota.useQuery(undefined, {
     enabled: !!user,
@@ -79,7 +81,7 @@ function ProfileContent() {
   const allowAvatarUpload = isAdmin || avatarQuota?.userAvatarUploadEnabled === true;
   const canSaveAvatar = allowAvatarUpload || isBuiltinAvatarValue(avatarDraft);
   const { data: telegramStatus } = trpc.telegram.status.useQuery(undefined, {
-    enabled: !!user,
+    enabled: messaging && !!user,
     refetchInterval: (query) => {
       const status = query.state.data;
       if (!status || status.bound) return false;
@@ -529,7 +531,7 @@ function ProfileContent() {
 
       <div className="grid gap-4 xl:grid-cols-2">
         <GoogleAccountCard />
-        {discordStatus?.selected ? <DiscordAccountCard showAnnouncementPreference={false} /> : (
+        {messaging && (discordStatus?.selected ? <DiscordAccountCard showAnnouncementPreference={false} /> : (
         <Card className="border-border/50 bg-card/70">
           <CardHeader className="gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div>
@@ -615,7 +617,7 @@ function ProfileContent() {
           </CardContent>
         </Card>
 
-        )}
+        ))}
         <NotificationPreferencesCard />
         <AnimationPreferencesCard />
         <Card className="border-border/50 bg-card/70">

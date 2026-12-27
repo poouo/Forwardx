@@ -10,7 +10,7 @@ const pages = {
   Home: ["仪表盘", LayoutDashboard], Hosts: ["主机管理", Server], Tunnels: ["链路管理", Route], Rules: ["转发规则", ArrowRightLeft],
   Profile: ["个人资料", UserRound], Operations: ["运维看板", LayoutDashboard], Payments: ["支付对接", CreditCard], Billing: ["账单与兑换", WalletCards],
   Plans: ["套餐管理", Package], Users: ["用户管理", Users], LookingGlass: ["网络测试", Globe2], Settings: ["系统设置", Settings],
-  Plugins: ["插件管理", Puzzle], Store: ["商店", ShoppingBag], Subscriptions: ["我的订阅", Package], Wallet: ["账单中心", ReceiptText],
+  Apps: ["应用中心", Puzzle], Plugins: ["插件管理", Puzzle], Store: ["商店", ShoppingBag], Subscriptions: ["我的订阅", Package], Wallet: ["账单中心", ReceiptText],
   Announcements: ["公告", Megaphone], SupportTickets: ["工单支持", LifeBuoy], Affiliates: ["推广返佣", Handshake],
   ForwardGroups: ["转发组", Route], TrafficBilling: ["按量计费", ReceiptText], EmailSettings: ["邮件设置", Settings], CustomSidebarPage: ["自定义页面", Globe2],
 } as const;

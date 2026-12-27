@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { gunzip } from "node:zlib";
 import { promisify } from "node:util";
-import { Header, IPv4, IPv6, newWithBuffer, type Searcher } from "ip2region.js";
+import type { Searcher } from "ip2region.js";
 import { chinaProvince } from "../shared/operations";
 import { executeRaw, queryRaw, getDatabaseKind } from "./dbRuntime";
 import { quoteIdentifier as q } from "./dbCompat";
@@ -29,10 +29,15 @@ export function sourceGeoPublicAddress(address: string) {
   return family === 4 ? !blocked.check(ip,"ipv4") : family === 6 && globalV6.check(ip,"ipv6") && !blocked.check(ip,"ipv6");
 }
 
+declare const __PACKAGED_APPS__: boolean;
 async function loadSearcher(family: 4 | 6) {
   const directory = process.env.FORWARDX_SOURCE_GEO_DIR || path.resolve(process.cwd(), process.env.NODE_ENV === "production" ? "dist/geo" : "server/assets/ip2region");
-  const content = await decompress(await readFile(path.join(directory, `ip2region_v${family}.xdb.gz`)), { maxOutputLength: assets[family].bytes });
+  const compressed = typeof __PACKAGED_APPS__ !== "undefined" && __PACKAGED_APPS__ && !process.env.FORWARDX_SOURCE_GEO_DIR
+    ? await (await import("./appPackages")).readOperationsGeo(family)
+    : await readFile(path.join(directory, `ip2region_v${family}.xdb.gz`));
+  const content = await decompress(compressed, { maxOutputLength: assets[family].bytes });
   if (content.length !== assets[family].bytes || createHash("sha256").update(content).digest("hex") !== assets[family].hash) throw new Error("source geo data integrity check failed");
+  const { Header, IPv4, IPv6, newWithBuffer } = await import("ip2region.js");
   const header = new Header(content.subarray(0,256));
   if (header.version !== 3 || header.ipVersion !== family || header.runtimePtrBytes !== 4 || header.endIndexPtr >= content.length) throw new Error("unsupported source geo data format");
   console.info(`[OperationsGeo] offline IPv${family} database ready version=${SOURCE_GEO_VERSION}`);

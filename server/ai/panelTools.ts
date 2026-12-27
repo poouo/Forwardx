@@ -228,7 +228,7 @@ async function callerFor(actorId: number) {
   const db = await import("../db");
   const user = await db.getUserById(actorId);
   if (!user || user.accountEnabled === false) throw new Error("当前账户不存在或已停用");
-  const { appRouter } = await import("../routers");
+  const appRouter = await (await import("../activeRouter")).getActiveRouter();
   const ctx = {
     user, authSession: null, authFailureReason: null,
     req: { headers: { "x-request-id": `ai:${actorId}` }, socket: {}, protocol: "https", get: () => undefined },
@@ -338,7 +338,7 @@ function webCall(call: PanelCall) {
   return { route: s ? s.route || "system.updateSettings" : def.route!, input: s ? nested(s.path, call.input.value) : call.input };
 }
 async function validateWebInput(call: { route: string; input: Record<string, unknown> }) {
-  const { appRouter } = await import("../routers");
+  const appRouter = await (await import("../activeRouter")).getActiveRouter();
   const procedure = (appRouter._def.procedures as any)[call.route];
   if (!procedure) throw new Error("业务工具未注册");
   let input: any = call.input;

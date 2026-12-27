@@ -90,6 +90,7 @@ import { copyTextToClipboard } from "@/lib/clipboard";
 import { AvatarPicker } from "@/components/AvatarPicker";
 import { isBuiltinAvatarValue } from "@shared/avatar";
 import { UserAvatar } from "@/components/UserAvatar";
+import { appForPath, type AppId } from "@shared/panelApps";
 import { getSidebarMenuLabel, isSidebarMenuVisible, normalizeSidebarMenuSettings, type SidebarMenuKey } from "@shared/sidebarMenu";
 import { DEVELOPER_ANNOUNCEMENT_INTERVAL_MS } from "@shared/developerAnnouncements";
 import { ADMIN_VISIT_CHECK_INTERVAL_MS } from "@shared/visitChecks";
@@ -130,6 +131,7 @@ const adminMenuItems: SidebarNavItem[] = [
   { icon: Package, label: translateText("套餐管理"), path: "/plans", menuKey: "plans" },
   { icon: Users, label: translateText("用户管理"), path: "/users", menuKey: "users" },
   lookingGlassMenuItem,
+  { icon: Puzzle, label: translateText("应用中心"), path: "/apps" },
   { icon: Settings, label: translateText("系统设置"), path: "/settings", menuKey: "settings" },
 ];
 
@@ -414,13 +416,14 @@ function DashboardLayoutContent({
     retry: false,
     staleTime: ADMIN_VISIT_CHECK_INTERVAL_MS,
   });
+  const hasApp = (id: AppId) => !!publicInfo && (publicInfo.enabledApps?.includes(id) ?? true);
   const { data: storeStatus, isFetched: storeStatusFetched } = trpc.plans.storeStatus.useQuery(undefined, {
-    enabled: !!user && !isAdmin,
+    enabled: !!user && !isAdmin && hasApp("commerce"),
     refetchOnWindowFocus: false,
     retry: false,
   });
   const { data: popupAnnouncement } = trpc.announcements.popup.useQuery(undefined, {
-    enabled: !!user,
+    enabled: !!user && hasApp("announcements"),
     refetchOnWindowFocus: true,
     refetchInterval: 30_000,
     retry: false,
@@ -443,7 +446,7 @@ function DashboardLayoutContent({
     }
   }, [location, isAdmin, user?.id, pageVisible, deferBackgroundQueries, updateAutoCheckReady, updateAutoCheckEnabled, utils]);
   const { data: telegramStatus } = trpc.telegram.status.useQuery(undefined, {
-    enabled: !!user,
+    enabled: !!user && hasApp("messaging"),
     refetchInterval: (query) => {
       const status = query.state.data;
       if (!status || status.bound) return false;
@@ -453,18 +456,18 @@ function DashboardLayoutContent({
     refetchOnWindowFocus: false,
     retry: false,
   });
-  const { data: discordStatus } = trpc.discord.status.useQuery(undefined, { enabled: !!user, refetchOnWindowFocus: true });
+  const { data: discordStatus } = trpc.discord.status.useQuery(undefined, { enabled: !!user && hasApp("messaging"), refetchOnWindowFocus: true });
   const sidebarMenuSettings = useMemo(
     () => normalizeSidebarMenuSettings(publicInfo?.sidebarMenu),
     [publicInfo?.sidebarMenu]
   );
   const { data: ticketStatus } = trpc.supportTickets.status.useQuery(undefined, {
-    enabled: !!user && sidebarMenuSettings.tickets,
+    enabled: !!user && hasApp("tickets") && sidebarMenuSettings.tickets,
     refetchInterval: 60000,
     refetchOnWindowFocus: true,
   });
   const { data: ticketSummary } = trpc.supportTickets.summary.useQuery(undefined, {
-    enabled: !!user && sidebarMenuSettings.tickets && ticketStatus?.enabled === true,
+    enabled: !!user && hasApp("tickets") && sidebarMenuSettings.tickets && ticketStatus?.enabled === true,
     refetchInterval: 60000,
     refetchOnWindowFocus: true,
     retry: false,
@@ -1102,6 +1105,8 @@ function DashboardLayoutContent({
 
   const hiddenNormalUserMainPaths = ["/hosts", "/tunnels"];
   const isSidebarNavItemVisible = (item: SidebarNavItem) => {
+    const required = appForPath(item.path);
+    if (required && !hasApp(required)) return false;
     if (item.menuKey === "plugins" && publicInfo?.pluginsEnabled !== true) return false;
     return isSidebarMenuVisible(sidebarMenuSettings, item.menuKey);
   };
@@ -1111,7 +1116,7 @@ function DashboardLayoutContent({
       ? mainMenuItems
       : mainMenuItems.filter((item) => !hiddenNormalUserMainPaths.includes(item.path))
   );
-  const canShowNetworkTest = (isAdmin || publicInfo?.lookingGlassUserEnabled === true) && sidebarMenuSettings.lookingGlass !== false;
+  const canShowNetworkTest = hasApp("lookingGlass") && (isAdmin || publicInfo?.lookingGlassUserEnabled === true) && sidebarMenuSettings.lookingGlass !== false;
   const userStoreMenuItems = !isAdmin
     ? [
         { icon: Package, label: translateText("我的订阅"), path: "/subscriptions" },
@@ -1166,7 +1171,7 @@ function DashboardLayoutContent({
   const [cachedSidebar] = useState(() => readSidebarPresentation(`${user?.id}:${user?.role}`));
   const sidebarReady = publicInfoFetched && customSidebarFetched
     && (!isAdmin || publicInfo?.pluginsEnabled !== true || pluginSidebarFetched)
-    && (isAdmin || storeStatusFetched);
+    && (isAdmin || !hasApp("commerce") || storeStatusFetched);
   const pendingSidebar = !sidebarReady && cachedSidebar.length > 0 ? cachedSidebar : null;
   const sidebarPresentationJson = JSON.stringify([
     { label: translateText("主菜单"), items: primaryMenuItems },
@@ -1571,14 +1576,14 @@ function DashboardLayoutContent({
                 <UserRound />
                 <span>{translateText("个人资料")}</span>
               </DropdownMenuItem>
-              <DropdownMenuItem
+              {hasApp("messaging") && <DropdownMenuItem
                 onClick={() => { setAccountMenuOpen(false); openTelegramDialog(); }}
                 disabled={!discordStatus || createTelegramBindMutation.isPending}
                 className="cursor-pointer"
               >
                 <Send />
                 <span>{discordStatus?.selected ? translateText("Discord 绑定") : translateText("Telegram 绑定")}</span>
-              </DropdownMenuItem>
+              </DropdownMenuItem>}
               {!mobileAuth.isNative && isAdmin && (
                 <DropdownMenuItem
                   onClick={openPanelUpdateFromAccountMenu}

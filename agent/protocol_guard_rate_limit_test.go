@@ -318,7 +318,7 @@ func TestDuplicateGuardApplyWaitsForQueuedBackend(t *testing.T) {
 	if !ok {
 		t.Fatal("expected one queued backend apply")
 	}
-	finishActionJob(job)
+	finishActionJob(*job)
 	select {
 	case <-duplicate:
 	default:

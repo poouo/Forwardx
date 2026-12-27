@@ -228,7 +228,7 @@ export default function Login() {
     enabled: hasMobilePanelUrl, retry: false, staleTime: 60_000, refetchOnWindowFocus: false,
   });
   const registrationEnabled = (emailConfig?.registrationEnabled ?? publicInfo?.registrationEnabled) !== false;
-  const referralStatus = trpc.affiliates.registrationStatus.useQuery(undefined, { enabled: hasMobilePanelUrl && mode === "register", staleTime: 30_000 });
+  const referralStatus = trpc.affiliates.registrationStatus.useQuery(undefined, { enabled: !!publicInfo && publicInfo.enabledApps?.includes("affiliates") !== false && hasMobilePanelUrl && mode === "register", staleTime: 30_000 });
   const registrationCaptchaEnabled = emailConfig?.authCaptchaEnabled !== false;
   const siteTitle = publicInfo?.siteTitle?.trim() || "ForwardX";
   const reduceMotion = !useMotionEnabled();
@@ -434,7 +434,7 @@ export default function Login() {
       toast.error(error.message || translateText("Telegram 登录失败"));
     },
   });
-  const { data: discordLoginStatus } = trpc.discord.loginStatus.useQuery();
+  const { data: discordLoginStatus } = trpc.discord.loginStatus.useQuery(undefined, { enabled: !!publicInfo && publicInfo.enabledApps?.includes("messaging") !== false });
   const discordLoginTried = useRef("");
   const discordLoginMutation = trpc.discord.login.useMutation({
     onSuccess: (data) => {

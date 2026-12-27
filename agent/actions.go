@@ -196,12 +196,12 @@ func (b *actionIngressBuffer) push(job actionJob) (int, *actionJob) {
 	return b.items.Len(), replaced
 }
 
-func (b *actionIngressBuffer) pop() (actionJob, bool) {
+func (b *actionIngressBuffer) pop() (*actionJob, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	front := b.items.Front()
 	if front == nil {
-		return actionJob{}, false
+		return nil, false
 	}
 	item := b.items.Remove(front).(*actionIngressItem)
 	if item.key != "" {
@@ -210,7 +210,8 @@ func (b *actionIngressBuffer) pop() (actionJob, bool) {
 	if b.space != nil {
 		b.space.Signal()
 	}
-	return item.job, true
+	// Detaching from both indexes transfers exclusive ownership to the dispatcher.
+	return &item.job, true
 }
 
 func (b *actionIngressBuffer) len() int {
@@ -1223,7 +1224,7 @@ func actionDispatcherLoop() {
 			continue
 		}
 		if isOlderAction(job.action, false) {
-			finishActionJob(job)
+			finishActionJob(*job)
 			continue
 		}
 		actionQueue <- job
@@ -1434,7 +1435,8 @@ func actionWorkerScaler() {
 }
 
 func actionWorkerLoop(workerID int) {
-	for job := range actionQueue {
+	for queued := range actionQueue {
+		job := *queued
 		func() {
 			if !job.enqueuedAt.IsZero() {
 				waited := time.Since(job.enqueuedAt)

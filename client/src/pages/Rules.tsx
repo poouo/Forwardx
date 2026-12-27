@@ -1,3 +1,4 @@
+import { usePanelApp } from "@/lib/usePanelApp";
 import { RuleProxyField } from "@/components/ProxyProtocolFields";
 import { inheritedProxyVersion, proxyOverrideDisabledReason, proxyOverrideValue, type ProxyProtocolOverride } from "@shared/proxyProtocol";
 import {ForwardFamilyFields,supportsFamilies} from "@/components/ForwardFamilyFields";
@@ -1202,13 +1203,14 @@ function RulesContent() {
     staleTime: 60000,
     refetchOnWindowFocus: false,
   });
+  const commerce = usePanelApp("commerce");
   const { data: wallet, isLoading: walletLoading } = trpc.billing.me.useQuery(undefined, {
-    enabled: user?.role !== "admin" && secondaryQueriesReady,
+    enabled: commerce && user?.role !== "admin" && secondaryQueriesReady,
     staleTime: 30000,
     refetchOnWindowFocus: false,
   });
   const { data: trafficBilling, isLoading: trafficBillingLoading } = trpc.trafficBilling.status.useQuery(undefined, {
-    enabled: user?.role !== "admin" && secondaryQueriesReady,
+    enabled: commerce && user?.role !== "admin" && secondaryQueriesReady,
     staleTime: 30000,
     refetchOnWindowFocus: false,
   });

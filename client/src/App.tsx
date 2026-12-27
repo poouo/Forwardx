@@ -1,3 +1,4 @@
+import { appForPage } from "@shared/panelApps";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ConfirmDialogProvider } from "@/components/ui/confirm-dialog";
@@ -38,6 +39,7 @@ const HostsPage = pageComponent("Hosts");
 const LookingGlassPage = pageComponent("LookingGlass");
 const PaymentsPage = pageComponent("Payments");
 const PlansPage = pageComponent("Plans");
+const AppsPage = pageComponent("Apps");
 const PluginsPage = pageComponent("Plugins");
 const ProfilePage = pageComponent("Profile");
 const RulesPage = pageComponent("Rules");
@@ -109,6 +111,15 @@ function Router() {
   const { user, loading } = useAuth();
   useEffect(() => { if (!loading && !user) clearSidebarPresentation(); }, [loading, user]);
   const route = resolveClientRoute(location);
+  const required = route && appForPage(route.page);
+  const appInfo = trpc.system.publicInfo.useQuery(undefined, { enabled: !!required && !!user, staleTime: 30000 });
+  if (required && !loading && !user) return <Redirect to="/login" />;
+  if (required && user) {
+    if (appInfo.isLoading) return <RoutePagePlaceholder />;
+    if (!appInfo.data || appInfo.data.enabledApps?.includes(required) === false) {
+      return <Redirect to={user.role === "admin" ? "/apps" : "/"} />;
+    }
+  }
   if (route?.page === "Login" || (route?.page === "Home" && !user)) {
     return <PublicEntryRoute login={route.page === "Login"} authPending={loading} />;
   }
@@ -133,6 +144,7 @@ function Router() {
       <Route path="/plugins/sidebar/:pluginId">
         {(params) => <PluginsRoute sidebarPluginId={params.pluginId} />}
       </Route>
+      <Route path="/apps">{() => <AdminRoute component={AppsPage} />}</Route>
       <Route path="/plugins">{() => <PluginsRoute />}</Route>
       <Route path="/store">{routeComponent(StorePage)}</Route>
       <Route path="/subscriptions">{routeComponent(SubscriptionsPage)}</Route>

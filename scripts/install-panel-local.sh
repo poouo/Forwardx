@@ -738,6 +738,13 @@ download_panel_bundle() {
 
   echo "[INFO] Downloading panel bundle: $url"
   http_code="$(download_github_archive "$url" "$archive" "$version")"
+  if [ "$PANEL_BUNDLE_PREFIX" = "forwardx-lite-v" ] && [ -z "${FORWARDX_PANEL_BUNDLE_PREFIX:-}" ] &&
+      { [ "$http_code" = "404" ] || [ "$http_code" = "checksum-404" ]; }; then
+    # Older releases only have the compatibility archive.
+    PANEL_BUNDLE_PREFIX="forwardx-panel-v"
+    url="$(panel_bundle_url "$version")"
+    http_code="$(download_github_archive "$url" "$archive" "$version")"
+  fi
   if [ "$http_code" = "404" ]; then
     rm -rf "$tmp_dir"
     echo "[INFO] Panel bundle for v$version is not available yet."
@@ -816,6 +823,10 @@ install_panel() {
   local release_version
   require_root
   resolve_runtime_env
+  if [ -z "${FORWARDX_PANEL_BUNDLE_PREFIX:-}" ] && [ ! -e "$APP_DIR/dist" ] &&
+      [ ! -e "$APP_DIR/data" ] && [ ! -e "$APP_DIR/.env" ]; then
+    PANEL_BUNDLE_PREFIX="forwardx-lite-v"
+  fi
   read_install_port
   install_deps
   release_version="$(resolve_release_version)"

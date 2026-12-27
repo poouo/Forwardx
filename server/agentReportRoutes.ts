@@ -3,6 +3,7 @@ import { observeProbeHealth, validateIpSwitchClaim } from "./hostProbeHealth";
 import { matchesUrlProbeReport } from "./urlProbe";
 import { claimIpSwitchAgentTask, completeIpSwitchAgentTask } from "./agentIpSwitchTasks";
 import * as db from "./db";
+import { appEnabled } from "./panelApps";
 import { sourceAnalyticsEnabled, parseSourceObservations, recordOperationsTraffic, recordOperationsSources } from "./repositories/operationsRepository";
 import { reconcileRuleLimits, recordRuleQuotaTraffic } from "./ruleLimits";
 import { isHostMetricsWatching, pushAgentRefresh } from "./agentEvents";
@@ -779,7 +780,8 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
       return;
     }
     logHostId = Number((host as any).id || 0);
-    const analyticsEnabled = await sourceAnalyticsEnabled();
+    const operationsEnabled = await appEnabled("operations");
+    const analyticsEnabled = operationsEnabled && await sourceAnalyticsEnabled();
     const sourceSamples = analyticsEnabled && typeof req.body?.reportId === "string" ? parseSourceObservations(req.body?.sourceSamples) : [];
     const reportedRuleIds = sourceSamples.map(row => row.ruleId);
     logHostName = cleanTunnelSeriesLabel((host as any).name, "-");
@@ -1006,7 +1008,7 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
     }
 
     await db.insertTrafficStatsBatch(trafficBatch);
-    await recordOperationsTraffic(trafficBatch, contextsByRuleId, host);
+    if (operationsEnabled) await recordOperationsTraffic(trafficBatch, contextsByRuleId, host);
     if (analyticsEnabled && trafficReportId) await recordOperationsSources(host, sourceSamples, contextsByRuleId, entryHostsByTunnelId, req.body?.sourceStatus, req.body?.sourceSampledAt);
     await recordRuleQuotaTraffic(trafficBatch, contextsByRuleId);
     // Traffic can come from an old connection or a buffered report. It does

@@ -1,3 +1,4 @@
+import { appEnabled } from "./panelApps";
 import { Router } from "express";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -32,6 +33,7 @@ export function createBillingExportRouter(resolveContext = createContext) {
     try {
       const { user } = await resolveContext({ req, res, info: {} as never });
       if (!user || user.accountEnabled === false) { res.status(401).json({ error: "请先登录" }); return; }
+      if (!await appEnabled("commerce")) { res.sendStatus(404); return; }
       const parsed = querySchema.safeParse(req.query);
       if (!parsed.success) { res.status(400).json({ error: "导出参数无效" }); return; }
       const scope = { ...billingExportScope(user, parsed.data.userId), includeCancelledSubscriptions: parsed.data.includeCancelledSubscriptions };

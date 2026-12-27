@@ -45,7 +45,6 @@ func newManagedServiceBatcher(window time.Duration, maxBatch int, execute manage
 		maxBatch = 1
 	}
 	return &managedServiceBatcher{
-		queue:    make(chan managedServiceStartRequest, actionQueueCapacity),
 		window:   window,
 		maxBatch: maxBatch,
 		execute:  execute,
@@ -56,7 +55,10 @@ func (b *managedServiceBatcher) submit(name string, changed bool, signatureMatch
 	if b == nil || b.execute == nil {
 		return false
 	}
-	b.once.Do(func() { go b.loop() })
+	b.once.Do(func() {
+		b.queue = make(chan managedServiceStartRequest, actionQueueCapacity)
+		go b.loop()
+	})
 	result := make(chan bool, 1)
 	b.queue <- managedServiceStartRequest{
 		name:             name,

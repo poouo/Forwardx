@@ -21,6 +21,25 @@ export const AGENT_ASSET_NAME_SET = new Set<string>(AGENT_ASSET_NAMES);
 
 const serverDir = typeof __dirname !== "undefined" ? __dirname : path.dirname(fileURLToPath(import.meta.url));
 
+// Use only the manifest shipped next to the panel binaries. The writable
+// download cache must never supply the expected hash of its own contents.
+export function bundledAgentChecksums() {
+  const roots = new Set([path.resolve(process.cwd(), "dist/agent"), path.resolve(serverDir, "agent")]);
+  const hashes = new Map<string, string>();
+  for (const root of roots) {
+    const manifest = path.join(root, "SHA256SUMS");
+    try {
+      if (fs.statSync(manifest).size > 64 * 1024) continue;
+      for (const line of fs.readFileSync(manifest, "utf8").split(/\r?\n/)) {
+        const match = /^([a-fA-F0-9]{64})[ \t]+\*?([a-zA-Z0-9._-]+)$/.exec(line);
+        if (match && AGENT_ASSET_NAME_SET.has(match[2])) hashes.set(match[2], match[1].toLowerCase());
+      }
+      if (hashes.size) break;
+    } catch { /* Older and source-only installs may have no bundled manifest. */ }
+  }
+  return hashes;
+}
+
 function hasElfMagic(buffer: Uint8Array) {
   return buffer.length >= 4
     && buffer[0] === 0x7f

@@ -1,6 +1,6 @@
+import { appEnabled } from "./panelApps";
 import { startScheduler } from "./scheduler";
-import { startTelegramBot } from "./telegramBot";
-import { startDiscordBot } from "./discordBot";
+import { syncMessaging } from "./messagingRuntime";
 import { isDevPanelMode } from "./devPanel";
 import { seamlessBackgroundPaused } from "./seamlessMigrationState";
 import { startDashboardSummaryRefresh } from "./dashboardSummaryRefresh";
@@ -19,9 +19,8 @@ export function startBackgroundServices() {
   }
   backgroundServicesStarted = true;
   startScheduler();
-  startTelegramBot().catch((error) => {
-    console.warn(`[Telegram] Failed to start bot: ${error instanceof Error ? error.message : String(error)}`);
+  appEnabled("messaging").then(enabled => syncMessaging(enabled)).catch(error => {
+    console.warn("[Messaging] Bot startup failed", error instanceof Error ? error.message : "unknown error");
   });
-  startDiscordBot().catch((error) => console.warn(`[Discord] Failed to start bot: ${error instanceof Error ? error.message : "unknown error"}`));
   return true;
 }

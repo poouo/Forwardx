@@ -1,3 +1,4 @@
+import { usePanelApp } from "@/lib/usePanelApp";
 import { t as translateText } from "@/i18n";
 import DashboardLayout from "@/components/DashboardLayout";
 import PaymentCheckoutDialog from "@/components/PaymentCheckoutDialog";
@@ -42,6 +43,8 @@ import { toast } from "@/lib/localizedToast";
 
 type PaymentConfigForm = {
   enabled: boolean;
+  channelErrorNotifyEnabled: boolean;
+  receiptNotifyEnabled: boolean;
   productName: string;
   minAmount: number;
   maxAmount: number;
@@ -125,6 +128,8 @@ const PAYMENT_TAB_STORAGE_KEY = "forwardx.payments.tab";
 
 const emptyForm: PaymentConfigForm = {
   enabled: false,
+  channelErrorNotifyEnabled: false,
+  receiptNotifyEnabled: false,
   productName: "ForwardX 充值",
   minAmount: 1,
   maxAmount: 0,
@@ -276,7 +281,53 @@ function CallbackItem({ label, value }: { label: string; value: string }) {
   );
 }
 
+function ChannelFees({ tab, form, setForm }: {
+  tab: PaymentTab;
+  form: PaymentConfigForm;
+  setForm: React.Dispatch<React.SetStateAction<PaymentConfigForm>>;
+}) {
+  const channels = ([
+    ["alipay", translateText("支付宝"), form.routes.alipay],
+    ["wxpay", translateText("微信支付"), form.routes.wxpay],
+    ["stripe", "Stripe", "stripe"],
+    ["paypal", "PayPal", "paypal"],
+    ["usdt", "USDT", "gmpay"],
+  ] as const).filter(([, , owner]) => owner === tab);
+  if (!channels.length) return null;
+  return (
+    <Card className="mt-4">
+      <CardHeader>
+        <CardTitle>{translateText("支付通道费用")}</CardTitle>
+        <CardDescription>{translateText("开启后，用户支付时会在商品金额上加收对应通道费用。费率单位为百分比，固定费用单位为分。")}</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {channels.map(([key, label]) => {
+          const fee = form.fees[key];
+          return (
+            <div key={key} className="grid gap-3 rounded-lg border bg-background/70 p-3 md:grid-cols-[minmax(0,1fr)_auto_160px_160px] md:items-center">
+              <div>
+                <div className="font-medium">{label}</div>
+                <div className="text-xs text-muted-foreground">{key === "paypal"
+                  ? translateText("固定费用按 PayPal 收款币种计算")
+                  : translateText("用户侧选择此方式时生效")}</div>
+              </div>
+              <Switch checked={fee.enabled} onCheckedChange={(enabled) => setForm((prev) => ({ ...prev, fees: { ...prev.fees, [key]: { ...prev.fees[key], enabled } } }))} aria-label={translateText("启用 {0} 通道费用", [label])} />
+              <Field label={translateText("费率 (%)")}>
+                <Input type="number" min={0} max={100} step="0.01" value={fee.rateBps / 100} onChange={(event) => setForm((prev) => ({ ...prev, fees: { ...prev.fees, [key]: { ...prev.fees[key], rateBps: Math.round(Number(event.target.value || 0) * 100) } } }))} />
+              </Field>
+              <Field label={translateText("固定费用（分）")}>
+                <Input type="number" min={0} step="1" value={fee.fixedCents} onChange={(event) => setForm((prev) => ({ ...prev, fees: { ...prev.fees, [key]: { ...prev.fees[key], fixedCents: Math.round(Number(event.target.value || 0)) } } }))} />
+              </Field>
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function Payments() {
+  const messaging = usePanelApp("messaging");
   const utils = trpc.useUtils();
   const { data: config, isLoading } = trpc.payment.getConfig.useQuery(undefined, { placeholderData: (previousData) => previousData });
   const { data: stats, isLoading: statsLoading } = trpc.payment.stats.useQuery(undefined, { refetchInterval: 30_000, placeholderData: (previousData) => previousData });
@@ -299,6 +350,8 @@ export default function Payments() {
     if (!config) return;
     setForm({
       enabled: config.enabled,
+      channelErrorNotifyEnabled: config.channelErrorNotifyEnabled ?? false,
+      receiptNotifyEnabled: config.receiptNotifyEnabled ?? false,
       productName: config.productName,
       minAmount: config.minAmount,
       maxAmount: config.maxAmount,
@@ -543,36 +596,24 @@ export default function Payments() {
             </Card>
             <Card className="mt-4">
               <CardHeader>
-                <CardTitle>{translateText("支付通道费用")}</CardTitle>
-                <CardDescription>{translateText("开启后，用户支付时会在商品金额上加收对应通道费用。费率单位为百分比，固定费用单位为分。")}</CardDescription>
+                <CardTitle>{translateText("支付通知")}</CardTitle>
+                <CardDescription>{translateText("适用于所有支付渠道，发送给已绑定当前通知渠道的管理员。")}</CardDescription>
               </CardHeader>
-              <CardContent className="space-y-3">
+              <CardContent className="space-y-4">
                 {([
-                  ["alipay", translateText("支付宝")],
-                  ["wxpay", translateText("微信支付")],
-                  ["stripe", "Stripe"],
-                  ["paypal", "PayPal"],
-                  ["usdt", "USDT"],
-                ] as const).map(([key, label]) => {
-                  const fee = form.fees[key];
-                  return (
-                    <div key={key} className="grid gap-3 rounded-lg border bg-background/70 p-3 md:grid-cols-[minmax(0,1fr)_auto_160px_160px] md:items-center">
-                      <div>
-                        <div className="font-medium">{label}</div>
-                        <div className="text-xs text-muted-foreground">{key === "paypal"
-                          ? translateText("固定费用按 PayPal 收款币种计算")
-                          : translateText("用户侧选择此方式时生效")}</div>
-                      </div>
-                      <Switch checked={fee.enabled} onCheckedChange={(enabled) => setForm((prev) => ({ ...prev, fees: { ...prev.fees, [key]: { ...prev.fees[key], enabled } } }))} aria-label={translateText("启用 {0} 通道费用", [label])} />
-                      <Field label={translateText("费率 (%)")}>
-                        <Input type="number" min={0} max={100} step="0.01" value={fee.rateBps / 100} onChange={(event) => setForm((prev) => ({ ...prev, fees: { ...prev.fees, [key]: { ...prev.fees[key], rateBps: Math.round(Number(event.target.value || 0) * 100) } } }))} />
-                      </Field>
-                      <Field label={translateText("固定费用（分）")}>
-                        <Input type="number" min={0} step="1" value={fee.fixedCents} onChange={(event) => setForm((prev) => ({ ...prev, fees: { ...prev.fees, [key]: { ...prev.fees[key], fixedCents: Math.round(Number(event.target.value || 0)) } } }))} />
-                      </Field>
+                  ["channelErrorNotifyEnabled", translateText("渠道异常通知"), translateText("支付配置、下单、查单、付款校验或入账出现异常时通知。")],
+                  ["receiptNotifyEnabled", translateText("收款通知"), translateText("充值或套餐订单成功入账后通知，不含测试订单。")],
+                ] as const).map(([key, label, description]) => (
+                  <div key={key} className="flex items-center justify-between gap-4">
+                    <div>
+                      <Label htmlFor={key}>{label}</Label>
+                      <p className="mt-1 text-xs text-muted-foreground">{description}</p>
                     </div>
-                  );
-                })}
+                    <Switch id={key} checked={form[key]} disabled={isLoading || updateConfig.isPending}
+                      onCheckedChange={checked => setForm(prev => ({ ...prev, [key]: checked }))} />
+                  </div>
+                ))}
+                {!messaging && <p className="text-sm text-muted-foreground">{translateText("请先在应用中心启用「通知与 AI 助手」，并配置通知渠道。")}</p>}
               </CardContent>
             </Card>
           </TabsContent>
@@ -621,6 +662,7 @@ export default function Payments() {
                 </div>
               </CardContent>
             </Card>
+            <ChannelFees tab="easypay" form={form} setForm={setForm} />
           </TabsContent>
 
           <TabsContent value="alipay" className="mt-4">
@@ -666,6 +708,7 @@ export default function Payments() {
                 </div>
               </CardContent>
             </Card>
+            <ChannelFees tab="alipay" form={form} setForm={setForm} />
           </TabsContent>
 
           <TabsContent value="wxpay" className="mt-4">
@@ -725,6 +768,7 @@ export default function Payments() {
                 </div>
               </CardContent>
             </Card>
+            <ChannelFees tab="wxpay" form={form} setForm={setForm} />
           </TabsContent>
 
           <TabsContent value="stripe" className="mt-4">
@@ -758,6 +802,7 @@ export default function Payments() {
                 </div>
               </CardContent>
             </Card>
+            <ChannelFees tab="stripe" form={form} setForm={setForm} />
           </TabsContent>
 
           <TabsContent value="paypal" className="mt-4">
@@ -806,6 +851,7 @@ export default function Payments() {
                 </div>
               </CardContent>
             </Card>
+            <ChannelFees tab="paypal" form={form} setForm={setForm} />
           </TabsContent>
 
           <TabsContent value="gmpay" className="mt-4">
@@ -902,6 +948,7 @@ export default function Payments() {
                 </div>
               </CardContent>
             </Card>
+            <ChannelFees tab="gmpay" form={form} setForm={setForm} />
           </TabsContent>
 
           <TabsContent value="test" className="mt-4">

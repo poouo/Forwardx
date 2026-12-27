@@ -1,3 +1,4 @@
+import { serveAppAssets } from "./appPackages";
 import "dotenv/config";
 import express from "express";
 import { registerGoogleAuthRoutes } from "./googleAuthRoutes";
@@ -8,10 +9,10 @@ import net from "net";
 import path from "path";
 import { fileURLToPath } from "url";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
-import { appRouter } from "./routers";
+import { getActiveRouter } from "./activeRouter";
 import { createContext } from "./_core/context";
 import { agentRouter } from "./agentRoutes";
-import { paymentCallbackRouter } from "./payment";
+import { paymentCallbackRouter } from "./paymentCore";
 import { telegramWebhookRouter } from "./telegramWebhookRoutes";
 import { migrationRouter } from "./migration";
 import { initDatabase } from "./db";
@@ -66,6 +67,7 @@ async function findAvailablePort(startPort = 9810, host?: string): Promise<numbe
 
 function serveStatic(app: express.Express) {
   const clientDist = path.resolve(serverDir, "../client/dist");
+  serveAppAssets(app);
   serveClient(app, clientDist);
 }
 
@@ -161,13 +163,20 @@ async function startServer() {
   app.use(authCapRouter);
   app.use(agentRouter);
   app.use(migrationRouter);
+  const handlers = new WeakMap<Awaited<ReturnType<typeof getActiveRouter>>, express.RequestHandler>();
   app.use(
     "/api/trpc",
     observeHostMetricsHttp,
-    createExpressMiddleware({
-      router: appRouter,
-      createContext,
-    }),
+    (req, res, next) => {
+      getActiveRouter().then(router => {
+        let handler = handlers.get(router);
+        if (!handler) {
+          handler = createExpressMiddleware({ router, createContext });
+          handlers.set(router, handler);
+        }
+        return handler(req, res, next);
+      }).catch(next);
+    },
   );
   app.use(databaseRequestErrorHandler);
   serveStatic(app);

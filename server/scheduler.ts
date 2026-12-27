@@ -1,3 +1,4 @@
+import { appEnabled, needsCommerceMaintenance } from "./panelApps";
 import * as db from "./db";
 import { LATENCY_HISTORY_HOURS } from "../shared/latencyHistory";
 import { pushAgentRefresh } from "./agentEvents";
@@ -29,8 +30,7 @@ import { reconcileIpSwitchAddresses } from "./hostIpSwitchObservation";
 import { reconcileHostDdnsRecords } from "./hostDdns";
 import { createNonOverlappingScheduledTask as createScheduledTask } from "./scheduledTask";
 import { databaseHealth } from "./databaseHealthState";
-import { runOperationsDailyReport } from "./operationsDailyReport";
-import { runScheduledAnnouncementPublishing } from "./announcementPublishing";
+import { runAppTask } from "./appPackages";
 import {
   SELF_TEST_TIMEOUT_SECONDS,
   selfTestTimeoutSeconds,
@@ -38,7 +38,7 @@ import {
   startSelfTestSweepTimer,
 } from "./selfTestTiming";
 import { BILLING_TIME_ZONE, billingCalendarDayKey, billingMonthlyBoundary, billingStartOfCalendarDay } from "@shared/billingTime";
-import { expireStalePendingOrders, recoverStaleProcessingPaymentOrders, reconcilePendingPaymentOrders } from "./payment";
+import { expireStalePendingOrders, recoverStaleProcessingPaymentOrders, reconcilePendingPaymentOrders } from "./paymentCore";
 import { settleAffiliateCommissions } from "./repositories/affiliateRepository";
 
 type TimedOutForwardTest = {
@@ -633,7 +633,7 @@ export function startScheduler() {
     await runMonthlyTrafficReset();
   });
   const subscriptionExpirationCheck = createNonOverlappingScheduledTask("subscription expiration and auto-renewal", async () => {
-    await runSubscriptionExpirationCheck();
+    if (await needsCommerceMaintenance()) await runSubscriptionExpirationCheck();
   });
   const expirationCheck = createNonOverlappingScheduledTask("account expiration", async () => {
     await runExpirationCheck();
@@ -676,19 +676,20 @@ export function startScheduler() {
   });
   const reminderSweep = createNonOverlappingScheduledTask("email and bot reminders", async () => {
     await runEmailReminders();
-    await runTelegramReminders();
+    if (await appEnabled("messaging")) await runTelegramReminders();
   }, { slowTaskMs: 15_000 });
   const databasePoolSizing = createNonOverlappingScheduledTask("database pool sizing", async () => {
     await db.refreshDatabasePoolSettings();
   });
   const paymentMaintenance = createNonOverlappingScheduledTask("payment order maintenance", async () => {
+    if (!await needsCommerceMaintenance()) return;
     await expireStalePendingOrders();
     await reconcilePendingPaymentOrders();
     await recoverStaleProcessingPaymentOrders();
     await settleAffiliateCommissions();
   });
-  const operationsDailyReport = createNonOverlappingScheduledTask("operations daily report", runOperationsDailyReport, { slowTaskMs: 15_000 });
-  const announcementPublishing = createNonOverlappingScheduledTask("announcement publishing", runScheduledAnnouncementPublishing);
+  const operationsDailyReport = createNonOverlappingScheduledTask("operations daily report", async () => { if (await appEnabled("operations")) await runAppTask("operations"); }, { slowTaskMs: 15_000 });
+  const announcementPublishing = createNonOverlappingScheduledTask("announcement publishing", async () => { if (await appEnabled("announcements")) await runAppTask("announcements"); });
 
   const repeatAfter = (task: () => Promise<boolean>, intervalMs: number, delayMs: number) => {
     const startTimer = setTimeout(() => {

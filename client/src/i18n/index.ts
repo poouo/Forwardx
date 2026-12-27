@@ -1,4 +1,4 @@
-import english from "./en.json";
+let english: Record<string, string> = {};
 import { interpolate, LANGUAGE_STORAGE_KEY, parseLanguagePreference, resolveLanguage, type Language, type LanguagePreference } from "./language";
 
 export { LANGUAGE_STORAGE_KEY, type Language, type LanguagePreference } from "./language";
@@ -62,6 +62,12 @@ export async function initializeLanguage(panelBase = "") {
     } catch { /* locale detection must not make the panel unavailable */ }
   }
   if (version !== initializationVersion) return;
-  language = preference === "auto" && setupLanguage ? setupLanguage : resolveLanguage(preference, getBrowserLanguages(), country);
+  const next = preference === "auto" && setupLanguage ? setupLanguage : resolveLanguage(preference, getBrowserLanguages(), country);
+  if (next === "en") {
+    try { english = (await import("./en.json")).default; }
+    catch { /* Keep source labels available if the locale chunk cannot load. */ }
+  }
+  if (version !== initializationVersion) return;
+  language = next;
   if (typeof document !== "undefined") document.documentElement.lang = language;
 }

@@ -1069,6 +1069,14 @@ func TestClearingRemovedProcessConnectionCounterDoesNotRetainStalePorts(t *testi
 	}
 }
 
+func parseConntrackFlowSnapshot(raw string, protocolsByPort map[string]map[string]bool) map[string]map[string]struct{} {
+	snapshot, err := scanConntrackFlows(strings.NewReader(raw), protocolsByPort)
+	if err != nil {
+		panic(err)
+	}
+	return snapshot
+}
+
 func TestConntrackFlowSnapshotFiltersRuleProtocol(t *testing.T) {
 	raw := strings.Join([]string{
 		"ipv4 2 tcp 6 30 ESTABLISHED src=198.51.100.10 dst=192.0.2.20 sport=51000 dport=22022 packets=1 bytes=60 src=192.0.2.20 dst=198.51.100.10 sport=22022 dport=51000 packets=1 bytes=60",
@@ -1261,7 +1269,7 @@ func TestPartialNftLayoutQueuesNonDestructiveRepairWithoutAdvancingBaseline(t *t
 	}
 
 	queued := <-countingChainRepairQueue
-	finishCountingChainRepair(queued, true)
+	finishCountingChainRepair(*queued, true)
 	completeDiagnostics := diagnostics
 	completeDiagnostics.nftProcessMarkers["22009:udp:out"] = true
 	if stillMissing := repairMissingCountingLayouts([]localRuleState{{

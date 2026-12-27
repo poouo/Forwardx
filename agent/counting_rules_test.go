@@ -535,7 +535,7 @@ func TestCountingRepairCacheDoesNotQueueAnUnchangedRule(t *testing.T) {
 	countingChainSignatures = map[string]string{key: countingChainRuleSignature(rule)}
 	countingChainCheckedAt = map[string]time.Time{key: time.Now()}
 	countingChainRepairPending = map[string]bool{}
-	countingChainRepairQueue = make(chan runningRule, 1)
+	countingChainRepairQueue = make(chan *runningRule, 1)
 	countingChainMu.Unlock()
 	t.Cleanup(func() {
 		countingChainMu.Lock()

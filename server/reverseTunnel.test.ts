@@ -94,6 +94,17 @@ const heartbeat = (id: number, services: any[] = [], agentVersion = AGENT_VERSIO
 const wireGuardPlan = (body: any) => [...(body.desiredState?.actions || []), ...(body.actions || [])]
   .find((action) => Number(action.wireGuard?.tunnelId) === v2TunnelId)?.wireGuard;
 
+function assertWireGuardExit(body: any, tunnelId: number, probePort: number) {
+  assert.ok(probePort > 0);
+  const actions = [...(body.desiredState?.actions || []), ...(body.actions || [])];
+  const exit = actions.find(action => action.op === "apply" && action.fxp?.tunnelId === tunnelId);
+  assert.ok(exit, "WireGuard peer configuration alone does not start the probed FXP exit");
+  assert.equal(exit.forwardType, "forwardx-tunnel");
+  assert.equal(exit.fxp.role, "exit");
+  assert.equal(exit.fxp.transportVersion, "v2");
+  assert.equal(exit.fxp.listenPort, probePort);
+}
+
 test("reverse allocation uses the entry's policy and keeps exit listeners private", async () => {
   const admin = tunnels.createCaller(context(1, "admin"));
   const ordinary = tunnels.createCaller(context(2, "user"));
@@ -133,6 +144,7 @@ test("reverse V2 heartbeat assigns the public endpoint and keepalive to the exit
   assert.equal(exitPlan.peers[0].persistentKeepalive, 25);
   const probe = entry.tunnelProbes.find((item: any) => item.tunnelId === v2TunnelId);
   assert.equal(probe.wireGuardPeerId, "22");
+  assertWireGuardExit(exit, v2TunnelId, probe.targetPort);
   assert.equal(exit.tunnelProbes.some((item: any) => item.tunnelId === v2TunnelId), false);
 
   const report = (hostId: number, input: any) => agentPost(hostId, "tcping", { tunnels: [{ ...probe, ...input }] });
@@ -164,8 +176,12 @@ test("an existing V2 tunnel switches packet formats after every Agent supports F
   await heartbeat(22, [], AGENT_FORWARDX_WG_VARIANT_VERSION);
   await admin.update({ id: v2TunnelId, wireguardVariant: "forwardxwg" });
   assert.equal((await db.getTunnelById(v2TunnelId))?.wireguardVariant, "forwardxwg");
-  const entryPlan = wireGuardPlan(await heartbeat(11, [], AGENT_FORWARDX_WG_VARIANT_VERSION));
-  const exitPlan = wireGuardPlan(await heartbeat(22, [], AGENT_FORWARDX_WG_VARIANT_VERSION));
+  const entry = await heartbeat(11, [], AGENT_FORWARDX_WG_VARIANT_VERSION);
+  const entryPlan = wireGuardPlan(entry);
+  const exit = await heartbeat(22, [], AGENT_FORWARDX_WG_VARIANT_VERSION);
+  const exitPlan = wireGuardPlan(exit);
+  const probe = entry.tunnelProbes.find((item: any) => item.tunnelId === v2TunnelId);
+  assertWireGuardExit(exit, v2TunnelId, probe.targetPort);
   assert.equal(entryPlan.forwardxWGHeaders.length, 4);
   assert.deepEqual(exitPlan.forwardxWGHeaders, entryPlan.forwardxWGHeaders);
   assert.equal(entryPlan.listenPort, initial?.reverseListenPort);
@@ -271,7 +287,9 @@ test("reverse ForwardX V1, V3, and UDP-optimized V2 deliver entry and exit rule 
       targetIp: "192.0.2.80", targetPort: 8080,
     });
     const entryPlan = collect(await heartbeat(11)).find((action: any) => action.fxp?.tunnelId === created.id)?.fxp;
-    const exitPlan = collect(await heartbeat(22)).find((action: any) => action.fxp?.tunnelId === created.id)?.fxp;
+    const exitActions = collect(await heartbeat(22)).filter((action: any) => action.fxp?.tunnelId === created.id);
+    assert.ok(!exitActions.some(action => action.fxp.role === "exit"), "reverse control must not start a regular FXP exit");
+    const exitPlan = exitActions[0]?.fxp;
     assert.ok(entryPlan, `missing ${version} reverse entry plan`);
     assert.ok(exitPlan, `missing ${version} reverse exit plan`);
     assert.equal(entryPlan.role, "reverse-entry-group");
@@ -298,6 +316,9 @@ test("NAT traversal persists separately and keeps reverse listener and access ch
   const created = await admin.create(input);
   const id = created.id;
   assert.equal((await admin.getById({ id }))?.connectionDirection, "nat");
+  const probe = (await heartbeat(33)).tunnelProbes.find((item: any) => item.tunnelId === id);
+  assert.equal(probe.wireGuardPeerId, "44");
+  assertWireGuardExit(await heartbeat(44), id, probe.targetPort);
   assert.equal(await db.isPortUsedOnHost(33, created.reverseListenPort), true);
   await assert.rejects(() => admin.create({ ...input, name: "conflict", connectionDirection: "reverse", reverseListenPort: created.reverseListenPort }), /已被占用/);
   const { requireTunnelUseOrTrafficBillingAccess } = await import("./routers/helpers");

@@ -4306,8 +4306,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     // targets carried in Entries. The ordinary V2 WireGuard path is kept
     // separate because it already has a native reverse peer plan.
     for (const tunnel of hostTunnels as any[]) {
-      if (!isReverseTunnel(tunnel) || !isForwardXTunnel(tunnel)
-        || (String(tunnel.forwardxVersion || "v1") === "v2" && !isForwardXUDPOptimizedV2(tunnel))) continue;
+      if (!isReverseTunnel(tunnel) || !isForwardXTunnel(tunnel) || isForwardXWireGuardV2(tunnel)) continue;
       const isEntry = Number(tunnel.entryHostId) === Number(host.id);
       const isExit = Number(tunnel.exitHostId) === Number(host.id);
       if (!isEntry && !isExit) continue;
@@ -4381,9 +4380,11 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       const runtimeFamily = tunnelRuntimeFamily(tunnel);
       if (!runtimeFamily) continue;
       if (runtimeFamily === "gost" && isReverseTunnel(tunnel)) continue;
-      if (runtimeFamily === "forwardx" && isReverseTunnel(tunnel)) continue;
       const fxpTunnel = runtimeFamily === "forwardx";
       const wireGuardV2 = fxpTunnel && isForwardXWireGuardV2(tunnel);
+      // Only the WireGuard handshake is reversed. Entry probes and rules still
+      // need the regular FXP exit listener inside the WireGuard network.
+      if (fxpTunnel && isReverseTunnel(tunnel) && !wireGuardV2) continue;
       const isCurrentHostSharedRuntimeExtraExit = !fxpTunnel && isCurrentHostExtraExit;
       if (!isCurrentHostPrimaryExit && !(fxpTunnel && isCurrentHostExtraExit) && !isCurrentHostSharedRuntimeExtraExit) continue;
       if (runtimeFamily !== "nginx" && Array.isArray(existingHops) && existingHops.length >= (fxpTunnel ? 2 : 3) && !isCurrentHostExtraExit) continue;

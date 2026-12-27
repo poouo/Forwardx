@@ -1,4 +1,5 @@
-﻿import { z } from "zod";
+﻿import { appEnabled } from "../panelApps";
+import { z } from "zod";
 import jwt from "jsonwebtoken";
 import { createHash, createHmac, timingSafeEqual } from "crypto";
 import { ACCOUNT_DISABLED_ERR_MSG, COOKIE_NAME } from "../../shared/const";
@@ -193,6 +194,7 @@ export async function issueTelegramSession(ctx: any, user: any, sessionKind: Ses
 
 export const telegramRouter = router({
   loginStatus: publicProcedure.query(async () => {
+    if (!await appEnabled("messaging")) return { enabled: false, loginEnabled: false, configured: false, botUsername: "", panelPublicUrl: "" };
     const settings = await getTelegramSettings();
     return {
       enabled: settings.enabled,

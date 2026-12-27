@@ -1,3 +1,4 @@
+import { usePanelApp } from "@/lib/usePanelApp";
 import { getFormatLocale } from "@/i18n";
 import { t as translateText } from "@/i18n";
 import { useAuth } from "@/_core/hooks/useAuth";
@@ -240,6 +241,8 @@ function UserStatCard({
 }
 
 function UsersContent() {
+  const commerce = usePanelApp("commerce");
+  const messaging = usePanelApp("messaging");
   const { user: currentUser } = useAuth();
   const [, setLocation] = useLocation();
   const utils = trpc.useUtils();
@@ -296,11 +299,12 @@ function UsersContent() {
   const [trafficResetDay, setTrafficResetDay] = useState(1);
 
   // Subscription management dialogs
-  const [manageType, setManageType] = useUrlTab<UserManageType>({
+  const [requestedType, setManageType] = useUrlTab<UserManageType>({
     values: USER_MANAGE_TYPES,
     defaultValue: "accounts",
     storageKey: "forwardx.users.type",
   });
+  const manageType = commerce ? requestedType : "accounts";
   const [showAddonDialog, setShowAddonDialog] = useState(false);
   const [addonUserId, setAddonUserId] = useState<number | null>(null);
   const [addonUserName, setAddonUserName] = useState("");
@@ -338,14 +342,14 @@ function UsersContent() {
   const { data: allHosts } = trpc.hosts.options.useQuery(undefined, { enabled: showTrafficSettings });
   const { data: allTunnels } = trpc.tunnels.options.useQuery(undefined, { enabled: showTrafficSettings });
   const { data: allForwardGroups } = trpc.forwardGroups.options.useQuery(undefined, { enabled: showTrafficSettings });
-  const { data: trafficBillingConfigs } = trpc.trafficBilling.configs.useQuery(undefined, { enabled: showTrafficSettings });
+  const { data: trafficBillingConfigs } = trpc.trafficBilling.configs.useQuery(undefined, { enabled: commerce && showTrafficSettings });
   const permissionInput = { userId: trafficUserId! };
   const permissionOptions = { enabled: showTrafficSettings && !!trafficUserId };
   const hostGrants = trpc.users.getHostPermissions.useQuery(permissionInput, permissionOptions);
   const groupGrants = trpc.users.getForwardGroupPermissions.useQuery(permissionInput, permissionOptions);
   const tunnelGrants = trpc.users.getTunnelPermissions.useQuery(permissionInput, permissionOptions);
-  const billingGrants = trpc.users.getTrafficBillingPermissions.useQuery(permissionInput, permissionOptions);
-  const grants = [hostGrants, groupGrants, tunnelGrants, billingGrants];
+  const billingGrants = trpc.users.getTrafficBillingPermissions.useQuery(permissionInput, { enabled: commerce && permissionOptions.enabled });
+  const grants = [hostGrants, groupGrants, tunnelGrants, ...(commerce ? [billingGrants] : [])];
   const permissionDataLoading = grants.some(query => query.isPending || query.isFetching);
   const permissionLoadFailed = grants.some(query => query.isError);
   const [allowedHostIds, setAllowedHostIds, resetHosts, hostsEdited] = usePermissionDraft(hostGrants.data);
@@ -1015,7 +1019,7 @@ function UsersContent() {
     if (hostsEdited) changes.push(updateHostPermsMutation.mutateAsync({ userId: trafficUserId, hostIds: allowedHostIds }));
     if (groupsEdited) changes.push(updateForwardGroupPermsMutation.mutateAsync({ userId: trafficUserId, forwardGroupIds: allowedForwardGroupIds }));
     if (tunnelsEdited) changes.push(updateTunnelPermsMutation.mutateAsync({ userId: trafficUserId, tunnelIds: allowedTunnelIds }));
-    if (billingHostsEdited || billingTunnelsEdited || billingGroupsEdited) {
+    if (commerce && (billingHostsEdited || billingTunnelsEdited || billingGroupsEdited)) {
       changes.push(updateTrafficBillingPermsMutation.mutateAsync({
         userId: trafficUserId,
         hostIds: trafficBillingHostIds,
@@ -1233,6 +1237,7 @@ function UsersContent() {
           <LogIn />
           <span>{translateText("进入后台")}</span>
         </DropdownMenuItem>
+        {commerce && <>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => openRechargeDialog(u)}>
           <WalletCards />
@@ -1242,6 +1247,7 @@ function UsersContent() {
           <Pencil />
           <span>{translateText("修改余额")}</span>
         </DropdownMenuItem>
+        </>}
         <DropdownMenuItem onSelect={() => openAccountDialog(u)}>
           <User />
           <span>{translateText("账户信息")}</span>
@@ -1344,7 +1350,7 @@ function UsersContent() {
       </div>
 
       <Tabs value={manageType} onValueChange={handleManageTypeChange} className="space-y-4">
-        <SlidingTabsList items={userManageTabItems} activeValue={manageType} onValueChange={handleManageTypeChange} ariaLabel={translateText("用户管理")} minItemWidthRem={10.5} />
+        {commerce && <SlidingTabsList items={userManageTabItems} activeValue={manageType} onValueChange={handleManageTypeChange} ariaLabel={translateText("用户管理")} minItemWidthRem={10.5} />}
 
         <TabsContent value="accounts" className="space-y-4 data-[state=inactive]:hidden">
 
@@ -1443,10 +1449,12 @@ function UsersContent() {
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 text-xs">
+                    {commerce && <>
                     <div className="min-w-0 rounded-md bg-muted/25 p-2">
                       <p className="text-muted-foreground">{translateText("余额")}</p>
                       <p className="mt-1 truncate font-medium">{formatCurrencyCny(u.balanceCents)}</p>
                     </div>
+                    </>}
                     <div className="min-w-0 rounded-md bg-muted/25 p-2">
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-muted-foreground">{translateText("到期")}</p>
@@ -1456,12 +1464,12 @@ function UsersContent() {
                         {u.expiresAt ? new Date(u.expiresAt).toLocaleDateString(getFormatLocale()) : translateText("不限")}
                       </p>
                     </div>
-                    <div className="min-w-0 rounded-md bg-muted/25 p-2">
+                    {messaging && <div className="min-w-0 rounded-md bg-muted/25 p-2">
                       <p className="text-muted-foreground">Telegram</p>
                       <p className="mt-1 truncate font-medium">
                         {u.telegramId ? (u.telegramUsername ? `@${u.telegramUsername}` : u.telegramFirstName || u.telegramId) : translateText("未绑定")}
                       </p>
-                    </div>
+                    </div>}
                     <div className="min-w-0 rounded-md bg-muted/25 p-2">
                       <p className="text-muted-foreground">{translateText("邮箱")}</p>
                       <p className="mt-1 truncate font-medium">{u.emailVerified ? translateText("已验证") : u.email ? translateText("未验证") : translateText("未填写")}</p>
@@ -1524,8 +1532,10 @@ function UsersContent() {
                     <TableHead className="w-[60px] whitespace-nowrap">ID</TableHead>
                     <TableHead className="w-[260px] whitespace-nowrap">{translateText("用户")}</TableHead>
                     <TableHead className="w-[210px] whitespace-nowrap">{translateText("流量使用")}</TableHead>
-                    <TableHead className="hidden w-[140px] whitespace-nowrap xl:table-cell">Telegram</TableHead>
+                    {messaging && <TableHead className="hidden w-[140px] whitespace-nowrap xl:table-cell">Telegram</TableHead>}
+                    {commerce && <>
                     <TableHead className="hidden w-[120px] whitespace-nowrap md:table-cell">{translateText("余额")}</TableHead>
+                    </>}
                     <TableHead className="hidden w-[140px] whitespace-nowrap md:table-cell">{translateText("到期时间")}</TableHead>
                     <TableHead className="hidden w-[160px] whitespace-nowrap text-center lg:table-cell">{translateText("转发总开关")}</TableHead>
                     <TableHead className="hidden w-[240px] whitespace-nowrap lg:table-cell">{translateText("规则限制")}</TableHead>
@@ -1604,7 +1614,7 @@ function UsersContent() {
                             </div>
                           </div>
                         </TableCell>
-                        <TableCell className="hidden xl:table-cell">
+                        {messaging && <TableCell className="hidden xl:table-cell">
                           {u.telegramId ? (
                             <div className="flex items-center gap-2">
                               <Send className="h-3.5 w-3.5 text-primary" />
@@ -1620,12 +1630,14 @@ function UsersContent() {
                           ) : (
                             <span className="text-xs text-muted-foreground">{translateText("未绑定")}</span>
                           )}
-                        </TableCell>
+                        </TableCell>}
+                        {commerce && <>
                         <TableCell className="hidden md:table-cell">
                           <span className="text-sm font-medium">
                             {formatCurrencyCny(u.balanceCents)}
                           </span>
                         </TableCell>
+                        </>}
                         <TableCell className="hidden md:table-cell">
                           <div className="flex min-w-[120px] flex-col items-start gap-1">
                             {u.expiresAt ? (
@@ -2618,6 +2630,7 @@ function UsersContent() {
                 )}
               </div>
 
+              {commerce && <>
               <Separator />
 
               <div className="space-y-2">
@@ -2758,6 +2771,7 @@ function UsersContent() {
                   <p className="rounded-lg border border-dashed border-border/50 px-3 py-2 text-xs text-muted-foreground">{translateText("暂未授权计费隧道，可从上方选择添加。")}</p>
                 )}
               </div>
+              </>}
             </TabsContent>
           </Tabs>
           <DialogFooter className="shrink-0">

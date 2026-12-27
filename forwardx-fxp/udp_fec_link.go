@@ -19,6 +19,8 @@ type fecLink struct {
 	used                     int
 	output                   func([]byte)
 	stream                   *udpStreamConn
+	train                    streamTrain
+	wireBytes                atomic.Int64
 	sendWire                 func([]byte)
 	tx                       [fecLanes]*fecBlock
 	nextLane                 int
@@ -136,7 +138,11 @@ func bindFEC(cfg config, budget *fxpUDPQueueRuleBudget, conn *net.UDPConn, addr 
 			fxpUDPDropLog.Printf("FXP UDP optimized write failed tunnel=%d rule=%d: %v", codec.tunnelID, codec.ruleID, err)
 		}
 		if err == nil {
-			l.pacer.noteSent(wireLen, time.Now())
+			if l.stream == nil {
+				l.pacer.noteSent(wireLen, time.Now())
+			} else if b[1] == fecData || b[1] == fecParity || b[1] == fecDataRepair {
+				l.wireBytes.Add(int64(wireLen + 28))
+			}
 		}
 	}
 	return l
@@ -262,7 +268,10 @@ func (l *fecLink) noteOverflow(now time.Time) {
 func (l *fecLink) send(data []byte) bool {
 	// Keep pacing outside the link mutex. The receiver must continue handling
 	// ACK, loss and repair feedback while a high-rate sender is being throttled.
-	if l != nil && l.pacer != nil {
+	// TCP streams already pace by delivered payload, including the
+	// cost of repair. A second limiter here also delays the data after
+	// the stream has recorded its send time, biasing the RTT estimate.
+	if l != nil && l.pacer != nil && l.stream == nil {
 		// The pacer measures delivered wire bytes. It learns parity and
 		// retransmission overhead from the authenticated frames it actually
 		// emits, then charges each business record at that wire-cost ratio.
@@ -403,10 +412,12 @@ func (l *fecLink) groupFlushInterval(now time.Time) time.Duration {
 // Widen only after measured feedback. Sparse streams still flush on time.
 func (l *fecLink) generationLimit() int {
 	if l.stream != nil && l.loss >= .05 {
+		if l.striped && l.dataAt.Sub(l.lastBulk) < time.Second {
+			return fecK
+		}
 		return 32
 	}
-	// Two clean generations are enough evidence to use the full stripe. The
-	// longer than necessary, adding parity and encoder work to bulk traffic.
+	// Two clean generations are enough evidence to use the full stripe.
 	if l.cleanSamples >= 2*fecK && l.loss < .003 {
 		return fecK
 	}
@@ -454,7 +465,7 @@ func (l *fecLink) initialRepairs(k int) int {
 	}
 	// Protect short interactions. On proven clean paths avoid spending two
 	// parity packets on each partially filled group of a paced transfer.
-	if l.cleanSamples >= 2*fecK && l.loss < .003 && k >= 8 {
+	if l.cleanSamples >= 2*fecK && l.loss < .003 && k >= 4 {
 		return 1
 	}
 	// A lost byte blocks all later stream data. Add one shard of margin
@@ -623,10 +634,18 @@ func (l *fecLink) receive(b []byte, now time.Time) {
 			l.loss = 0.75*l.loss + 0.25*sample
 		}
 		if l.stream != nil {
-			l.stream.largeChunks.Store(l.loss < .05 && l.pacer.lowQueue(now))
+			l.stream.largeChunks.Store(l.cleanSamples >= 2*fecK && l.loss < .003 || l.loss < .05 && l.pacer.lowQueue(now))
+			if hint := idx<<8 | k; hint != 0 {
+				s := l.stream
+				s.sendMu.Lock()
+				s.flow.wireFeedback(now, hint, l.loss)
+				s.sendMu.Unlock()
+			}
 		}
 		l.lastFeedback = now
-		l.pacer.feedback(sample, now)
+		if l.stream == nil {
+			l.pacer.feedback(sample, now)
+		}
 		return
 	case fecRequest:
 		g := l.sent[id]
@@ -670,6 +689,9 @@ func (l *fecLink) receive(b []byte, now time.Time) {
 		l.receivedData++
 		if idx >= fecK || k != 0 && k != idx+1 || !validFECShard(body) {
 			return
+		}
+		if l.stream != nil {
+			l.train.observe(body, now)
 		}
 	case fecParity:
 		if k < 1 || k > fecK || idx >= fecMaxRepair || len(body) < fecMeta {
@@ -775,7 +797,13 @@ func (l *fecLink) track(id uint64, now time.Time) *fecBlock {
 	if !l.reserve(fecBlockCost) {
 		return nil
 	}
-	g := &fecBlock{id: id, at: now, next: now.Add(20 * time.Millisecond), cost: fecBlockCost}
+	wait := 20 * time.Millisecond
+	if l.stream != nil {
+		// Allow the 24 ms bulk flush and a tick of scheduling jitter
+		// before requesting more parity for a still-open stripe.
+		wait = 40 * time.Millisecond
+	}
+	g := &fecBlock{id: id, at: now, next: now.Add(wait), cost: fecBlockCost}
 	l.rx[id] = g
 	return g
 }
@@ -800,6 +828,12 @@ func (l *fecLink) maintain(now time.Time) {
 	l.flushBatch(now)
 	if fxpVerboseLogs && now.Sub(l.lastStats) >= time.Second {
 		l.lastStats = now
+		if s := l.stream; s != nil {
+			s.sendMu.Lock()
+			f := &s.flow
+			fxpVerbosef("V2 UDP stream pending=%d window=%d rtt=%v base=%v queue=%v delivered=%.2f pace=%.2f wire=%.2f Mbps retries=%d", len(s.pending), f.window, f.rtt, f.base, f.queue, f.bandwidth*8e-6, f.pacingRate*8e-6, f.wireRate*8e-6, s.retries)
+			s.sendMu.Unlock()
+		}
 		fxpVerbosef("V2 UDP tx=%d parity=%d rx=%d recovered=%d requests=%d loss=%.4f cache=%d paths=%d/%d/%d/%d", l.message, l.sentParity, l.receivedData, l.recovered, l.requested, l.loss, l.used, l.paths.routes[0].seq, l.paths.routes[1].seq, l.paths.routes[2].seq, l.paths.routes[3].seq)
 	}
 	for _, g := range l.tx {
@@ -827,7 +861,18 @@ func (l *fecLink) maintain(now time.Time) {
 			if g.attempts == 1 || l.missing > 0 {
 				l.sendWire(fecFrame(fecRequest, id, g.received, g.attempts, nil))
 			}
-			g.next = now.Add(190 * time.Millisecond)
+			retry := 190 * time.Millisecond
+			if l.stream != nil {
+				// The request and reply can take a full RTT. Leave time
+				// for the second repair before the block expires.
+				for i := range l.paths.routes {
+					r := &l.paths.routes[i]
+					if r.ready(now) {
+						retry = max(retry, min(fecDeadline/2, r.rtt+fecWait))
+					}
+				}
+			}
+			g.next = now.Add(retry)
 		}
 	}
 	if l.sample > 0 && (l.sample >= 48 || now.Sub(l.lastReport) >= 200*time.Millisecond) && now.Sub(l.lastReport) >= 30*time.Millisecond {
@@ -841,7 +886,8 @@ func (l *fecLink) maintain(now time.Time) {
 		}
 		binary.BigEndian.PutUint16(stats[:], uint16(min(l.sample, 65535)))
 		binary.BigEndian.PutUint16(stats[2:], uint16(min(l.missing, 65535)))
-		l.sendWire(fecFrame(fecReport, l.reportID, 0, 0, stats[:]))
+		hint := l.train.report()
+		l.sendWire(fecFrame(fecReport, l.reportID, hint>>8, hint&255, stats[:]))
 		l.sample, l.missing = 0, 0
 		l.lastReport = now
 	}

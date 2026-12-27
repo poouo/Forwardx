@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -3226,9 +3227,9 @@ func conntrackConnectionsSnapshot(states []localRuleState) (map[string]uint64, m
 	for port := range protocolsByPort {
 		_, _, _, baselines[port] = readPrev(port)
 	}
-	raw, err := os.ReadFile("/proc/net/nf_conntrack")
+	current, err := readConntrackFlows("/proc/net/nf_conntrack", protocolsByPort)
 	if err != nil {
-		raw, err = os.ReadFile("/proc/net/ip_conntrack")
+		current, err = readConntrackFlows("/proc/net/ip_conntrack", protocolsByPort)
 		if err != nil {
 			conntrackFlowMu.Lock()
 			for port := range protocolsByPort {
@@ -3244,7 +3245,6 @@ func conntrackConnectionsSnapshot(states []localRuleState) (map[string]uint64, m
 			return active, totals
 		}
 	}
-	current := parseConntrackFlowSnapshot(string(raw), protocolsByPort)
 	conntrackFlowMu.Lock()
 	active, totals = updateConntrackConnectionTotals(conntrackFlowsByPort, current, conntrackTotalsByPort, baselines, protocolsByPort)
 	conntrackFlowsByPort = current
@@ -3289,28 +3289,54 @@ func pruneConntrackState(protocolsByPort map[string]map[string]bool) {
 	}
 }
 
-// parseConntrackFlowSnapshot uses the original tuple only. A NAT entry also
+func readConntrackFlows(path string, protocolsByPort map[string]map[string]bool) (map[string]map[string]struct{}, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return scanConntrackFlows(file, protocolsByPort)
+}
+
+// scanConntrackFlows uses the original tuple only. A NAT entry also
 // contains a reply tuple; treating every dport in the line as a listener can
 // attribute one connection to an unrelated rule whose source port happens to
 // match the translated target port.
-func parseConntrackFlowSnapshot(raw string, protocolsByPort map[string]map[string]bool) map[string]map[string]struct{} {
+func scanConntrackFlows(reader io.Reader, protocolsByPort map[string]map[string]bool) (map[string]map[string]struct{}, error) {
 	out := make(map[string]map[string]struct{}, len(protocolsByPort))
 	for port := range protocolsByPort {
 		out[port] = map[string]struct{}{}
 	}
-	for _, line := range strings.Split(raw, "\n") {
-		protocol, sourceIP, targetIP, sourcePort, targetPort, ok := conntrackOriginalTuple(line)
+	// Only retain matching flow keys. Reading the entire host table and splitting
+	// it into lines can require multiple copies of a multi-megabyte snapshot.
+	scanner := bufio.NewScanner(reader)
+	for scanner.Scan() {
+		protocol, sourceIP, targetIP, sourcePort, targetPort, ok := conntrackOriginalTuple(scanner.Text())
 		if !ok || !protocolsByPort[targetPort][protocol] {
 			continue
 		}
 		flow := strings.Join([]string{protocol, sourceIP, targetIP, sourcePort, targetPort}, "|")
 		out[targetPort][flow] = struct{}{}
 	}
-	return out
+	if err := scanner.Err(); err != nil {
+		// Never replace the previous counters with a partial snapshot.
+		return nil, err
+	}
+	return out, nil
 }
 
 func conntrackOriginalTuple(line string) (protocol, sourceIP, targetIP, sourcePort, targetPort string, ok bool) {
-	for _, field := range strings.Fields(line) {
+	// /proc uses ASCII whitespace. Stop at the original dport without
+	// building a field slice for the reply tuple and counters on every row.
+	const whitespace = " \t\r\n\v\f"
+	for line != "" {
+		line = strings.TrimLeft(line, whitespace)
+		field := line
+		if i := strings.IndexAny(line, whitespace); i >= 0 {
+			field, line = line[:i], line[i:]
+		} else {
+			line = ""
+		}
 		if protocol == "" && (field == "tcp" || field == "udp") {
 			protocol = field
 			continue

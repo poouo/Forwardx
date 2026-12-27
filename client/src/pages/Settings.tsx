@@ -1,5 +1,7 @@
 import { getFormatLocale } from "@/i18n";
 import { t as translateText } from "@/i18n";
+import { appIds, type AppId } from "@shared/panelApps";
+import { usePanelApp } from "@/lib/usePanelApp";
 import NotificationSettingsCard from "@/components/NotificationSettingsCard";
 import GoogleLoginSettingsCard from "@/components/GoogleLoginSettingsCard";
 import AuthorSupportDialog from "@/components/AuthorSupportDialog";
@@ -58,7 +60,7 @@ import { lazy, Suspense, useMemo, useRef, useState, useEffect } from "react";
 import { toast } from "@/lib/localizedToast";
 import { useLocation } from "wouter";
 const BackupRestoreSection = lazy(() => import("./SettingsBackup").then(m => ({ default: m.BackupRestoreSection })));
-const PanelLogsSection = lazy(() => import("./SettingsIntegrations").then(m => ({ default: m.PanelLogsSection })));
+const PanelLogsSection = lazy(() => import("./PanelLogsSection").then(m => ({ default: m.PanelLogsSection })));
 const TelegramBotSettingsCard = lazy(() => import("./SettingsIntegrations").then(m => ({ default: m.TelegramBotSettingsCard })));
 const DeepSeekSettingsCard = lazy(() => import("./SettingsIntegrations").then(m => ({ default: m.DeepSeekSettingsCard })));
 const PersonalizationSettingsSection = lazy(() => import("./SettingsPersonalization").then(m => ({ default: m.PersonalizationSettingsSection })));
@@ -190,6 +192,7 @@ function getSettingsTab(location: string): SettingsTab {
 }
 
 function SettingsContent() {
+  const messaging = usePanelApp("messaging");
   const { user } = useAuth();
   const [location, setLocation] = useLocation();
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => getSettingsTab(location));
@@ -240,8 +243,8 @@ function SettingsContent() {
         </div>
       </div>
 
-      <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4">
-        <SlidingTabsList items={settingsTabItems} activeValue={activeTab} onValueChange={handleTabChange} ariaLabel={translateText("系统设置")} minItemWidthRem={7.5} />
+      <Tabs value={!messaging && activeTab === "telegram" ? "system" : activeTab} onValueChange={handleTabChange} className="space-y-4">
+        <SlidingTabsList items={settingsTabItems.filter(item => messaging || item.value !== "telegram")} activeValue={!messaging && activeTab === "telegram" ? "system" : activeTab} onValueChange={handleTabChange} ariaLabel={translateText("系统设置")} minItemWidthRem={7.5} />
 
         {/* System Info Tab */}
         <TabsContent value="system" className="space-y-4">
@@ -249,12 +252,12 @@ function SettingsContent() {
         </TabsContent>
 
         {/* Telegram Bot Tab */}
-        <TabsContent value="telegram" className="space-y-4">
+        {messaging && <TabsContent value="telegram" className="space-y-4">
           <Suspense fallback={<Loader2 className="mx-auto my-6 animate-spin" />}>
             <NotificationSettingsCard telegram={<TelegramBotSettingsCard />} />
             <DeepSeekSettingsCard />
           </Suspense>
-        </TabsContent>
+        </TabsContent>}
 
         {/* Email Settings Tab */}
         <TabsContent value="email" className="space-y-4">
@@ -319,6 +322,11 @@ function normalizePublicHostMonitorPathInput(value: string) {
 }
 
 function SystemInfoSection() {
+  const { data: appInfo } = trpc.system.publicInfo.useQuery(undefined, { staleTime: 30000 });
+  const menuKeys = SIDEBAR_MENU_KEYS.filter(key => {
+    const id = key === "plans" || key === "billing" ? "commerce" : key;
+    return !appIds.includes(id as AppId) || appInfo?.enabledApps?.includes(id as AppId) !== false;
+  });
   const utils = trpc.useUtils();
   const { data: settings, isLoading } = trpc.system.getSettings.useQuery();
   const { data: upgradeStatus, refetch: refetchUpgradeStatus } = trpc.system.upgradeStatus.useQuery(
@@ -1031,7 +1039,7 @@ function SystemInfoSection() {
   const tunnelProtocolEnabledCount = tunnelForwardProtocolKeys.filter((key) => forwardProtocols[key]).length;
   const totalProtocolEnabledCount = directProtocolEnabledCount + tunnelProtocolEnabledCount;
   const totalProtocolCount = directForwardProtocolKeys.length + tunnelForwardProtocolKeys.length;
-  const sidebarMenuEnabledCount = SIDEBAR_MENU_KEYS.filter((key) => sidebarMenu[key]).length;
+  const sidebarMenuEnabledCount = menuKeys.filter((key) => sidebarMenu[key]).length;
   const panelSslSourceLabel = panelSslMode === "pem" ? translateText("粘贴 PEM 内容") : translateText("服务器文件路径");
   const panelSslPathActive = panelSslMode === "path";
   const panelSslPemActive = panelSslMode === "pem";
@@ -1716,7 +1724,7 @@ function SystemInfoSection() {
           <CardContent>
             <div className="rounded-lg border border-border/40 bg-muted/20 p-3">
               <p className="text-xs text-muted-foreground">{translateText("已开启菜单")}</p>
-              <p className="mt-1 text-lg font-semibold">{sidebarMenuEnabledCount} / {SIDEBAR_MENU_KEYS.length}</p>
+              <p className="mt-1 text-lg font-semibold">{sidebarMenuEnabledCount} / {menuKeys.length}</p>
             </div>
           </CardContent>
         </Card>
@@ -1801,7 +1809,7 @@ function SystemInfoSection() {
             <DialogDescription>{translateText("关闭后对应入口不再显示在左侧导航栏中，插件入口也在这里统一控制。")}</DialogDescription>
           </DialogHeader>
           <div className="grid min-w-0 grid-cols-2 gap-2 [&>*]:min-w-0">
-            {SIDEBAR_MENU_KEYS.map((key) => (
+            {menuKeys.map((key) => (
               <div
                 key={key}
                 className="flex items-center justify-between gap-3 rounded-md border border-border/40 bg-background/60 px-3 py-2"

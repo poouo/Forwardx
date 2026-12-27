@@ -1,3 +1,5 @@
+import { appEnabled } from "../panelApps";
+import { appSetting, readAppState } from "../../shared/panelApps";
 import { router, publicProcedure, protectedProcedure, adminProcedure } from "./trpc";
 import { activeThemeSummary, activateTheme } from "../repositories/themeRepository";
 import { updateMultiDeviceLoginSettingCache } from "./context";
@@ -28,9 +30,8 @@ import {
 } from "../migration";
 import { parseAdminCopyRecipients, sendMail } from "../email";
 import { SMTP_SECURITY_MODES, effectiveSmtpSecurityMode, resolveSmtpSecurityMode } from "../smtpTransport";
-import { refreshTelegramBotProfile, saveTelegramDeliverySettings } from "../telegramBot";
+import { messagingBots, saveTelegramDeliverySettings, discordConnectionStatus } from "../messagingRuntime";
 import { telegramWebhookUrl } from "../telegramWebhookConfig";
-import { refreshDiscordBotProfile, resetDiscordBot, startDiscordBot, discordConnectionStatus } from "../discordBot";
 import { notificationChannel, publicNotificationSettings } from "../notificationSettings";
 import { validateDiscordBotToken } from "../discordCredentials";
 import { pushAgentRefresh, pushAgentSupportBundle, pushAgentUpgrade, requestHostTcping } from "../agentEvents";
@@ -1783,9 +1784,10 @@ export const systemRouter = router({
 
   publicInfo: publicProcedure.query(() => {
     return db.getAllSettings().then((all) => ({
+      enabledApps: readAppState(all[appSetting]).enabled,
       repoUrl: REPO_URL,
       telegramBotUrl: TELEGRAM_BOT_URL,
-      telegramLoginEnabled: all.telegramLoginEnabled !== "false",
+      telegramLoginEnabled: readAppState(all[appSetting]).enabled.includes("messaging") && all.telegramLoginEnabled !== "false",
       version: APP_VERSION,
       androidAppVersion: ANDROID_APP_VERSION,
       androidApkDownloadUrl: ANDROID_APK_DOWNLOAD_URL,
@@ -2184,6 +2186,9 @@ export const systemRouter = router({
       })
     )
     .mutation(async ({ input }) => {
+      if ((input.telegram || input.discord || input.deepseek || input.notificationChannel) && !await appEnabled("messaging", true)) {
+        throw new Error("请先安装并启用通知与 AI 助手");
+      }
       if (input.siteTitle !== undefined) {
         const title = input.siteTitle.trim();
         await db.setSetting("siteTitle", title || null);
@@ -2384,10 +2389,10 @@ export const systemRouter = router({
         }
         if (input.discord.trafficReminderThreshold !== undefined) next.discordTrafficReminderThreshold = String(input.discord.trafficReminderThreshold);
         await db.setSettings(next);
-        resetDiscordBot();
+        (await messagingBots()).resetDiscordBot();
         if (token && enabled && !input.discord.clearToken) {
           // Identity validation succeeded; slash command registration can be retried separately.
-          await refreshDiscordBotProfile().catch(() => console.warn("[Discord] Slash command synchronization failed; retry in notification settings"));
+          await (await messagingBots()).refreshDiscordBotProfile().catch(() => console.warn("[Discord] Slash command synchronization failed; retry in notification settings"));
         }
         console.info("[Settings] discord settings updated");
       }
@@ -2443,7 +2448,7 @@ export const systemRouter = router({
           return next;
         });
         if (telegram?.botToken?.trim() || telegram?.enabled) {
-          await refreshTelegramBotProfile().catch(() => console.warn("[Telegram] Bot profile refresh failed"));
+          await (await messagingBots()).refreshTelegramBotProfile().catch(() => console.warn("[Telegram] Bot profile refresh failed"));
         }
       }
       if (input.supportTicketNotificationsEnabled !== undefined) {
@@ -2451,11 +2456,11 @@ export const systemRouter = router({
         console.info(`[Settings] support ticket notifications enabled=${input.supportTicketNotificationsEnabled}`);
       }
       if (input.notificationChannel !== undefined) {
-        resetDiscordBot();
+        (await messagingBots()).resetDiscordBot();
         console.info(`[Settings] notification channel selected=${input.notificationChannel}`);
       }
       if (input.notificationChannel !== undefined || input.discord) {
-        await startDiscordBot().catch(() => console.warn("[Discord] Bot startup failed; check configuration"));
+        await (await messagingBots()).startDiscordBot().catch(() => console.warn("[Discord] Bot startup failed; check configuration"));
       }
       if (input.deepseek) {
         const deepseek = input.deepseek;

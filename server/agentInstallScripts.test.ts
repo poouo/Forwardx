@@ -6,6 +6,7 @@ import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
 import test from "node:test";
 
+import { APP_VERSION, AGENT_VERSION } from "../shared/versions";
 import { agentUpgradeInstaller, generateInstallScript } from "./agentInstallScripts";
 import { hardenManagedServiceUnit } from "./agentActionCommands";
 
@@ -16,6 +17,51 @@ function scriptSection(script: string, start: string, end: string) {
   assert.notEqual(endIndex, -1, `missing script section end: ${end}`);
   return script.slice(startIndex, endIndex);
 }
+
+test("panel downloads use the bundled SHA-256 only for matching assets and versions", t => {
+  const bash = ["bash", "C:/Program Files/Git/bin/bash.exe"].find(candidate =>
+    spawnSync(candidate, ["--version"], { timeout: 5000 }).status === 0);
+  if (!bash) { t.skip("Bash unavailable"); return; }
+  const root = process.cwd();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-panel-sha-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(tmp, "dist/agent"), { recursive: true });
+  fs.mkdirSync(path.join(tmp, "scripts"));
+  for (const file of ["install-agent.sh", "agent-proxy.sh", "forwardx-manage.sh", "agent-discovery.sh"]) {
+    fs.copyFileSync(path.join(root, "scripts", file), path.join(tmp, "scripts", file));
+  }
+  const asset = "forwardx-agent-linux-amd64";
+  const hash = createHash("sha256").update("trusted").digest("hex");
+  fs.writeFileSync(path.join(tmp, "dist/agent/SHA256SUMS"), `${hash}  ${asset}\n`);
+  let script: string;
+  try {
+    process.chdir(tmp);
+    script = generateInstallScript("https://panel.example.com", { preferPanelInstall: true });
+  } finally {
+    process.chdir(root);
+  }
+  const verify = scriptSection(script, "panel_asset_url() {", "download_url_binary() {");
+  const result = spawnSync(bash, ["-s"], {
+    cwd: tmp, encoding: "utf8", timeout: 15000,
+    input: `set -eu
+PANEL_URL=https://panel.example.com
+FORWARDX_CURL_CONNECT_TIMEOUT=5
+curl() { echo called >> calls; return 1; }
+${verify}
+printf trusted > candidate
+verify_release_binary "$(panel_asset_url ${APP_VERSION} ${asset})" candidate
+verify_release_binary "$(panel_asset_url ${AGENT_VERSION} ${asset})" candidate
+printf damaged > candidate
+if verify_release_binary "$(panel_asset_url ${APP_VERSION} ${asset})" candidate; then exit 3; fi
+test ! -f calls
+printf trusted > candidate
+if verify_release_binary "$(panel_asset_url 0.0.1 ${asset})" candidate; then exit 4; fi
+if verify_release_binary "https://github.com/example/releases/download/v${APP_VERSION}/${asset}" candidate; then exit 5; fi
+test "$(wc -l < calls)" -eq 2
+`,
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+});
 
 test("Mimic install choice prompts only when needed and reaches the child installer", t => {
   const bash = ["bash", "C:/Program Files/Git/bin/bash.exe"].find(candidate =>

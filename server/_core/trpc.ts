@@ -1,3 +1,4 @@
+import { appEnabled, requiredApp } from "../panelApps";
 import { ACCOUNT_DISABLED_ERR_MSG, COOKIE_NAME, NOT_ADMIN_ERR_MSG, SESSION_REPLACED_ERR_MSG, UNAUTHED_ERR_MSG } from '../../shared/const';
 import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
@@ -22,6 +23,10 @@ const databaseSafeProcedure = t.procedure.use(async ({ next, type, ctx, path }) 
   }
   if (databaseHealth.snapshot().state === "unavailable") {
     throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: DATABASE_UNAVAILABLE_MESSAGE });
+  }
+  const required = requiredApp(path);
+  if (required && !await appEnabled(required, type === "mutation")) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "该应用尚未安装或已停用" });
   }
   // Invalidate both before and after writes (also failed/partial writes).
   // Readers already in flight cannot repopulate an invalidated generation.

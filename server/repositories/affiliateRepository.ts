@@ -1,3 +1,4 @@
+import { appEnabled } from "../panelApps";
 import crypto from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
@@ -74,7 +75,7 @@ const lockedRead = () => (getDatabaseKind() === "sqlite" ? "" : " FOR UPDATE");
 const fail = (message: string) =>
   new TRPCError({ code: "BAD_REQUEST", message });
 export async function affiliatesEnabled() {
-  return (await getSetting("affiliateEnabled")) === "true";
+  return (await getSetting("affiliateEnabled")) === "true" && await appEnabled("affiliates", true);
 }
 export async function affiliateConfig() {
   try {

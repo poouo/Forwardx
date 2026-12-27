@@ -22,6 +22,7 @@ const imports = {
   Billing: () => import("../pages/Billing"),
   TrafficBilling: () => import("../pages/TrafficBilling"),
   Plans: () => import("../pages/Plans"),
+  Apps: () => import("../pages/Apps"),
   Plugins: () => import("../pages/Plugins"),
   Store: () => import("../pages/Store"),
   Subscriptions: () => import("../pages/Subscriptions"),

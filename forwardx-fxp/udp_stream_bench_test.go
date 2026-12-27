@@ -43,6 +43,35 @@ func BenchmarkUDPStreamBottleneck(b *testing.B) {
 	}
 }
 
+// Exercise both a cold uplink with less than four records of queue space
+// and a long, lossy downlink. Use -benchtime=1x to include startup.
+func BenchmarkUDPStreamWAN(b *testing.B) {
+	for _, tc := range []struct{ rate, loss, burst, size int }{
+		{4, 0, 0, 512 << 10},
+		{4, 3, 0, 512 << 10},
+		{100, 25, 0, 4 << 20},
+		{100, 30, 0, 16 << 20},
+		{100, 10, 12, 8 << 20},
+		{200, 0, 0, 8 << 20},
+	} {
+		b.Run(fmt.Sprintf("rate%d/loss%d/burst%d", tc.rate, tc.loss, tc.burst), func(b *testing.B) {
+			benchStreamLink(b, 200*time.Millisecond, tc.loss, true, tc.size, tc.rate, tc.burst)
+		})
+	}
+}
+
+// A short transfer can end before an oversized high-BDP flight starts
+// dropping packets. Include sustained traffic and the final ACK.
+func BenchmarkUDPStreamSustained(b *testing.B) {
+	for _, tc := range []struct{ rate, ms, loss int }{
+		{150, 35, 0}, {200, 75, 0}, {200, 75, 3}, {200, 200, 0}, {300, 75, 0},
+	} {
+		b.Run(fmt.Sprintf("rate%d/loss%d/rtt%d", tc.rate, tc.loss, tc.ms), func(b *testing.B) {
+			benchStreamLink(b, time.Duration(tc.ms)*time.Millisecond, tc.loss, true, 48<<20, tc.rate, 0)
+		})
+	}
+}
+
 func benchStreamLink(b *testing.B, rtt time.Duration, loss int, repair bool, size, rate, burst int) {
 	cfg := config{TunnelID: 1, RuleID: 2, TransportVersion: "v2udp", Key: "local-benchmark"}
 	left, right := streamTestSocket(b), streamTestSocket(b)

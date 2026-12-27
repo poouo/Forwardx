@@ -33,7 +33,7 @@ func isolateCountingStateTest(t *testing.T, bootID string) {
 	countingChainCheckedAt = map[string]time.Time{}
 	countingChainRepairPending = map[string]bool{}
 	countingChainRepairCleanup = map[string]bool{}
-	countingChainRepairQueue = make(chan runningRule, 4)
+	countingChainRepairQueue = make(chan *runningRule, 4)
 	// Keep this test synchronous. The queueing assertion below must not start
 	// a background worker that can outlive the temporary global test state.
 	countingChainRepairWorkersOnce.Do(func() {})

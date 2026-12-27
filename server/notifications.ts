@@ -29,6 +29,7 @@ export async function sendUserNotification(user: any, text: string) {
   if (!settings.active) throw new Error("通知渠道未启用或未配置");
   const id = notificationRecipientId(user, settings.channel);
   if (!id) throw new Error(`用户尚未绑定 ${settings.channel === "discord" ? "Discord" : "Telegram"}`);
-  if (settings.channel === "discord") return (await import("./discordBot")).sendDiscordMessage(id, text);
-  return (await import("./telegramBot")).sendTelegramMessage(id, text);
+  const bots = await (await import("./messagingRuntime")).messagingBots();
+  if (settings.channel === "discord") return bots.sendDiscordMessage(id, text);
+  return bots.sendTelegramMessage(id, text);
 }

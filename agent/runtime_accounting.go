@@ -641,8 +641,9 @@ func ensureCountingChainsIfNeeded(r runningRule) {
 	countingChainRepairPending[key] = true
 	countingChainMu.Unlock()
 	countingChainRepairWorkersOnce.Do(startCountingChainRepairWorkers)
+	queued := r
 	select {
-	case countingChainRepairQueue <- r:
+	case countingChainRepairQueue <- &queued:
 	default:
 		countingChainMu.Lock()
 		delete(countingChainRepairPending, key)
@@ -660,7 +661,8 @@ func startCountingChainRepairWorkers() {
 }
 
 func countingChainRepairWorker() {
-	for rule := range countingChainRepairQueue {
+	for queued := range countingChainRepairQueue {
+		rule := *queued
 		for atomic.LoadInt64(&actionPendingCount) > 0 || time.Since(agentProcessStartedAt) < countingChainRepairInitialDelay {
 			time.Sleep(250 * time.Millisecond)
 		}

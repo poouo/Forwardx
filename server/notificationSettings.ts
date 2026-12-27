@@ -1,3 +1,4 @@
+import { appSetting, readAppState } from "../shared/panelApps";
 import { ENV } from "./env";
 import { getAllSettings } from "./repositories/settingsRepository";
 
@@ -8,7 +9,7 @@ export function notificationChannel(settings: Record<string, string | null | und
 export function notificationSettings(settings: Record<string, string | null | undefined>, channel = notificationChannel(settings)) {
   const envToken = channel === "telegram" ? ENV.telegramBotToken.trim() : String(process.env.DISCORD_BOT_TOKEN || "").trim();
   const dbToken = String(settings[`${channel}BotToken`] || "").trim();
-  const token = envToken || dbToken;
+  const token = readAppState(settings[appSetting]).enabled.includes("messaging") ? envToken || dbToken : "";
   const enabled = settings[`${channel}BotEnabled`] === "true" || (!!envToken && settings[`${channel}BotEnabled`] !== "false");
   const threshold = Number(settings[`${channel}TrafficReminderThreshold`] || 20);
   return {

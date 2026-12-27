@@ -1,3 +1,4 @@
+import { appSetting, readAppState } from "../shared/panelApps";
 import { isValidTargetHost } from "../shared/ruleTarget";
 import * as db from "./db";
 import { botTransportContext, isDiscordBotContext } from "./botTransportContext";
@@ -2637,7 +2638,7 @@ async function prepareRuleCreateChoices(actor: any, sourceText: string, intent: 
   const owner = await resolveRuleOperationOwner(actor, requestedUserId);
   // Reuse the actual web selection endpoints, including root-resource ACLs,
   // billing/subscription access and group-only underlying-resource isolation.
-  const { appRouter } = await import("./routers");
+  const appRouter = await (await import("./activeRouter")).getActiveRouter();
   const caller = appRouter.createCaller({ user: owner, req: { headers: {} }, res: {} } as any);
   const [tunnels, groups] = await Promise.all([caller.tunnels.options(), caller.forwardGroups.options()]);
   let routes: RuleRouteChoice[] = [
@@ -5864,6 +5865,11 @@ export async function startTelegramBot() {
   await withKeyedTaskLock("telegram-delivery", async () => {
     if (seamlessBackgroundPaused()) return;
     const settings = await db.getAllSettings();
+    if (!readAppState(settings[appSetting]).enabled.includes("messaging")) {
+      clearTimeout(webhookRetry);
+      useTelegramDelivery(settings, null);
+      return;
+    }
     const webhook = telegramWebhookConfig(settings);
     useTelegramDelivery(settings, webhook);
     if (webhook) {

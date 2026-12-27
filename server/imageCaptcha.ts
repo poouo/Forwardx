@@ -1,5 +1,8 @@
 import { randomInt } from "node:crypto";
-import svgCaptcha from "svg-captcha";
+import { createRequire } from "node:module";
+import type svgCaptcha from "svg-captcha";
+
+const loadCaptcha = createRequire(import.meta.url);
 
 const CHARACTERS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
@@ -8,7 +11,7 @@ export function createObfuscatedImageCaptcha(): svgCaptcha.CaptchaObj {
   const text = Array.from({ length: 6 }, () => CHARACTERS[randomInt(CHARACTERS.length)]).join("");
   // svg-captcha's CommonJS default is callable, but its declarations only list
   // named helpers. Supply our cryptographically generated answer explicitly.
-  const render = svgCaptcha as unknown as (text: string, options: svgCaptcha.ConfigObject) => string;
+  const render = loadCaptcha("svg-captcha") as (text: string, options: svgCaptcha.ConfigObject) => string;
   const base = render(text, { width: 224, height: 72, fontSize: 48, noise: 5, color: true, background: "#f8fafc" });
   const seed = randomInt(1, 65536);
   const dots = Array.from({ length: 45 }, () =>

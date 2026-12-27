@@ -1,3 +1,5 @@
+import { unusedCommerceKey } from "../panelApps";
+import { appSetting, liteApps } from "../../shared/panelApps";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { publicProcedure, router } from "../_core/trpc";
@@ -491,8 +493,15 @@ export const setupRouter = router({
         await ensureDatabaseSchema();
         const id = await withDatabaseTransaction(async () => {
           await lockInitialAdminCreation();
+          const settings = await getAllSettings();
+          const existing = await getExistingDataSummary();
+          const fresh = settings[appSetting] == null && settings.setupDataChoice !== "use-existing"
+            && !existing.hasExistingData && existing.userCount === 0;
           const createdId = await createInitialAdmin(input);
-          await setSettings({ setupDataChoice: "new-panel" });
+          await setSettings({
+            setupDataChoice: fresh ? "new-panel" : settings.setupDataChoice || "use-existing",
+            ...(fresh ? { [appSetting]: JSON.stringify(liteApps), [unusedCommerceKey]: "true" } : {}),
+          });
           return createdId;
         });
         markLocalSetupComplete();

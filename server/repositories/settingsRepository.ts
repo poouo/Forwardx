@@ -45,6 +45,15 @@ export async function getSettings(keys: string[]): Promise<Record<string, string
   return values;
 }
 
+/** Read a single cached field without cloning the full settings object on every request. */
+export async function getCachedSetting(key: string) {
+  const cached = allSettingsCache;
+  if (cached && cached.expiresAt > Date.now() && cached.db === await getDb() && cached === allSettingsCache) {
+    return cached.values[key];
+  }
+  return (await getAllSettings())[key];
+}
+
 /** 批量读取所有系统设置 */
 export async function getAllSettings(): Promise<Record<string, string | null>> {
   const db = await getDb();

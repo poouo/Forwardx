@@ -3,7 +3,6 @@ import { BUILTIN_THEMES, THEME_LIMITS, type ThemeDefinition, type ThemeSummary }
 import { normalizePersonalizationThemePresetId } from "../../shared/personalization";
 import { getSetting, getSettings, setSettings } from "./settingsRepository";
 import { withKeyedTaskLock } from "../keyedTaskLock";
-import { parseThemePackage } from "../themePackage";
 
 const REGISTRY = "personalizationThemePackages";
 const ACTIVE = "personalizationActiveTheme";
@@ -43,7 +42,7 @@ export async function themeDefinition(id: string) {
 
 export async function installTheme(archive: Buffer, replace: boolean) {
   let parsed: ThemeDefinition;
-  try { parsed = await parseThemePackage(archive); }
+  try { parsed = await (await import("../themePackage")).parseThemePackage(archive); }
   catch (cause) { throw new TRPCError({ code: "BAD_REQUEST", message: cause instanceof Error ? cause.message : "主题压缩包无效", cause }); }
   return withKeyedTaskLock(THEME_SETTINGS_LOCK, async () => {
     const settings = await getSettings([REGISTRY, ACTIVE, "personalizationTheme"]);

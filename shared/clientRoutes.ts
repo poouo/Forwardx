@@ -16,6 +16,7 @@ export const clientRoutes = [
   { path: "/billing", page: "Billing", dashboard: true, admin: true },
   { path: "/traffic-billing", page: "TrafficBilling", dashboard: true, admin: true },
   { path: "/plans", page: "Plans", dashboard: true, admin: true },
+  { path: "/apps", page: "Apps", dashboard: true, admin: true },
   { path: "/plugins", page: "Plugins", dashboard: true, admin: true },
   { path: "/plugins/sidebar/", page: "Plugins", dashboard: true, admin: true, prefix: true },
   { path: "/store", page: "Store", dashboard: true },

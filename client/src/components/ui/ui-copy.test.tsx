@@ -62,7 +62,9 @@ test("public homepage branding renders only one logo, including uploaded site lo
 
 test("sidebar menu toggles use consistent single-line rows without descriptions", () => {
   const settings = readFileSync("client/src/pages/Settings.tsx", "utf8");
-  const rows = settings.slice(settings.indexOf("{SIDEBAR_MENU_KEYS.map((key) => ("));
+  assert.match(settings, /const menuKeys = SIDEBAR_MENU_KEYS\.filter\(/);
+  const rows = settings.slice(settings.indexOf("{menuKeys.map((key) => ("));
+  assert.ok(rows.length > 0, "sidebar menu rows moved");
   const menu = rows.slice(0, rows.indexOf("</Dialog>"));
   assert.match(menu, /<span className="text-sm">\{translateText\(getSidebarMenuLabel\(key, true\)\)\}<\/span>/);
   assert.match(menu, /checked=\{sidebarMenu\[key\]\}/);
