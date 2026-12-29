@@ -111,6 +111,18 @@ test("SQLite host metric summaries seek only the latest two rows per host", asyn
     );
     assert.match(plan.map((row) => String(row.detail || "")).join(" | "), /idx_host_metrics_hostId_recordedAt/i);
 
+    const cleanupPlan = await runtime.queryRaw<{ detail?: string }>(
+      `EXPLAIN QUERY PLAN
+       SELECT id FROM host_metrics
+        WHERE recordedAt < ? AND id NOT IN (?, ?)
+        ORDER BY recordedAt ASC
+        LIMIT 2000`,
+      [now, 1, 2],
+    );
+    const cleanupDetail = cleanupPlan.map((row) => String(row.detail || "")).join(" | ");
+    assert.match(cleanupDetail, /idx_host_metrics_recordedAt_id/i);
+    assert.doesNotMatch(cleanupDetail, /USE TEMP B-TREE|SCAN host_metrics/i, cleanupDetail);
+
     await metrics.cleanOldHostMetrics(72);
     const retained = await metrics.getLatestHostMetrics(99);
     assert.equal(retained.length, 1, "only the last report survives retention");

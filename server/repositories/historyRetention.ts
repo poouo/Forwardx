@@ -51,9 +51,12 @@ export async function deleteExpiredHistoryRows(
   // mysql2 encodes JS numbers as DOUBLE in prepared statements. Some MySQL
   // versions reject that type for LIMIT with ER_WRONG_ARGUMENTS (1210).
   // Inline only our fixed integer batch size; keep all input values bound.
+  // Order by the time-leading index only. Appending id here makes MySQL
+  // filesort every expired row because the time-leading indexes do not include
+  // id; tie order inside the same timestamp does not matter for retention.
   const selection = `SELECT ${q("id")} FROM ${q(tableName)}
     WHERE ${prefix}${q(timeColumn)} < ?
-    ORDER BY ${q(timeColumn)} ASC, ${q("id")} ASC LIMIT ${HISTORY_DELETE_BATCH_SIZE}`;
+    ORDER BY ${q(timeColumn)} ASC LIMIT ${HISTORY_DELETE_BATCH_SIZE}`;
   // MySQL disallows selecting the delete target directly from an IN subquery.
   // The extra derived table materializes the bounded set of primary keys.
   const selectedIds = getDatabaseKind() === "mysql"

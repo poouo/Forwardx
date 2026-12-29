@@ -50,7 +50,8 @@ for (const dialect of ["mysql", "postgresql", "sqlite"]) {
         assert.deepEqual(params, [30, 12345]);
         assert.ok(sql.startsWith("DELETE FROM " + quote("traffic_stat_buckets")));
         assert.ok(sql.includes(quote("bucketMinutes") + " = ? AND " + quote("bucketStart") + " < ?"));
-        assert.ok(sql.includes("ORDER BY " + quote("bucketStart") + " ASC, " + quote("id") + " ASC"));
+        assert.ok(sql.includes("ORDER BY " + quote("bucketStart") + " ASC"));
+        assert.ok(!sql.includes(quote("bucketStart") + " ASC, " + quote("id")), "tie-breaker id would force a filesort");
         if (dialect === "mysql") assert.match(sql, /FROM \(SELECT[\s\S]+\) expired_history/);
         else assert.doesNotMatch(sql, /expired_history/);
       }
@@ -111,6 +112,7 @@ test("history cleanup predicates use time-leading SQLite indexes", async () => {
       ["forward_group_latency_stats", "recordedAt"],
       ["probe_counter_snapshots", "recordedAt"],
       ["forward_tests", "updatedAt"],
+      ["host_metrics", "recordedAt"],
     ] as const;
     for (const [table, column] of cases) {
       const plan = sqlite.prepare(

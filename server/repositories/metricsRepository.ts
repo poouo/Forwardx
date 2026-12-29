@@ -191,23 +191,36 @@ export async function insertHostMetric(metric: InsertHostMetric) {
   await db.insert(hostMetrics).values(metric);
 }
 
+async function latestHostMetricIds() {
+  const q = quoteIdentifier;
+  const rows = await queryRaw<any>(
+    `SELECT (
+       SELECT latest.${q("id")} FROM ${q("host_metrics")} latest
+       WHERE latest.${q("hostId")} = h.${q("id")}
+       ORDER BY latest.${q("recordedAt")} DESC, latest.${q("id")} DESC
+       LIMIT 1
+     ) AS ${q("keepId")}
+     FROM ${q("hosts")} h`,
+  );
+  return (rows as any[])
+    .map((row) => Number(row?.keepId))
+    .filter((id) => Number.isInteger(id) && id > 0);
+}
+
 export async function cleanOldHostMetrics(retainHours: number = 72) {
   const db = await getDb();
   if (!db) return;
   const cutoff = retentionCutoffSeconds(retainHours);
   const q = quoteIdentifier;
   // Keep one sample for each existing host even after its chart history expires.
+  // Resolve those ids once per pass instead of evaluating correlated latest and
+  // host-exists subqueries for every expired row. Together with the
+  // (recordedAt, id) index, each bounded DELETE now walks an index prefix in
+  // order and only touches the rows it removes.
+  const keepIds = await latestHostMetricIds();
   await deleteExpiredHistoryRows("host_metrics", "recordedAt", cutoff, {
-    whereSql: `(
-      ${q("host_metrics")}.${q("id")} <> (
-        SELECT latest.${q("id")} FROM ${q("host_metrics")} latest
-        WHERE latest.${q("hostId")} = ${q("host_metrics")}.${q("hostId")}
-        ORDER BY latest.${q("recordedAt")} DESC, latest.${q("id")} DESC
-        LIMIT 1
-      ) OR NOT EXISTS (
-        SELECT 1 FROM ${q("hosts")} WHERE ${q("hosts")}.${q("id")} = ${q("host_metrics")}.${q("hostId")}
-      )
-    )`,
+    whereSql: keepIds.length > 0 ? `${q("id")} NOT IN (${keepIds.map(() => "?").join(", ")})` : undefined,
+    whereParams: keepIds,
   });
 }
 
