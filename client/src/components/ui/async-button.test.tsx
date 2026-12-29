@@ -101,9 +101,15 @@ test("pending buttons immediately block repeat submissions without replacing or 
 
 test("personalization save buttons keep their labels and block duplicate section submissions", () => {
   const settings = readFileSync("client/src/pages/SettingsPersonalization.tsx", "utf8");
-  const backgroundButton = settings.match(/<Button\s+type="button"\s+onClick=\{handleSaveBackground\}[\s\S]*?<\/Button>/)?.[0] || "";
-  assert.match(backgroundButton, /disabled=\{compressingBackground \|\| isSavingPersonalization\("background"\)\}/);
-  assert.match(backgroundButton, /translateText\("保存背景"\)/);
-  assert.doesNotMatch(backgroundButton, /\? translateText|保存中/);
+  const editor = readFileSync("client/src/components/themes/ThemeEditor.tsx", "utf8");
   assert.match(settings, /if \(personalizationSaving\) return;/);
+  // Background and other theme settings live in the theme editor now. Both
+  // save actions must keep their label and stay locked while an image is
+  // being compressed or a save request is in flight.
+  const saveButtons = editor.match(/<Button[^>]*disabled=\{compressingBackground \|\| save\.isPending\}[^>]*>[\s\S]*?<\/Button>/g) || [];
+  assert.ok(saveButtons.length >= 2, "theme editor save actions should block duplicate submissions");
+  for (const button of saveButtons) {
+    assert.match(button, /translateText\("保存配置"\)/);
+    assert.doesNotMatch(button, /\? translateText|保存中/);
+  }
 });
