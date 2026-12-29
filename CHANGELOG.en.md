@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+## [2.3.314] - 2026-12-29
+
+### Host monitoring
+
+- Fixed host metric cleanup taking many minutes on MySQL, occupying CPU and blocking new host metric inserts. Cleanup no longer runs per-row correlated subqueries to find each host latest sample and check whether the host exists. Each pass now resolves the latest sample IDs to keep for existing hosts once, then deletes in bounded batches ordered by the time index.
+- Added a `(recordedAt, id)` index on `host_metrics` and removed the id tie-breaker from the cleanup selection ordering, avoiding a filesort over all expired rows. History cleanup jobs now use the maintenance query budget so a bounded DELETE that outlives the default 30-second request timeout is not disconnected on the client while MySQL keeps executing it, which previously caused another DELETE to stack every five minutes.
+- The 72-hour retention window, keeping the latest sample of each existing host, and removing old rows for deleted hosts remain unchanged. No metric fields or UI behavior are removed or altered.
+
+### Versions
+
+- This release is panel `2.3.314`, Android / iOS remain `2.4.28`, Agent `2.2.222`, and ForwardX FXP runtime `2.2.126`. This is a panel-side cleanup and index fix; Agents and mobile clients do not need an upgrade and mobile clients receive the fix with their existing versions.
+- Existing MySQL, PostgreSQL and SQLite databases automatically get the new `host_metrics` index on panel startup. Back up the database as usual before upgrading.
 ## [2.3.313] - 2026-12-29
 
 Key changes since the previous release `2.3.312`:

@@ -4,12 +4,12 @@
 
 | 组件 | 版本 |
 | --- | --- |
-| 面板 | 2.3.313 |
+| 面板 | 2.3.314 |
 | Android / iOS | 2.4.28 |
 | Agent | 2.2.222 |
 | FXP 运行时 | 2.2.126 |
 
-`2.3.313` 于 2026-12-29 发布，包含应用模块化与轻量模式、主题管理与官方主题、V2 UDP 混淆优化的 TCP 承载改进、已知代理目标拦截，以及规则删除和 USDT 支付修复。OpenWrt 主机需通过匹配架构的 `.ipk` 软件包手动升级；Android / iOS 客户端需同步更新才能使用新的内置页面。升级前请阅读[升级与备份](./upgrade-backup.md)。完整记录见 [中文 changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.md) / [English changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.en.md)。
+`2.3.314` 于 2026-12-29 发布，修复主机监控指标清理任务在 MySQL 上长时间运行、重复叠加并阻塞主机指标写入的问题。该修复仅涉及面板端清理逻辑与 `host_metrics` 索引，Agent、FXP 运行时、Android / iOS 和 OpenWrt 软件包版本均无需变更；升级面板后启动时会自动补齐索引。升级前请阅读[升级与备份](./upgrade-backup.md)。完整记录见 [中文 changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.md) / [English changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.en.md)。
 
 表中是仓库源码里的版本号。各平台安装包由 GitHub Actions 分别构建，完成时间有先后，升级前请确认 [GitHub Releases](https://github.com/poouo/Forwardx/releases) 里已经有对应附件。Android 和 iOS 共用一个 App 版本号，与面板、Agent、FXP 的版本号各自独立；iOS 包需要 [自行签名](./mobile-app.md)。
 
