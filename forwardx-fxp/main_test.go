@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/poouo/Forwardx/shared/protocolguard"
+
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -23,7 +25,7 @@ func TestDetectHTTPProtocolRequiresRequestLine(t *testing.T) {
 		"GET /\x00 HTTP/1.1\r\n",
 		"GET example.com HTTP/1.1\r\n",
 	} {
-		if detectHTTPProtocol([]byte(sample)) {
+		if protocolguard.HTTP([]byte(sample)) {
 			t.Fatalf("unexpected HTTP detection for %q", sample)
 		}
 	}
@@ -33,7 +35,7 @@ func TestDetectHTTPProtocolRequiresRequestLine(t *testing.T) {
 		"CONNECT example.com:443 HTTP/1.1\r\n",
 		"GET https://example.com/ HTTP/1.1\r\n",
 	} {
-		if !detectHTTPProtocol([]byte(sample)) {
+		if !protocolguard.HTTP([]byte(sample)) {
 			t.Fatalf("expected HTTP detection for %q", sample)
 		}
 	}

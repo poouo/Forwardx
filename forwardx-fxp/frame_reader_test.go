@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/poouo/Forwardx/shared/protocolguard"
+
 	"bytes"
 	"encoding/binary"
 	"errors"
@@ -194,6 +196,43 @@ func TestBorrowedFrameReleasedBeforeWaitingForNextHeader(t *testing.T) {
 	}}
 	if _, err := r.readFrame(); !errors.Is(err, io.EOF) {
 		t.Fatalf("expected EOF: %v", err)
+	}
+}
+
+func TestFXPRequiresSOCKSReply(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		greeting, extra, reply []byte
+		block                  bool
+	}{
+		{"socks5", []byte{5, 2, 0, 2}, nil, []byte{5, 2}, true},
+		{"socks4", []byte{4, 1, 0, 80, 1, 2, 3, 4, 0}, nil, []byte{0, 90, 0, 80, 1, 2, 3, 4}, true},
+		{"method mismatch", []byte{5, 1, 0}, nil, []byte{5, 2}, false},
+		{"encrypted collision", []byte{5, 2, 0, 2}, []byte{124, 66, 45}, []byte{5, 0}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inspect := protocolguard.New(protocolPolicy{BlockSocks: true})
+			for _, part := range [][]byte{tc.greeting[:1], tc.greeting[1:], tc.extra} {
+				if _, block := inspect.Client(part); block {
+					t.Fatal("blocked before server reply")
+				}
+			}
+			writer, reader, _ := frameTestPair(t)
+			for _, frame := range [][]byte{tc.reply[:1], tc.reply[1:], nil} {
+				if err := writer.writeFrame(frame); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out := &frameTestConn{}
+			err := copySecureToPlainWithPolicy(out, reader, nil, nil, inspect, nil)
+			if tc.block {
+				if err == nil || !strings.Contains(err.Error(), "protocol blocked: socks") || out.Len() >= len(tc.reply) {
+					t.Fatalf("err=%v bytes=%d", err, out.Len())
+				}
+			} else if err != nil || !bytes.Equal(out.Bytes(), tc.reply) {
+				t.Fatalf("err=%v output=%x", err, out.Bytes())
+			}
+		})
 	}
 }
 

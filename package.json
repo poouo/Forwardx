@@ -1,13 +1,13 @@
 {
   "name": "forwardx",
-  "version": "2.3.312",
+  "version": "2.3.313",
   "description": "ForwardX 多主机端口转发与隧道管理面板",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
   "scripts": {
     "test:user-entry": "node --import tsx --test server/userImpersonation.test.ts client/src/lib/userImpersonation.test.ts",
-    "test:themes": "node --import tsx --test server/themes.test.ts server/themePackage.test.ts server/themeDownload.test.ts server/themeUpload.test.ts shared/themeViews.test.ts client/src/lib/managedTheme.test.ts client/src/components/themes/ThemeBlocks.test.tsx",
+    "test:themes": "node --import tsx --test server/themes.test.ts server/market.test.ts server/themePackage.test.ts server/themeDownload.test.ts server/themeUpload.test.ts shared/themeViews.test.ts client/src/lib/managedTheme.test.ts client/src/components/themes/ThemeBlocks.test.tsx",
     "themes:package": "node --import tsx scripts/package-themes.ts",
     "test:memory": "node --import tsx --test server/databaseLazyLoading.test.ts server/idleResourceCache.test.ts server/operationsSourceGeoLifecycle.test.ts server/routineDependencyLoading.test.ts",
     "test:developer-announcements": "node --import tsx --test server/developerAnnouncements.test.ts server/panelUpdateCache.test.ts client/src/components/DeveloperAnnouncement.test.ts",

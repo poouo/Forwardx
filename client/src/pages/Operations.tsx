@@ -83,7 +83,7 @@ export default function OperationsPage() {
     { title: t("来源 IP"), value: String(sources.data?.totals?.ips ?? "—"), icon: Globe2 },
     { title: t("当前在线主机"), value: `${online}/${hostCount}`, icon: Server, hint: t("实时状态，不随日期范围变化") },
   ];
-  return <DashboardLayout><div className="w-full min-w-0 space-y-6">
+  return <DashboardLayout><div className="w-full min-w-0 space-y-6" data-theme-part="operations">
     <div className="pearl-page-header"><div><h1 className="text-2xl font-bold tracking-tight">{t("运维看板")}</h1><OperationsPeriodSummary {...dates} /><p className="mt-1 text-xs text-muted-foreground">{t("流量与财务汇总约每分钟更新")}</p></div>
       <div className="pearl-toolbar flex flex-wrap items-center gap-2">
         <OperationsRefreshSelect seconds={autoRefresh.seconds} onChange={autoRefresh.onChange} />
@@ -103,13 +103,13 @@ export default function OperationsPage() {
       </div>
     </OperationsDateFilter>
     {(overview.error || sources.error) && <div role="alert" className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"><AlertCircle className="size-4 shrink-0" />{overview.error?.message || sources.error?.message}</div>}
-    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{cards.map(card => <SummaryMetricCard key={card.title} {...card} value={overview.isLoading ? "—" : card.value} />)}</div>
+    <div data-theme-part="operations-stats" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{cards.map(card => <SummaryMetricCard key={card.title} {...card} value={overview.isLoading ? "—" : card.value} />)}</div>
     <OperationsFinanceSummary {...scopedDates} refreshInterval={refreshInterval} />
-    <Card><CardHeader><CardTitle className="text-base">{t("流量趋势")}</CardTitle><p className="text-xs text-muted-foreground">{overview.data?.since ? t("数据自 {0} 起积累，升级前的历史不会补算。", [operationsDate(Number(overview.data.since))]) : t("数据将在新版本接收流量上报后开始积累。")}</p></CardHeader><CardContent>
+    <Card data-theme-panel="trend"><CardHeader><CardTitle className="text-base">{t("流量趋势")}</CardTitle><p className="text-xs text-muted-foreground">{overview.data?.since ? t("数据自 {0} 起积累，升级前的历史不会补算。", [operationsDate(Number(overview.data.since))]) : t("数据将在新版本接收流量上报后开始积累。")}</p></CardHeader><CardContent>
       <div className="h-64 min-w-0 overflow-hidden">{trend.length ? <ResponsiveContainer width="100%" height="100%"><AreaChart data={trend}><CartesianGrid strokeDasharray="3 3" stroke="var(--border)" /><XAxis dataKey="date" tick={{ fontSize: 11 }} /><YAxis tickFormatter={bytes} width={80} tick={{ fontSize: 11 }} /><Tooltip formatter={value => bytes(value)} contentStyle={{ background: "var(--card)", borderColor: "var(--border)", borderRadius: 12 }} /><Area type="monotone" dataKey="bytesIn" name={t("入向流量")} stroke="var(--chart-1)" fill="var(--chart-1)" fillOpacity={0.15} /><Area type="monotone" dataKey="bytesOut" name={t("出向流量")} stroke="var(--chart-2)" fill="var(--chart-2)" fillOpacity={0.12} /></AreaChart></ResponsiveContainer> : <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("暂无数据")}</div>}</div>
     </CardContent></Card>
-    <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-4"><Ranking title={t("用户流量排行")} rows={rankedUsers} /><Ranking title={t("主机流量排行")} rows={overview.data?.hosts || []} /><Ranking title={t("规则流量排行")} rows={overview.data?.rules || []} ruleLabels /><Ranking title={t("资源流量排行")} rows={overview.data?.resources || []} /></div>
-    <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle className="text-base">{t("中国来源分布")}</CardTitle><div className="flex items-center gap-2"><Switch id="source-collection" checked={enabled} disabled={sources.isLoading || collection.isPending} onCheckedChange={checked => checked ? setConfirm("collect") : collection.mutate({ enabled: false })} /><Label htmlFor="source-collection">{t("采集来源 IP")}</Label></div></div>
+    <div data-theme-part="operations-rankings" className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-4"><Ranking title={t("用户流量排行")} rows={rankedUsers} /><Ranking title={t("主机流量排行")} rows={overview.data?.hosts || []} /><Ranking title={t("规则流量排行")} rows={overview.data?.rules || []} ruleLabels /><Ranking title={t("资源流量排行")} rows={overview.data?.resources || []} /></div>
+    <Card data-theme-panel="sources"><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle className="text-base">{t("中国来源分布")}</CardTitle><div className="flex items-center gap-2"><Switch id="source-collection" checked={enabled} disabled={sources.isLoading || collection.isPending} onCheckedChange={checked => checked ? setConfirm("collect") : collection.mutate({ enabled: false })} /><Label htmlFor="source-collection">{t("采集来源 IP")}</Label></div></div>
       <p className="text-xs leading-relaxed text-muted-foreground">{t("仅管理员可见。入口连接定期采样，短连接可能遗漏；NAT/代理后记录实际可见 IP。采样流量不是计费用量。")}</p>
     </CardHeader><CardContent className="grid items-start gap-6 xl:grid-cols-[1.2fr_1fr]">
       <OperationsChinaMap provinces={sources.data?.provinces || []} unmappedIps={sources.data?.unmappedIps || 0} foreignIps={sources.data?.foreignIps || []} foreignCount={sources.data?.foreignCount || 0} unknownIps={sources.data?.unknownIps || 0}

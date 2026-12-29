@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/poouo/Forwardx/shared/protocolguard"
+
 	"bufio"
 	"bytes"
 	"context"
@@ -29,7 +31,7 @@ import (
 	"time"
 )
 
-var Version = "2.2.221"
+var Version = "2.2.222"
 var agentProcessStartedAt = time.Now()
 var agentBootID = readAgentBootID()
 var runtimeAgentToken atomic.Value
@@ -130,9 +132,6 @@ const actionSlowHandleThreshold = 15 * time.Second
 const actionShellTimeout = 90 * time.Second
 const actionShellSlowThreshold = 5 * time.Second
 const shellInlineMaxBytes = 8 * 1024
-const protocolGuardSampleMaxBytes = 512
-const protocolGuardTLSMinRecordSize = 64
-const protocolGuardSOCKS5MaxMethods = 16
 const protocolGuardUDPIdleTimeout = 2 * time.Minute
 
 // Each UDP session owns a socket, goroutine and maximum-size datagram buffer.
@@ -2722,15 +2721,7 @@ type fxpUDPTarget struct {
 	TargetPort int    `json:"targetPort"`
 }
 
-type protocolPolicy struct {
-	BlockHTTP  bool `json:"blockHttp"`
-	BlockSocks bool `json:"blockSocks"`
-	BlockTLS   bool `json:"blockTls"`
-}
-
-func (p protocolPolicy) enabled() bool {
-	return p.BlockHTTP || p.BlockSocks || p.BlockTLS
-}
+type protocolPolicy = protocolguard.Policy
 
 type guardRule struct {
 	RuleID               int            `json:"ruleId"`

@@ -1,6 +1,5 @@
 import { getFormatLocale } from "@/i18n";
 import { t as translateText } from "@/i18n";
-import { appIds, type AppId } from "@shared/panelApps";
 import { usePanelApp } from "@/lib/usePanelApp";
 import NotificationSettingsCard from "@/components/NotificationSettingsCard";
 import GoogleLoginSettingsCard from "@/components/GoogleLoginSettingsCard";
@@ -43,7 +42,7 @@ import {
   type ForwardProtocolSettings,
 } from "@shared/forwardTypes";
 import {
-  SIDEBAR_MENU_KEYS,
+  filterSidebarMenuKeysByApps,
   getSidebarMenuLabel,
   normalizeSidebarMenuSettings,
   type SidebarMenuKey,
@@ -58,7 +57,7 @@ import { Copy, CheckCircle2, Settings2, Download, Github, Mail, Send, Globe, Shi
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { lazy, Suspense, useMemo, useRef, useState, useEffect } from "react";
 import { toast } from "@/lib/localizedToast";
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
 const BackupRestoreSection = lazy(() => import("./SettingsBackup").then(m => ({ default: m.BackupRestoreSection })));
 const PanelLogsSection = lazy(() => import("./PanelLogsSection").then(m => ({ default: m.PanelLogsSection })));
 const TelegramBotSettingsCard = lazy(() => import("./SettingsIntegrations").then(m => ({ default: m.TelegramBotSettingsCard })));
@@ -194,7 +193,8 @@ function getSettingsTab(location: string): SettingsTab {
 function SettingsContent() {
   const messaging = usePanelApp("messaging");
   const { user } = useAuth();
-  const [location, setLocation] = useLocation();
+  const [path, setLocation] = useLocation();
+  const location = path + "?" + useSearch();
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => getSettingsTab(location));
 
   useEffect(() => {
@@ -323,10 +323,7 @@ function normalizePublicHostMonitorPathInput(value: string) {
 
 function SystemInfoSection() {
   const { data: appInfo } = trpc.system.publicInfo.useQuery(undefined, { staleTime: 30000 });
-  const menuKeys = SIDEBAR_MENU_KEYS.filter(key => {
-    const id = key === "plans" || key === "billing" ? "commerce" : key;
-    return !appIds.includes(id as AppId) || appInfo?.enabledApps?.includes(id as AppId) !== false;
-  });
+  const menuKeys = filterSidebarMenuKeysByApps(appInfo?.enabledApps);
   const utils = trpc.useUtils();
   const { data: settings, isLoading } = trpc.system.getSettings.useQuery();
   const { data: upgradeStatus, refetch: refetchUpgradeStatus } = trpc.system.upgradeStatus.useQuery(
@@ -350,6 +347,7 @@ function SystemInfoSection() {
   const [authCaptchaProvider, setAuthCaptchaProvider] = useState<AuthCaptchaProvider>("cap");
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
   const [lookingGlassUserEnabled, setLookingGlassUserEnabled] = useState(true);
+  const [blockedTargets, setBlockedTargets] = useState("");
   const [forwardProtocols, setForwardProtocols] = useState<ForwardProtocolSettings>(() => normalizeForwardProtocolSettings());
   const [sidebarMenu, setSidebarMenu] = useState<SidebarMenuSettings>(() => normalizeSidebarMenuSettings());
   const [githubAcceleratorEnabled, setGithubAcceleratorEnabled] = useState(false);
@@ -797,6 +795,7 @@ function SystemInfoSection() {
   };
 
   const resetForwardProtocolDraft = () => {
+    setBlockedTargets(settings && "blockedForwardTargets" in settings ? String(settings.blockedForwardTargets ?? "") : "");
     setForwardProtocols(normalizeForwardProtocolSettings(settings?.forwardProtocols));
   };
 
@@ -813,7 +812,7 @@ function SystemInfoSection() {
   const handleSaveForwardProtocols = () => {
     saveSystemSettings(
       "forwardProtocols",
-      { forwardProtocols },
+      { forwardProtocols, blockedForwardTargets: blockedTargets },
       { onSuccess: () => setShowForwardProtocolDialog(false) },
     );
   };
@@ -1783,6 +1782,13 @@ function SystemInfoSection() {
                   ))}
                 </div>
               </div>
+            </div>
+            <div className="mt-3 space-y-1.5">
+              <Label htmlFor="blocked-targets">{translateText("禁止转发目标（含已知 SS / SS2022 节点）")}</Label>
+              <textarea id="blocked-targets" rows={3} maxLength={32768} spellCheck={false} value={blockedTargets}
+                onChange={event => setBlockedTargets(event.target.value)} placeholder={"example.org:8388\n[2001:db8::1]:8388"}
+                className="block w-full rounded-md border bg-background p-2 font-mono text-sm" />
+              <p className="text-xs text-muted-foreground">{translateText("每行一个地址和端口。主目标或备用目标精确匹配时，全站暂停该规则的所有流量。留空关闭。")}</p>
             </div>
           </div>
           <DialogFooter className="shrink-0 gap-2 border-t border-border/40 pt-3 sm:border-0 sm:pt-0">

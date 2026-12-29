@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/poouo/Forwardx/shared/protocolguard"
+
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -384,117 +386,6 @@ func (s *protocolGuardServer) waitRate(ctx context.Context, direction protocolGu
 		bytes -= n
 	}
 	return nil
-}
-
-type protocolGuardInspection struct {
-	mu                   sync.Mutex
-	policy               protocolPolicy
-	clientSample         []byte
-	serverSample         []byte
-	socksVersion         byte
-	socks5Methods        map[byte]bool
-	socksCandidate       atomic.Bool
-	clientInspectionDone bool
-	blocked              bool
-}
-
-func newProtocolGuardInspection(policy protocolPolicy) *protocolGuardInspection {
-	return &protocolGuardInspection{policy: policy}
-}
-
-func (i *protocolGuardInspection) inspectClient(chunk []byte) (string, bool) {
-	if i == nil || len(chunk) == 0 || !i.policy.enabled() {
-		return "", false
-	}
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.blocked || i.clientInspectionDone {
-		return "", false
-	}
-	if len(i.clientSample) < protocolGuardSampleMaxBytes {
-		remaining := protocolGuardSampleMaxBytes - len(i.clientSample)
-		if remaining > len(chunk) {
-			remaining = len(chunk)
-		}
-		i.clientSample = append(i.clientSample, chunk[:remaining]...)
-	}
-	if i.policy.BlockHTTP && detectHTTPProtocol(i.clientSample) {
-		i.blocked = true
-		i.clientInspectionDone = true
-		i.socksCandidate.Store(false)
-		return "http", true
-	}
-	if i.policy.BlockTLS && detectTLSProtocol(i.clientSample) {
-		i.blocked = true
-		i.clientInspectionDone = true
-		i.socksCandidate.Store(false)
-		return "tls", true
-	}
-	if !i.policy.BlockSocks {
-		i.clientInspectionDone = len(i.clientSample) >= protocolGuardSampleMaxBytes
-		return "", false
-	}
-	version, methods, ok := detectSocksClientHandshake(i.clientSample)
-	if !ok {
-		i.socksVersion = 0
-		i.socks5Methods = nil
-		i.serverSample = nil
-		i.socksCandidate.Store(false)
-		i.clientInspectionDone = len(i.clientSample) >= protocolGuardSampleMaxBytes
-		return "", false
-	}
-	i.socksVersion = version
-	i.socks5Methods = methods
-	i.serverSample = nil
-	i.socksCandidate.Store(true)
-	return "", false
-}
-
-func (i *protocolGuardInspection) inspectServer(chunk []byte) (string, bool) {
-	if i == nil || len(chunk) == 0 || !i.socksCandidate.Load() {
-		return "", false
-	}
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.blocked || i.socksVersion == 0 {
-		return "", false
-	}
-	if len(i.serverSample) < 16 {
-		remaining := 16 - len(i.serverSample)
-		if remaining > len(chunk) {
-			remaining = len(chunk)
-		}
-		i.serverSample = append(i.serverSample, chunk[:remaining]...)
-	}
-	switch i.socksVersion {
-	case 0x05:
-		if len(i.serverSample) < 2 {
-			return "", false
-		}
-		method := i.serverSample[1]
-		if i.serverSample[0] == 0x05 && (method == 0xff || i.socks5Methods[method]) {
-			i.blocked = true
-			i.clientInspectionDone = true
-			i.socksCandidate.Store(false)
-			return "socks", true
-		}
-	case 0x04:
-		if len(i.serverSample) < 8 {
-			return "", false
-		}
-		status := i.serverSample[1]
-		if (i.serverSample[0] == 0x00 || i.serverSample[0] == 0x04) && status >= 0x5a && status <= 0x5d {
-			i.blocked = true
-			i.clientInspectionDone = true
-			i.socksCandidate.Store(false)
-			return "socks", true
-		}
-	}
-	i.socksVersion = 0
-	i.socks5Methods = nil
-	i.serverSample = nil
-	i.socksCandidate.Store(false)
-	return "", false
 }
 
 func guardID(rule guardRule) string {
@@ -957,7 +848,7 @@ func (s *protocolGuardServer) handleConn(cfg Config, client net.Conn) {
 			}
 		}
 	}
-	inspection := newProtocolGuardInspection(s.rule.Policy)
+	inspection := protocolguard.New(s.rule.Policy)
 	errCh := make(chan error, 2)
 	go func() { errCh <- s.copyTCPToTargetWithGuard(connCtx, cfg, client, target, first, inspection) }()
 	go func() { errCh <- s.copyTCPToClientWithGuard(connCtx, cfg, client, target, inspection) }()
@@ -971,12 +862,12 @@ func (s *protocolGuardServer) handleConn(cfg Config, client net.Conn) {
 	<-errCh
 }
 
-func (s *protocolGuardServer) copyTCPToTargetWithGuard(ctx context.Context, cfg Config, client net.Conn, target net.Conn, initial []byte, inspection *protocolGuardInspection) error {
+func (s *protocolGuardServer) copyTCPToTargetWithGuard(ctx context.Context, cfg Config, client net.Conn, target net.Conn, initial []byte, inspection *protocolguard.Inspection) error {
 	writeChunk := func(chunk []byte) error {
 		if len(chunk) == 0 {
 			return nil
 		}
-		if proto, blocked := inspection.inspectClient(chunk); blocked {
+		if proto, blocked := inspection.Client(chunk); blocked {
 			enqueueProtocolBlockReport(cfg, s.rule, proto)
 			return fmt.Errorf("protocol blocked: %s", proto)
 		}
@@ -1005,14 +896,14 @@ func (s *protocolGuardServer) copyTCPToTargetWithGuard(ctx context.Context, cfg 
 	}
 }
 
-func (s *protocolGuardServer) copyTCPToClientWithGuard(ctx context.Context, cfg Config, client net.Conn, target net.Conn, inspection *protocolGuardInspection) error {
+func (s *protocolGuardServer) copyTCPToClientWithGuard(ctx context.Context, cfg Config, client net.Conn, target net.Conn, inspection *protocolguard.Inspection) error {
 	buf := getAgentByteBuffer(32 * 1024)
 	defer putAgentByteBuffer(buf)
 	for {
 		n, err := target.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
-			if proto, blocked := inspection.inspectServer(chunk); blocked {
+			if proto, blocked := inspection.Server(chunk); blocked {
 				enqueueProtocolBlockReport(cfg, s.rule, proto)
 				return fmt.Errorf("protocol blocked: %s", proto)
 			}
@@ -1509,127 +1400,6 @@ func buildProxyProtocolV1(info proxyProtocolInfo, fallbackSource net.Addr, targe
 		return "PROXY UNKNOWN\r\n"
 	}
 	return fmt.Sprintf("PROXY %s %s %s %d %d\r\n", family, sourceIP, destIP, sourcePort, destPort)
-}
-
-func detectHTTPProtocol(data []byte) bool {
-	if bytes.HasPrefix(data, []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")) {
-		return true
-	}
-	limit := minInt(len(data), 256)
-	if limit < len("GET / HTTP/1.0\r\n") {
-		return false
-	}
-	lineEnd := bytes.Index(data[:limit], []byte("\r\n"))
-	if lineEnd < 0 {
-		return false
-	}
-	parts := bytes.Split(data[:lineEnd], []byte{' '})
-	if len(parts) != 3 {
-		return false
-	}
-	method := string(parts[0])
-	switch method {
-	case "GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "CONNECT", "TRACE":
-	default:
-		return false
-	}
-	version := string(parts[2])
-	if version != "HTTP/1.0" && version != "HTTP/1.1" {
-		return false
-	}
-	return validHTTPRequestTarget(method, parts[1])
-}
-
-func validHTTPRequestTarget(method string, target []byte) bool {
-	if len(target) == 0 {
-		return false
-	}
-	for _, value := range target {
-		if value < 0x21 || value > 0x7e {
-			return false
-		}
-	}
-	if method == "CONNECT" {
-		return bytes.Contains(target, []byte{':'})
-	}
-	if bytes.Equal(target, []byte("*")) {
-		return method == "OPTIONS"
-	}
-	if target[0] == '/' {
-		return true
-	}
-	lower := bytes.ToLower(target)
-	return bytes.HasPrefix(lower, []byte("http://")) || bytes.HasPrefix(lower, []byte("https://"))
-}
-
-func detectTLSProtocol(data []byte) bool {
-	if len(data) < 9 {
-		return false
-	}
-	if data[0] != 0x16 || data[1] != 0x03 || data[2] < 0x01 || data[2] > 0x04 {
-		return false
-	}
-	recordLen := int(binary.BigEndian.Uint16(data[3:5]))
-	if recordLen < protocolGuardTLSMinRecordSize || recordLen > 18432 {
-		return false
-	}
-	if data[5] != 0x01 {
-		return false
-	}
-	handshakeLen := int(data[6])<<16 | int(data[7])<<8 | int(data[8])
-	if handshakeLen <= 0 || handshakeLen+4 > recordLen {
-		return false
-	}
-	return true
-}
-
-func detectSocksProtocol(data []byte) bool {
-	_, _, ok := detectSocksClientHandshake(data)
-	return ok
-}
-
-func detectSocksClientHandshake(data []byte) (byte, map[byte]bool, bool) {
-	if len(data) < 2 {
-		return 0, nil, false
-	}
-	if data[0] == 0x04 {
-		return 0x04, nil, detectSocks4Request(data)
-	}
-	if data[0] != 0x05 {
-		return 0, nil, false
-	}
-	nMethods := int(data[1])
-	if nMethods <= 0 || nMethods > protocolGuardSOCKS5MaxMethods || len(data) != 2+nMethods {
-		return 0, nil, false
-	}
-	methods := make(map[byte]bool, nMethods)
-	for _, method := range data[2:] {
-		if method == 0xff || methods[method] {
-			return 0, nil, false
-		}
-		methods[method] = true
-	}
-	return 0x05, methods, true
-}
-
-func detectSocks4Request(data []byte) bool {
-	if len(data) < 9 || data[0] != 0x04 || (data[1] != 0x01 && data[1] != 0x02) {
-		return false
-	}
-	userEnd := bytes.IndexByte(data[8:], 0x00)
-	if userEnd < 0 {
-		return false
-	}
-	end := 8 + userEnd + 1
-	isSocks4A := data[4] == 0x00 && data[5] == 0x00 && data[6] == 0x00 && data[7] != 0x00
-	if isSocks4A {
-		domainEnd := bytes.IndexByte(data[end:], 0x00)
-		if domainEnd <= 0 {
-			return false
-		}
-		end += domainEnd + 1
-	}
-	return end == len(data)
 }
 
 type protocolBlockReportEvent struct {

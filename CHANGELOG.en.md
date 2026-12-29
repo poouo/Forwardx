@@ -4,6 +4,53 @@
 
 ## [Unreleased]
 
+## [2.3.313] - 2026-12-29
+
+Key changes since the previous release `2.3.312`:
+
+### App center and lightweight mode
+
+- Optional panel features are now eight separately packaged app modules: Plans & Billing, Online Payments, Affiliates, Support Tickets, Operations, Announcements, Network Tests, and Notifications & AI Assistant. Admins can download, install, enable, disable and uninstall them from the App Center. New installs use lightweight mode with only core features; upgrades keep previous features, menu preferences and business switches.
+- The first-run setup wizard offers optional modules and defaults to the lightweight profile. Payments and Affiliates automatically include Plans & Billing as a dependency. A failed module download or verification does not block access to the dashboard; it can be retried from the App Center.
+- App Center now has App Modules, Theme Management and Download Market sections. Besides the official GitHub market, up to 16 third-party markets can be added at once. Items can be filtered by source and searched, each item shows its source, the same item from different markets is listed separately, and removing a market does not uninstall installed content. The official `forwardx-market.json` and theme packages are published with each GitHub Release.
+- Offline `.fxmod` installation, copyable download links and local offline sources are supported. Full compatibility bundles and Docker images keep offline modules; the lite bundle downloads selected modules from the matching GitHub Release on first setup. Module packages are verified for build version, size and SHA-256 before loading.
+- If a module package is missing after a partial upgrade or file loss, the core panel still starts. Unavailable modules are hidden from the available list and sidebar, their routes report that the app is not installed, and App Center marks them for re-download. Core payment callbacks and historical order handling remain available.
+- Sidebar menu visibility settings now follow module installation state: toggles are hidden for modules that are not installed, installing a module enables its menu by default, and a manual off choice is preserved. Existing installations without module state records keep their previous menu behavior.
+
+### Theme management and official themes
+
+- The six built-in color presets are consolidated into ForwardX Classic (Ink, Teal, Forest, Wisteria, Ember and Sakura). Upgrades preserve the active preset, background, uploaded images and installed themes; the previous background moves to the theme active during the upgrade.
+- Theme Management in App Center can install, configure, apply, update and uninstall themes; ForwardX Classic cannot be uninstalled. Switching or uninstalling keeps theme settings and uploaded backgrounds, and reinstalling a theme with the same ID restores them.
+- New official theme Lucent (浮光蝶影): an anime-inspired theme with a silver-haired girl and butterflies, translucent sidebar and light cards, floating motes and click butterfly effects (configurable or disabled in theme settings), with matching styles for hosts, rules, links, dashboard, operations, public monitor and login pages. Its wallpaper is a site-wide background only, not embedded in cards, and supports opacity, blur, replacement or removal.
+- New official themes Tide (compact teal sidebar and adaptive host grid) and Iris (top navigation, wisteria cards and centered login page; horizontal desktop navigation, compact icons on tablets and a drawer on phones, with secondary items in More). Host cards now use adaptive width-based columns; the single-column layout and right-navigation option were removed. Top navigation preloads routes and removes click transition delay.
+- Theme management, configuration, market and preview now use real page screenshots with zoom and 100% original-size viewing. Third-party themes can supply a `preview` image in `theme.json`.
+- Fixed the collapsed Lucent sidebar offset and scrollbar spacing, and the butterfly animation snapping at the end.
+
+### Payments
+
+- USDT no longer exposes the payment gateway or redirects to a hosted checkout. Orders return only the receiving address, amount and other required fields, and the checkout shows the QR code or copyable address without a gateway link or gateway QR code. Legacy gateway orders that only return a checkout URL and no receiving address or exact amount can no longer be paid directly; create a new order or use a compatible gateway.
+- Added global payment notifications: Channel errors alerts admins about configuration issues or failures during order creation, status queries, payment verification or crediting (at most once per channel and stage in five minutes); Receipt notifications are sent after successful balance top-ups, plan purchases or renewals (test orders excluded). Both switches are off by default and require Notifications & AI Assistant plus a configured notification channel.
+
+### Forwarding and tunnels
+
+- Fixed ForwardX forwarding rules that could keep forwarding after deletion, especially V1 tunnels sharing one process across rules, optimized V2 UDP and V3. Agents now support hot removal of one rule, closing its TCP/UDP listeners and existing connections. Failed removals retain the running record and retry instead of being reported as successful; old configurations or groups cannot restore deleted rules; heartbeats detect and clean historical leftovers; multi-entry tunnels require every entry to confirm removal.
+- Fixed `invalid udp packet type` for TCP business in the V2 ForwardX UDP optimized obfuscation mode caused by stream-close frame validation.
+- TCP reliable streams in this UDP optimized mode now use adaptive FEC, multipath across up to four UDP source ports, repair packets and dynamic MTU probing. Added a dynamic sliding window, congestion control and pacing based on acknowledged delivery rate and RTT, SACK, dynamic RTO, ACK coalescing, slow-reader flow control and retransmission protection for closing data. Redundancy is lower on clean links and full repair groups start sooner at high rate; pure UDP traffic also has lower FEC startup overhead on clean links.
+- TCP streams use a new frame format and are not compatible with older versions. To use ForwardX UDP optimized obfuscation, update Agents and the FXP runtime on the entry, every relay and every exit together: Agent `2.2.222` or later and FXP runtime `2.2.126`.
+- Agent and FXP now share protocol inspection for HTTP, TLS, SOCKS4/4a and SOCKS5; SOCKS blocking requires both the client handshake and server reply to match, reducing false positives on encrypted traffic. System Settings → forwarding protocols adds a Blocked Forward Targets list that matches exact destinations and ports for TCP, UDP and failover targets. New rules are rejected and affected running rules pause forwarding until the entry is removed. Unknown SS/SS2022 traffic cannot be identified automatically; do not list shared or normal-service endpoints.
+- Fixed reverse-tunnel exit listener provisioning and Agent panel download verification. Reduced Agent memory use with pointer-backed queues, lazy service batching, streaming conntrack parsing and GC tuning.
+- Improved rule list entry addresses: only the primary entry is shown, additional entries are summarized as `+N`, and the full list is available on hover.
+
+### Other fixes and polish
+
+- Fixed Google OAuth registrations being incorrectly granted forwarding permission. Google registration only verifies the email; forwarding access is granted by an administrator or subscription.
+- Fixed truncated text in the Auto-reset traffic dropdown, completed English copy for App Center, themes and payment notifications, and unified input and label styling in some list and settings pages.
+
+### Versions
+
+- This release is panel `2.3.313`, Android / iOS `2.4.28`, Agent `2.2.222`, and ForwardX FXP runtime `2.2.126`.
+- Standard Linux Agents and OpenWrt Agents share `2.2.222`. The OpenWrt LuCI code is unchanged in this release, but the GitHub Release rebuilds and uploads `forwardx-agent` and `luci-app-forwardx` `.ipk` packages containing the new Agent and FXP binaries (`2.2.222-10`, x86_64 and arm64). OpenWrt hosts still upgrade manually with the package matching their architecture; panel one-click upgrade does not apply.
+- This release contains extensive frontend, App Center and theme changes, so Android / iOS move to `2.4.28`. The mobile apps bundle their frontend assets; update the app to use the new interface. Upgrading only the panel does not change the bundled pages of an installed app.
 ## [2.3.312] - 2026-12-24
 ### Payments
 

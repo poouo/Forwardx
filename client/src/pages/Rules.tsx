@@ -5596,6 +5596,7 @@ function RulesContent() {
       <button
         type="button"
         aria-expanded={!collapsed}
+        data-theme-part="rule-group-heading"
         className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-2 text-left transition-colors hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         onClick={() => toggleRuleGroupCollapsed(group.type)}
       >
@@ -5680,14 +5681,14 @@ function RulesContent() {
           )}
           title={!supported ? unsupportedProtocolTitle : undefined}
         >
-          <CardContent className="action-card-content space-y-2.5 p-3">
+          <CardContent data-theme-part="rule-card" data-theme-card-mode="compact" className="action-card-content space-y-2.5 p-3">
             <div className="flex min-w-0 items-start justify-between gap-2">
               <div className="flex min-w-0 flex-1 items-start gap-2">
                 <div className="mt-1.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center">
                   {supported ? renderStatusDot(rule) : <span className="h-2.5 w-2.5 rounded-full bg-destructive/60" />}
                 </div>
                 <div className="min-w-0">
-                  <div className="truncate text-sm font-medium">{rule.name}</div>
+                  <div data-theme-part="resource-name" className="truncate text-sm font-medium" title={rule.name}>{rule.name}</div>
                   <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
                     {getRuleResourceName(rule)}
                   </div>
@@ -5718,7 +5719,7 @@ function RulesContent() {
               </div>
             )}
 
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 border-t border-border/40 pt-1.5 text-xs">
+            <div data-theme-part="rule-metrics" className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 border-t border-border/40 pt-1.5 text-xs">
               <div className="min-w-0">
                 <div className="mb-0.5 flex h-4 items-center gap-1 text-[11px] text-muted-foreground">{translateText("累计流量")}<RuleUsageSummary rule={rule} totals={totalTrafficByRule.get(rule.id)} iconOnly /></div>
                 {renderMobileRuleTotalTraffic(rule)}
@@ -5753,14 +5754,14 @@ function RulesContent() {
         )}
         title={!supported ? unsupportedProtocolTitle : undefined}
       >
-        <CardContent className="action-card-content rule-standard-card-content p-4">
+        <CardContent data-theme-part="rule-card" data-theme-card-mode="standard" className="action-card-content rule-standard-card-content p-4">
           <div className="flex min-w-0 items-start justify-between gap-3">
             <div className="flex min-w-0 flex-1 items-start gap-2">
               <div className="mt-2 flex h-4 w-4 flex-shrink-0 items-center justify-center">
                 {supported ? renderStatusDot(rule) : <span className="h-2.5 w-2.5 rounded-full bg-destructive/60" />}
               </div>
               <div className="min-w-0">
-                <div className="truncate font-medium">{rule.name}</div>
+                <div data-theme-part="resource-name" className="truncate font-medium" title={rule.name}>{rule.name}</div>
                 {user?.role === "admin" && (
                   <div className="mt-1 text-xs text-muted-foreground">{translateText("用户: ")}{getRuleOwnerName(rule)}</div>
                 )}
@@ -5795,7 +5796,7 @@ function RulesContent() {
             {renderTransfer(rule, true)}
           </div>
           {renderRuleCardMetadata(rule)}
-          <div className="pearl-readout grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl border border-border/40 p-2.5 text-xs">
+          <div data-theme-part="rule-metrics" className="pearl-readout grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl border border-border/40 p-2.5 text-xs">
             <div className="min-w-0">
               <div className="mb-1 text-muted-foreground">{translateText("24H 入向")}</div>
               {renderRuleDailyTrafficValue(rule, "in")}
@@ -5890,7 +5891,7 @@ function RulesContent() {
 
       {(user?.role === "admin" || ruleScopeTotal > 0 || hasActiveRuleFilter || (rules && rules.length > 0)) && (
         <div className="space-y-3">
-          <div className="grid gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
+          <div data-theme-part="resource-filters" className="grid gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
             <div className="hidden items-center gap-2 sm:flex">
               <Filter className="h-4 w-4 text-muted-foreground" />
               <span className="text-sm text-muted-foreground">{translateText("筛选：")}</span>

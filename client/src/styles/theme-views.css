@@ -30,8 +30,6 @@
 @media(min-width:768px) {
   [data-theme-part="theme-group"][data-theme-direction="grid"], [data-theme-host-grid="true"] { grid-template-columns:repeat(var(--theme-columns-tablet,1),minmax(0,1fr)); }
   [data-theme-part="theme-group"] > * { grid-column:span min(var(--theme-node-span,1),var(--theme-columns-tablet,1)); }
-  [data-theme-navigation="right"] [data-theme-part="shell"] { flex-direction:row-reverse; }
-  [data-theme-navigation="right"] [data-theme-part="sidebar"] { left:auto; right:0; border-right-width:0; border-left:1px solid var(--sidebar-border); }
 }
 @media(min-width:1024px) {
   [data-theme-login-layout="reversed"] .auth-login-frame { grid-template-columns:440px minmax(0,1fr); }
@@ -42,3 +40,17 @@
   [data-theme-part="theme-group"][data-theme-direction="grid"], [data-theme-host-grid="true"] { grid-template-columns:repeat(var(--theme-columns-desktop,1),minmax(0,1fr)); }
   [data-theme-part="theme-group"] > * { grid-column:span min(var(--theme-node-span,1),var(--theme-columns-desktop,1)); }
 }
+@keyframes theme-settings-open {
+  from { opacity:0; transform:translateX(12px); }
+  to { opacity:1; transform:translateX(0); }
+}
+@media (prefers-reduced-motion:no-preference) {
+  html[data-forwardx-motion="enhanced"] #theme-configuration { animation:theme-settings-open 240ms var(--pearl-ease) backwards; }
+  html[data-forwardx-motion="enhanced"] #theme-management { animation:pearl-content-reveal 180ms var(--pearl-ease) backwards; }
+}
+.top-navigation { display:flex; align-items:center; min-width:0; gap:4px; }
+.top-navigation button { min-width:0; gap:7px; max-width:9rem; transition:none; }
+.top-navigation .pearl-button:is(:hover,:active):not(:disabled) { transform:none; }
+.top-navigation button:is([aria-current="page"],[data-active="true"]) { color:var(--primary); background:var(--accent); }
+.pearl-topbar-actions [data-top-account] { width:auto; padding:0; border:0; border-radius:50%; }
+[data-top-account] > .flex-1 { display:none; }

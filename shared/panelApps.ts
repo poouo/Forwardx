@@ -27,6 +27,26 @@ export interface AppState {
 export const appSetting = "panelAppsV1";
 export const liteApps: AppState = { installed: [], enabled: [] };
 
+/**
+ * Build the initial optional-app state selected during first-run setup.
+ * Omitting the selection preserves the current lightweight default. Dependencies
+ * are validated here as well as in the application-center mutation so setup
+ * cannot create an unusable state through a forged request.
+ */
+export function createInitialAppState(selected?: readonly AppId[]): AppState {
+  if (selected === undefined) return { installed: [], enabled: [] };
+  const chosen = new Set(selected);
+  for (const id of [...chosen]) {
+    let dependency = apps[id].requires;
+    while (dependency) {
+      chosen.add(dependency);
+      dependency = apps[dependency].requires;
+    }
+  }
+  const installed = appIds.filter(id => chosen.has(id));
+  return { installed, enabled: [...installed] };
+}
+
 // Pre-module databases have no key, including installations whose original
 // setupDataChoice was "new-panel". Never infer an upgrade from today's counts.
 export function readAppState(raw: string | null | undefined): AppState {

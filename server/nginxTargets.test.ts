@@ -61,7 +61,14 @@ test("rule CRUD and Nginx tunnel exit heartbeat isolate bad legacy peers and wat
       const caller = rulesRouter.createCaller({ user: { id: 1, role: "admin", accountEnabled: true }, req: { headers: {} }, res: {} });
       const input = { name: "legacy", hostId: 1, sourcePort: 48469, targetIp: "144.22.215.671", targetPort: 10086, tunnelId: 6, forwardType: "gost", protocol: "both" };
       await assert.rejects(caller.create(input));
+      await setSetting("blockedForwardTargets", "192.0.2.9:10086");
+      await assert.rejects(caller.create({ ...input, targetIp: "192.0.2.9" }), /管理员限制/);
       const legacy = await caller.create({ ...input, targetIp: "192.0.2.8" });
+      await assert.rejects(caller.update({ id: legacy.id, targetIp: "192.0.2.9" }), /管理员限制/);
+      await setSetting("blockedForwardTargets", "192.0.2.8:10086");
+      assert.match((await caller.getById({ id: legacy.id })).protocolBlockReason, /管理员限制/);
+      await setSetting("blockedForwardTargets", null);
+      assert.ok(!(await caller.getById({ id: legacy.id })).protocolBlockReason);
       await assert.rejects(caller.update({ id: legacy.id, targetIp: input.targetIp }));
       await rt.executeRaw("UPDATE forward_rules SET targetIp=? WHERE id=?", [input.targetIp, legacy.id]);
       const domain = await caller.create({ ...input, name: "domain", sourcePort: 50493, targetIp: "test.invalid", targetPort: 50580 });

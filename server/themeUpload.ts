@@ -22,7 +22,7 @@ export function createThemeUploadBodyParser(fallback: RequestHandler, resolveUse
   return (req, res, next) => {
     // Single-procedure tRPC requests, including batch=1 with one procedure.
     // Mixed batches and every other API retain the ordinary parser's limits.
-    if (req.method !== "POST" || (req.path !== "/api/trpc/themes.install" && req.path !== "/api/trpc/apps.change")) return fallback(req, res, next);
+    if (req.method !== "POST" || (req.path !== "/api/trpc/themes.install" && req.path !== "/api/trpc/themes.configure" && req.path !== "/api/trpc/apps.change")) return fallback(req, res, next);
     if (active) return rejectRequestBody(req, res, 429, "THEME_UPLOAD_BUSY");
     active = true;
     const release = () => {

@@ -28,7 +28,7 @@ function SummaryDetails({ label, trigger, children }: { label: string; trigger: 
 export function TunnelCardRoute({ summary, name, mode, children }: { summary: string; name: string; mode: string; children: ReactNode }) {
   return <Dialog>
     <DialogTrigger asChild>
-    <button type="button" aria-label={t("链路详情")} className="flex h-10 w-full min-w-0 items-center gap-2 rounded-md bg-muted/25 px-2.5 text-left text-xs hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    <button type="button" data-theme-part="tunnel-route" title={summary} aria-label={t("链路详情")} className="flex h-10 w-full min-w-0 items-center gap-2 rounded-md bg-muted/25 px-2.5 text-left text-xs hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
       <span className="min-w-0 flex-1 truncate">{summary}</span>
       <Badge variant="outline" className="shrink-0 text-[11px]">{mode}</Badge>
       <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />

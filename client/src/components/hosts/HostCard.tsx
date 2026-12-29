@@ -46,6 +46,7 @@ import {
   hostPrimaryAddressText,
   isAgentUpgradeTimedOut,
   isAgentVersionBehind,
+  metricLevel,
   metricUsageProgressClass,
   readCachedHostMetrics,
   writeCachedHostMetrics,
@@ -450,7 +451,7 @@ export default function HostCard({
   ];
 
   const addressRegionBlock = (regionCompact = false) => (
-    <div className={`mt-0.5 min-w-0 space-y-1 ${isOnline ? "" : "opacity-70 grayscale"}`}>
+    <div data-theme-part="host-address" className={`mt-0.5 min-w-0 space-y-1 ${isOnline ? "" : "opacity-70 grayscale"}`}>
       <p className="min-w-0 truncate font-mono text-xs leading-5" title={hostPrimaryAddressText(host)}>
         <span className="mr-1.5 text-muted-foreground">{translateText("地址")}</span>
         {hostPrimaryAddressText(host)}
@@ -532,7 +533,7 @@ export default function HostCard({
       <CardContent data-theme-part="host-card" className={`host-card-mode-content ${compact ? "host-card-mode-content-compact space-y-2 px-3.5 pb-3.5" : "host-card-mode-content-standard space-y-3"} ${isOnline ? "" : "text-muted-foreground"}`}>
         {compact ? (
           <div className="space-y-2">
-            <div className={`min-w-0 rounded-md border px-2.5 py-1.5 ${infoPanelClass}`}>
+            <div data-theme-part="host-identity" className={`min-w-0 rounded-md border px-2.5 py-1.5 ${infoPanelClass}`}>
               <div className="flex min-w-0 items-center gap-2">
                 <span
                   className={`h-2 w-2 shrink-0 rounded-full ${isOnline ? "bg-chart-2 shadow-sm shadow-chart-2/50 animate-pulse" : "bg-destructive shadow-sm shadow-destructive/50"}`}
@@ -562,7 +563,7 @@ export default function HostCard({
           </div>
         ) : (
           <div className={compact ? "space-y-1.5" : "space-y-2"}>
-            <div className={`min-w-0 rounded-md border px-2.5 ${compact ? "py-1.5" : "py-2"} ${infoPanelClass}`}>
+            <div data-theme-part="host-identity" className={`min-w-0 rounded-md border px-2.5 ${compact ? "py-1.5" : "py-2"} ${infoPanelClass}`}>
               <div className="flex min-w-0 items-center gap-2">
                 <span
                   className={`h-2 w-2 shrink-0 rounded-full ${isOnline ? "bg-chart-2 shadow-sm shadow-chart-2/50 animate-pulse" : "bg-destructive shadow-sm shadow-destructive/50"}`}
@@ -589,7 +590,7 @@ export default function HostCard({
               )}
               {addressRegionBlock(false)}
             </div>
-            <div className={`flex min-w-0 items-center gap-3 overflow-hidden whitespace-nowrap ${compact ? "text-xs" : "text-sm"}`}>
+            <div data-theme-part="host-status" className={`flex min-w-0 items-center gap-3 overflow-hidden whitespace-nowrap ${compact ? "text-xs" : "text-sm"}`}>
               <div className="flex shrink-0 items-center gap-1.5">
                 <Activity className="h-3.5 w-3.5 text-muted-foreground" />
                 <span className={isOnline ? "" : "font-medium text-destructive"} title={lastMetricDate ? statusTitle : undefined}>{statusLabel}</span>
@@ -602,7 +603,7 @@ export default function HostCard({
           </div>
         )}
 
-        <div className="border-t border-border/30 pt-2">
+        <div data-theme-part="host-resources" className="border-t border-border/30 pt-2">
           {compact ? (
             <div className="space-y-2">
               <TooltipProvider delayDuration={120}>
@@ -612,9 +613,9 @@ export default function HostCard({
                     return (
                       <Tooltip key={item.key}>
                         <TooltipTrigger asChild>
-                          <div className={compactMetricItemClass} aria-label={item.tooltip} tabIndex={0}>
+                          <div data-theme-metric={item.key} className={compactMetricItemClass} aria-label={item.tooltip} tabIndex={0}>
                             <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                            <Progress value={item.value} className={item.progressClass} />
+                            <Progress data-theme-level={item.key === "traffic" && !trafficLimit ? undefined : metricLevel(item.value)} value={item.value} className={item.progressClass} />
                             <span className="shrink-0 text-right font-semibold leading-none tabular-nums">{item.valueLabel}</span>
                           </div>
                         </TooltipTrigger>
@@ -630,25 +631,25 @@ export default function HostCard({
               {renderRuntimeFooter(latestMetric?.uptime)}
             </div>
           ) : (
-          <div className="space-y-3">
-            <div className="space-y-1.5">
+          <div data-theme-part="host-metrics" className="space-y-3">
+            <div data-theme-metric="cpu" className="space-y-1.5">
               <HostCpuReadout metric={latestMetric} usage={usageLabel(cpuUsage)} />
               <p className="truncate text-[11px] text-muted-foreground" title={host.cpuInfo || ""}>
                 {host.cpuInfo || translateText("未上报 CPU 型号")}
               </p>
-              <Progress value={cpuUsage} className={metricUsageProgressClass(cpuUsage, isOnline)} />
+              <Progress data-theme-level={metricLevel(cpuUsage)} value={cpuUsage} className={metricUsageProgressClass(cpuUsage, isOnline)} />
             </div>
             <TooltipProvider delayDuration={120}>
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <div className="space-y-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50" aria-label={memoryTooltip} tabIndex={0}>
+                  <div data-theme-metric="memory" className="space-y-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50" aria-label={memoryTooltip} tabIndex={0}>
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-muted-foreground flex items-center gap-1"><MemoryStick className="h-3 w-3" />{translateText(" 内存")}</span>
                       <span className="max-w-[70%] truncate text-right font-medium tabular-nums">
                         {memoryUsageLabel}
                       </span>
                     </div>
-                    <Progress value={memoryUsage} className={metricUsageProgressClass(memoryUsage, isOnline)} />
+                    <Progress data-theme-level={metricLevel(memoryUsage)} value={memoryUsage} className={metricUsageProgressClass(memoryUsage, isOnline)} />
                   </div>
                 </TooltipTrigger>
                 <TooltipContent collisionPadding={12} className="max-w-[260px] whitespace-pre-line text-xs">
@@ -656,23 +657,23 @@ export default function HostCard({
                 </TooltipContent>
               </Tooltip>
             </TooltipProvider>
-            <div className="space-y-1.5">
+            <div data-theme-metric="disk" className="space-y-1.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-muted-foreground flex items-center gap-1"><HardDrive className="h-3 w-3" />{translateText(" 磁盘")}</span>
                 <span className="max-w-[70%] truncate text-right font-medium tabular-nums">
                   {diskUsageLabel}
                 </span>
               </div>
-              <Progress value={diskUsage} className={metricUsageProgressClass(diskUsage, isOnline)} />
+              <Progress data-theme-level={metricLevel(diskUsage)} value={diskUsage} className={metricUsageProgressClass(diskUsage, isOnline)} />
             </div>
-            <div className="space-y-1.5">
+            <div data-theme-metric="traffic" className="space-y-1.5">
               <div className="flex items-center justify-between gap-3 text-xs">
                 <span className="text-muted-foreground flex items-center gap-1"><Activity className="h-3 w-3" />{translateText(" 流量")}</span>
                 <span className="max-w-[70%] truncate text-right font-medium tabular-nums" title={trafficUsageTooltip}>
                   {trafficUsageLabel}
                 </span>
               </div>
-              <Progress value={hasTrafficUsage ? trafficProgress : null} className={trafficUsageProgressClass} />
+              <Progress data-theme-level={trafficLimit > 0 ? metricLevel(trafficProgress) : undefined} value={hasTrafficUsage ? trafficProgress : null} className={trafficUsageProgressClass} />
             </div>
             <div className="pt-1">
               {renderTrafficSplitBox()}

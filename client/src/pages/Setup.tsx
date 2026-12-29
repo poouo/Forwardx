@@ -5,14 +5,21 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
+  BarChart3,
   Check,
   CheckCircle2,
   Database,
+  CreditCard,
+  Globe2,
+  Handshake,
   KeyRound,
+  LifeBuoy,
   Loader2,
   MoveRight,
+  Package,
   RotateCcw,
   Server,
+  Send,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -32,6 +39,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { toast } from "@/lib/localizedToast";
 import { type PanelMigrationScope } from "@shared/panelMigration";
+import { appIds, apps, type AppId } from "@shared/panelApps";
 import { setupDatabaseConfigKey, setupDatabaseRestartReady, type SetupDatabaseRestart } from "@/lib/setupDatabase";
 
 type DatabaseType = "mysql" | "postgresql" | "sqlite";
@@ -101,6 +109,7 @@ export default function Setup() {
   const [sqlitePath, setSqlitePath] = useState(defaultSqlitePath);
   const [admin, setAdmin] = useState({ email: "", password: "", name: "" });
   const [adminPasswordConfirmation, setAdminPasswordConfirmation] = useState("");
+  const [initialApps, setInitialApps] = useState<AppId[]>([]);
   const [migration, setMigration] = useState<{
     oldPanelUrl: string;
     migrationCode: string;
@@ -219,8 +228,12 @@ export default function Setup() {
   });
 
   const createAdmin = trpc.setup.createAdmin.useMutation({
-    onSuccess: async () => {
-      toast.success(translateText("管理员账户已创建，请登录"));
+    onSuccess: async (result) => {
+      if (result.appInstallFailures?.length) {
+        toast.warning(translateText("管理员已创建，但部分可选模块安装失败。登录后可在应用中心重试。"));
+      } else {
+        toast.success(translateText("管理员账户已创建，请登录"));
+      }
       await utils.setup.status.invalidate();
       window.location.href = "/login";
     },
@@ -340,8 +353,37 @@ export default function Setup() {
         email,
         password: admin.password,
         name: admin.name.trim() || undefined,
+        apps: mode === "new" ? initialApps : undefined,
       });
     }
+  };
+
+  const toggleInitialApp = (id: AppId) => {
+    setInitialApps(current => {
+      const next = new Set(current);
+      if (next.has(id)) {
+        next.delete(id);
+        // Removing a dependency also removes selected children. This keeps the
+        // state valid while making the dependency visible in the UI.
+        for (const child of appIds) if (apps[child].requires === id) next.delete(child);
+      } else {
+        next.add(id);
+        const dependency = apps[id].requires;
+        if (dependency) next.add(dependency);
+      }
+      return appIds.filter(appId => next.has(appId));
+    });
+  };
+
+  const initialAppIcons: Record<AppId, typeof Package> = {
+    commerce: Package,
+    payments: CreditCard,
+    operations: BarChart3,
+    tickets: LifeBuoy,
+    announcements: Sparkles,
+    affiliates: Handshake,
+    lookingGlass: Globe2,
+    messaging: Send,
   };
 
   return (
@@ -691,6 +733,40 @@ export default function Setup() {
                 </CardHeader>
                 <form onSubmit={(event) => { event.preventDefault(); handleAdminSubmit(); }} autoComplete="on">
                 <CardContent className="grid gap-4">
+                  {!hasAdmin && mode === "new" && (
+                    <section className="grid gap-3 rounded-lg border border-primary/20 bg-primary/5 p-4" aria-labelledby="setup-initial-apps-title">
+                      <div>
+                        <h2 id="setup-initial-apps-title" className="text-sm font-semibold">{translateText("初始化可选模块")}</h2>
+                        <p className="mt-1 text-xs text-muted-foreground">{translateText("默认保持当前轻量配置。可在这里直接安装并启用需要的模块，之后也可以在应用中心调整。")}</p>
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {appIds.map(id => {
+                          const item = apps[id];
+                          const Icon = initialAppIcons[id];
+                          const selected = initialApps.includes(id);
+                          const dependency = item.requires ? apps[item.requires].name : "";
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() => toggleInitialApp(id)}
+                              className={`flex items-start gap-3 rounded-md border p-3 text-left transition ${selected ? "border-primary/45 bg-primary/10" : "border-border bg-card/70 hover:border-primary/30"}`}
+                            >
+                              <span className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md ${selected ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}>
+                                {selected ? <Check className="h-4 w-4" /> : <Icon className="h-4 w-4" />}
+                              </span>
+                              <span className="min-w-0">
+                                <span className="block text-sm font-medium">{translateText(item.name)}</span>
+                                <span className="mt-0.5 block text-xs text-muted-foreground">{translateText(item.description)}</span>
+                                {dependency && <span className="mt-1 block text-[11px] text-primary/80">{translateText("依赖")}：{translateText(dependency)}</span>}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
                   {hasAdmin && (
                     <Alert>
                       <ShieldCheck className="h-4 w-4" />

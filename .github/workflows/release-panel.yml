@@ -126,6 +126,7 @@ jobs:
             cp ".release/$file" "dist/panel/$file"
             (cd dist/panel && sha256sum "$file" > "$file.sha256")
           done
+          node --import tsx scripts/package-market.ts
           ls -lh "dist/panel/${BUNDLE}"
 
       - name: Upload panel bundle artifact
@@ -135,6 +136,8 @@ jobs:
           path: |
             dist/panel/*.tar.gz*
             dist/app-compat/*.fxmod
+            dist/panel/forwardx-market.json
+            dist/panel/forwardx-*.zip
 
       - name: Publish panel bundle to GitHub Release
         shell: bash
@@ -147,7 +150,7 @@ jobs:
           shopt -s nullglob
           bundles=(dist/panel/*.tar.gz*)
           modules=(dist/app-compat/*.fxmod)
-          files=("${bundles[@]}" "${modules[@]}")
+          files=("${bundles[@]}" "${modules[@]}" dist/panel/forwardx-market.json dist/panel/forwardx-*.zip)
           if [ "${#bundles[@]}" -lt 4 ] || [ "${#modules[@]}" -eq 0 ]; then
             echo "::error::Missing runtime bundles, checksums or application packages"
             exit 1

@@ -1,20 +1,25 @@
 # 主题管理、开发与接口
 
-管理员在「系统设置 → 个性化配置 → 主题管理」安装和应用主题。主题作用于整个面板，所有账户跟随管理员选择；右上角的浅色、深色切换继续有效。
+管理员在「应用中心 → 下载市场 → 主题」下载主题，在「应用中心 → 主题管理」配置、应用或卸载主题。管理多个来源或自建目录请参阅[下载市场](./apps.md)。主题作用于整个面板，所有账户跟随管理员选择；右上角的浅色、深色切换继续有效。
 
-原有的墨色、松石、森绿、紫藤、暖阳、樱粉已作为六款内置主题提供，已有配色设置自动沿用。内置主题不能删除。主题 API v1 提供 CSS、设计变量，以及可选的 `views` 声明式布局与字段绑定：可重组主机卡片、选择指标、调整主机页区域顺序、修改登录文案和内容区、切换侧栏位置等。业务数据和交互由面板继续提供，不运行主题中的 JavaScript、HTML 页面或后端代码。需要新增业务功能时请参阅[插件开发](./plugins.md)。
+内置主题 **ForwardX Classic** 提供墨色、松石、森绿、紫藤、暖阳、樱粉六种配色，不能删除。升级会沿用当前配色、已安装的主题包和使用中的主题。原有背景及上传的图片归入升级时正在使用的主题。
+
+主题 API v1 提供 CSS、设计变量，以及可选的 `views` 声明式布局与字段绑定：可重组主机卡片、选择指标、调整主机页区域顺序、修改登录文案和内容区、切换侧栏位置等。业务数据和交互由面板继续提供，不运行主题中的 JavaScript、HTML 页面或后端代码。需要新增业务功能时请参阅[插件开发](./plugins.md)。
 
 ## 安装、切换与恢复
 
-1. 点击「下载开发模板」，解压并修改 `theme.json`、`theme.css`；也可直接[下载松石主题模板](/themes/forwardx-theme-starter.zip)。
-2. 将文件打包为 **ZIP、RAR、TAR、TAR.GZ 或 TGZ**，上传主题压缩包；也可填写 HTTP/HTTPS 压缩包直链，点击「从链接导入」。按文件内容识别格式，下载链接可以包含查询参数、无需以压缩扩展名结尾。
-3. 安装后主题出现在列表中，**不会自动启用**。点击「应用主题」切换全站主题，并在实际页面中查看效果。
+主题管理卡片、配置页和市场预览统一展示主题截图。主题作者可在 `theme.json` 中设置 `"preview": "preview.jpg"`，将对应图片放在压缩包内。支持 JPG、PNG 和 WebP，单张上限 256 KB，建议使用 1440 × 900 的演示环境截图。请避免展示真实用户、密钥或业务信息。未提供图片且没有匹配实图的主题会显示「暂无主题截图」。截图不随个性化设置实时变化。
+
+1. 在「下载市场 → 主题」中点击「预览」，查看主题截图。点击「下载并安装」即可安装。GitHub 官方目录无法访问时可从面板附带的目录安装「浮光蝶影」、Tide 或 Iris。自制主题可展开「主题开发与恢复」下载开发模板，也可直接[下载松石主题模板](/themes/forwardx-theme-starter.zip)。
+2. 导入外部主题时，点击「导入主题」。将文件打包为 **ZIP、RAR、TAR、TAR.GZ 或 TGZ**，上传主题压缩包；也可填写 HTTP/HTTPS 压缩包直链，点击「从链接导入」。按文件内容识别格式，下载链接可以包含查询参数、无需以压缩扩展名结尾。
+3. 安装后主题出现在列表中，**不会自动启用**。点击「配置」可独立保存每个主题的导航位置（左侧或顶部）、内容间距、登录页布局和背景。选择「跟随主题」会沿用主题包的布局。点击「应用主题」才会切换全站主题。
 4. 切换后当前页面更新；其他在线页面在前台运行时约一分钟内同步，刷新页面可立即同步。后台标签页会在恢复运行、下一次刷新时更新。
-5. 升级同一主题时保留 `id` 并更新 `version`，先切换到其他主题，再勾选「替换相同 ID 的已安装主题」重新导入。当前使用中的主题不能替换或删除。
+5. 升级同一主题时保留 `id` 并更新 `version`，先切换到其他主题，再勾选「替换相同 ID 的已安装主题」重新导入。市场有新版时也可以在「下载市场 → 主题」中更新。更新正在使用的主题前应先切换到其他主题。
+6. 切换或更新主题保留配置。点击卡片上的卸载图标并确认后，正在使用的主题会自动切回 Classic。卸载默认保留其配置及上传的背景，重新安装相同 ID 后会恢复。如需清理，请在确认删除时勾选对应选项。
 
-「恢复默认主题」会切换回内置墨色。如果主题样式导致按钮不可见，在当前面板地址增加 `?themeSafe=1`，例如 `https://panel.example.com/settings?themeSafe=1`。已有查询参数时用 `&themeSafe=1`。本次浏览器会话将暂时使用内置墨色，管理员可重新登录并切换主题；该模式不改变全站配置。修复后点击底部「退出安全模式」，或访问带 `themeSafe=0` 的地址。
+「恢复默认主题」会切换回 Classic 并恢复上次使用的配色与背景。如果主题样式导致按钮不可见，在当前面板地址增加 `?themeSafe=1`，例如 `https://panel.example.com/apps?tab=themes&themeSafe=1`。已有查询参数时用 `&themeSafe=1`。本次浏览器会话将暂时使用内置墨色，管理员可重新登录并切换主题；该模式不改变全站配置。修复后点击底部「退出安全模式」，或访问带 `themeSafe=0` 的地址。
 
-主题存储在数据库系统配置中，随面板的系统配置备份和迁移保留，无需单独部署主题目录。自定义壁纸、Logo、公开首页和菜单设置仍分别管理；主题不会改写这些设置。
+主题存储在数据库系统配置中，随面板的系统配置备份和迁移保留，无需单独部署主题目录。站点名称、Logo、公开首页和菜单仍在系统设置中管理，切换主题不会改写这些全站配置。
 
 ### 外部链接要求
 
@@ -64,7 +69,7 @@ RAR 可使用 WinRAR 等工具创建，支持普通 RAR4/RAR5 压缩包，不支
 
 主题可以自带背景图、装饰图片和字体：放入 `assets/`，在样式表中通过 `url("assets/background.webp")` 等相对路径引用。推荐图片使用 WebP、字体使用 WOFF2，减少下载体积。资源会以 Base64 内嵌到主题样式中，体积约增加三分之一；重复引用也计入 40MB 的最终样式上限，可通过 CSS 变量复用同一资源。
 
-本地上传的压缩包通过 Base64 JSON 传输，30MB 文件的请求体约为 40MB。使用 Nginx 等反向代理时，需要允许至少 41MB 的请求体，例如设置 `client_max_body_size 45m;`，否则可能在到达面板前收到 413。面板仅对通过管理员验证的单独 `themes.install` 请求提供较大额度，一次只处理一个主题上传；其他接口及混合批量请求仍沿用原有请求体限制。
+本地上传的压缩包通过 Base64 JSON 传输，30MB 文件的请求体约为 40MB。使用 Nginx 等反向代理时，需要允许至少 41MB 的请求体，例如设置 `client_max_body_size 45m;`，否则可能在到达面板前收到 413。单独的 `themes.install` 和 `themes.configure` 请求通过管理员验证后可使用较大额度，同一时间只处理一次上传。混合批量请求仍受普通请求体限制。
 
 路径使用字母、数字、下划线、短横线、点和 `/`，不允许绝对路径、`.`、`..` 目录段、重复文件或大小写冲突。RAR 的 Windows 路径分隔符会转换为 `/`。ZIP/TAR 符号链接、设备文件等特殊条目会拒绝；所有格式均在内存中解析，不写入站点目录。ZIP 不支持加密。可附带 `.css`、`.md`、`.txt`，图片限 PNG/JPEG/WebP/GIF，字体限 WOFF/WOFF2；不接收 JS、HTML 或 SVG。
 
@@ -106,7 +111,7 @@ RAR 可使用 WinRAR 等工具创建，支持普通 RAR4/RAR5 压缩包，不支
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
 | `apiVersion` | 是 | 当前固定为 `1`，不兼容的版本会拒绝安装 |
-| `id` | 是 | 3～64 位小写字母、数字、短横线，以字母开头；不可与六个内置主题 ID 重复 |
+| `id` | 是 | 3～64 位小写字母、数字、短横线，以字母开头；不可与六个保留配色 ID 重复 |
 | `name` | 是 | 显示名称，最长 80 字符，支持中文 |
 | `version` | 是 | `1.0.0` 或 `1.0.0-beta.1` 等三段版本，最长 64 字符 |
 | `description` | 否 | 最长 500 字符 |
@@ -115,6 +120,8 @@ RAR 可使用 WinRAR 等工具创建，支持普通 RAR4/RAR5 压缩包，不支
 | `stylesheet` | 是 | 相对根目录的 `.css` 文件路径 |
 | `variables.light` | 否 | 浅色模式变量，也作为深色模式的变量缺省值 |
 | `variables.dark` | 否 | 深色模式覆盖项 |
+| `wallpaper` | 否 | 主题包内 PNG、JPEG 或 WebP 图片路径，例如 `"lucent.webp"`。首次使用时作为全站背景，可在主题配置中调整不透明度、虚化、更换壁纸或选择无背景。 |
+| `effects.motes` | 否 | 布尔值，控制浮光粒子与点击蝶影的默认状态。声明后在主题配置中显示开关，遵循全局动画设置与系统减少动态效果偏好。可参考「浮光蝶影」的 `"effects": { "motes": true }` |
 | `views` | 否 | 全局布局、登录文案、主机卡片字段和区域配置；省略时沿用原界面 |
 
 未知 manifest 字段会被拒绝，以便发现拼写错误。变量名称匹配 `--[a-z][a-z0-9-]{0,63}`，值最长 512 字符。颜色支持 HEX、RGB、HSL、OKLCH 和 `var()`、`color-mix()` 等 CSS 表达式；值中不能含 `;`、`{`、`}`、`!` 或 URL。
@@ -131,7 +138,7 @@ RAR 可使用 WinRAR 等工具创建，支持普通 RAR4/RAR5 压缩包，不支
 {
   "views": {
     "shell": {
-      "navigation": "right",
+      "navigation": "top",
       "sidebarWidth": 240,
       "contentWidth": 1440,
       "spacing": "compact"
@@ -162,7 +169,7 @@ RAR 可使用 WinRAR 等工具创建，支持普通 RAR4/RAR5 压缩包，不支
 
 | 配置 | 可用值 |
 | --- | --- |
-| `navigation` | `left` / `right`，同时调整侧栏、桌面占位与移动抽屉方向 |
+| `navigation` | `left` / `top`，顶部导航在手机上使用左侧抽屉 |
 | `sidebarWidth` | 180～400，单位 px，收起宽度仍可通过 CSS 变量调整 |
 | `contentWidth` | 640～2560，单位 px，窄屏自动收缩 |
 | `spacing` | `compact` / `comfortable`，控制内容区基础留白 |
@@ -286,7 +293,7 @@ RAR 可使用 WinRAR 等工具创建，支持普通 RAR4/RAR5 压缩包，不支
 
 ### 字段目录
 
-面板「主题管理 → 字段与布局接口」可以搜索字段并复制字段节点；也可[下载完整字段目录 JSON](/themes/fields.json)，或读取 `themes.capabilities.fields`。以下字段名大小写敏感：
+面板「主题管理 → 主题开发与恢复 → 字段与布局接口」可以搜索字段并复制字段节点；也可[下载完整字段目录 JSON](/themes/fields.json)，或读取 `themes.capabilities.fields`。以下字段名大小写敏感：
 
 | 类别 | 可用字段 |
 | --- | --- |
@@ -318,6 +325,12 @@ html.dark[data-forwardx-theme="my-aurora-theme"] { }
 ```
 
 版本化的 `data-theme-part` 用于选择界面区域，优先使用这些属性，避免依赖 Tailwind 工具类或不稳定的页面内部结构。
+仪表盘的指标区使用 `dashboard-stats`，运维看板使用 `operations`、`operations-stats` 和 `operations-rankings`。两页的趋势卡均可用 `[data-theme-panel="trend"]` 定位。其他卡片保留 `data-theme-part="card"`，另用 `data-theme-panel` 区分状态、消耗、分布、账务、来源和探针（`status`、`consumption`、`distribution`、`finance`、`sources`、`probe`）。
+
+公开探针页使用 `monitor`、`monitor-summary`、`monitor-groups`、`monitor-identity`、`monitor-resources`、`monitor-compact-metrics`、`monitor-detail` 和 `monitor-info`。概览区的 `--monitor-online` 为主机在线比例（百分数），标准卡片与主机管理共用 `host-metrics`。切换动效应遵循 `data-forwardx-motion` 和系统减少动态效果设置。
+
+链路管理与转发规则共用 `resource-filters` 和 `resource-name`。隧道与转发组卡片可通过 `tunnel-card`、`forward-group-card`、`tunnel-route`、`group-members`、`group-details` 和 `resource-traffic` 调整。规则卡片使用 `rule-card` 和 `rule-metrics`，其内容区的 `data-theme-card-mode` 区分 `standard` 与 `compact`。主机分组、Agent、服务管理分别使用 `host-group-card`、`agent-card` 和 `service-card`。
+
 
 | 属性值 | 区域 |
 | --- | --- |
@@ -387,17 +400,32 @@ html.dark [data-theme-part="sidebar"] { border-color: #314b4b; }
 | 方法 | tRPC 路径 | 输入 | 返回 |
 | --- | --- | --- | --- |
 | GET | `themes.capabilities` | 无 | `apiVersion`、`formats`、`limits`、`parts`、`documentation` |
-| GET | `themes.list` | 无 | `{ active: ThemeSummary, themes: ThemeSummary[] }`，含内置主题 |
-| GET | `themes.template` | `{ base?: "teal" }` | `{ filename, archiveBase64 }`，`base` 可用六个内置 ID |
+| GET | `themes.list` | 无 | `{ active, themes, origins }`，含 Classic、已安装主题和来源 |
+| GET | `market.sources` | 无 | 官方和第三方市场 |
+| GET | `market.list` | `"all"` 或市场 ID | 按市场分组的模块和主题，每项含 `selection` 及来源 |
+| POST | `market.preview` | `{ ...selection, id }` | 市场内的 `ThemeDefinition` |
+| POST | `market.download` | `{ ...selection, id, kind: "theme" }` | `{ filename, data }`，其中 data 为 Base64 |
+| POST | `market.installTheme` | `{ ...selection, id, replace?: false }` | 安装指定来源和版本，返回 `ThemeSummary` |
+| GET | `themes.preferences` | `{ id }` | `{ theme, definition, layout, background }`，含该主题上传的图片 |
+| POST | `themes.configure` | `{ id, revision, base, layout, background }` | 保存配置，返回 `{ current }`，不会切换主题 |
+| GET | `themes.template` | `{ base?: "teal" }` | `{ filename, archiveBase64 }`，`base` 可用六个配色 ID |
 | POST | `themes.install` | `{ archiveBase64, replace?: false }` | 安装后 `ThemeSummary`，不启用；Base64 不带 data URL 前缀 |
 | POST | `themes.importUrl` | `{ url, replace?: false }` | 下载并安装后的 `ThemeSummary`，不启用 |
 | POST | `themes.activate` | `{ id }` | 应用后的 `ThemeSummary`，支持内置或自定义 ID |
-| POST | `themes.remove` | `{ id }` | `{ success: true }` |
+| POST | `themes.remove` | `{ id, clearSettings?: false, restoreClassic?: false }` | `{ success: true }` |
 | GET | `themes.styles` | `{ id, revision }` | 当前启用的自定义主题 `ThemeDefinition`；其他主题/旧 revision 返回 NOT_FOUND |
 | GET | `system.publicInfo` | 无 | 原字段外新增 `activeTheme: ThemeSummary`，不含安装包或完整 CSS |
 
 ```ts
+type ThemeLayout = {
+  navigation?: "left" | "top";
+  spacing?: "compact" | "comfortable";
+  cardLayout?: "grid" | "rows";
+  loginLayout?: "split" | "reversed" | "centered";
+};
 type ThemeSummary = {
+  layout?: ThemeLayout;
+  previewLayout?: ThemeLayout;
   id: string;
   name: string;
   version: string;
@@ -414,7 +442,7 @@ type ThemeDefinition = {
 };
 ```
 
-原有 `system.updateSettings({ personalizationTheme: "teal" })` 保持兼容，会切换到对应内置主题，并停用当前自定义主题。`system.publicInfo.personalizationTheme` 保留为基础配色 ID，新客户端应同时读取 `activeTheme`。
+Classic 使用保留 ID `ink`，激活它会恢复保存的配色。原有 `system.updateSettings({ personalizationTheme: "teal" })` 保持兼容，会切换到Classic 的对应配色，并停用当前自定义主题。`system.publicInfo.personalizationTheme` 保留为基础配色 ID，新客户端应同时读取 `activeTheme`。
 
 ### JavaScript 客户端示例
 

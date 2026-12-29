@@ -16,10 +16,10 @@ Manage port forwarding, encrypted tunnels, failover, users and plans across Linu
 ## Features
 
 - TCP / UDP / TCP+UDP forwarding using iptables, nftables, Realm, socat, GOST and Nginx.
-- GOST, ForwardX V1/V2/V3 and Nginx Stream tunnels. V2 offers WireGuard, ForwardxWG and an independent optimized UDP obfuscation mode with adaptive error correction, alongside fixed multi-hop chains, entry/exit groups and failover.
+- GOST, ForwardX V1/V2/V3 and Nginx Stream tunnels. V2 offers WireGuard, ForwardxWG and an independent optimized UDP obfuscation mode with adaptive error correction for both TCP and UDP, alongside fixed multi-hop chains, entry/exit groups and failover.
 - Host monitoring, rule traffic/quotas, latency history, availability, connectivity tests and diagnostic logs.
 - User permissions, plans, billing, balances, payments, support tickets and optional AFF referrals.
-- Email, Telegram / Discord notifications, Google sign-in, AI assistance, plugins and Chinese/English UI.
+- Email, Telegram / Discord notifications, Google sign-in, AI assistance, plugins, Chinese/English UI, plus an optional modular app center, multiple download markets and theme management.
 - Android APK, unsigned iOS IPA and the Linux SSH management command `fwxm`.
 
 ## 1. Choose a deployment method

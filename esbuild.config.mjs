@@ -3,6 +3,10 @@ import { fileURLToPath } from "node:url";
 import { mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
 
 mkdirSync("dist/management", { recursive: true });
+mkdirSync("dist/assets/themes", { recursive: true });
+for (const name of ["lucent.webp", "lucent.css"]) {
+  copyFileSync("server/assets/themes/" + name, "dist/assets/themes/" + name);
+}
 mkdirSync("dist/geo", { recursive: true });
 for (const name of ["ip2region_v4.xdb.gz", "ip2region_v6.xdb.gz", "LICENSE.txt", "NOTICE.md"]) {
   if (process.argv.includes("--apps") && name.endsWith(".xdb.gz")) {

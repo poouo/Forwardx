@@ -368,7 +368,7 @@ export default function HostGroupManager({
     const hostIds = groupHostIds(group);
     return (
       <Card key={group.id} className={cn("action-card group/sortable border-border/40 bg-card/60 backdrop-blur-md", options.sortableClassName)}>
-        <CardContent className="action-card-content space-y-4 p-4">
+        <CardContent data-theme-part="host-group-card" className="action-card-content space-y-4 p-4">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="flex min-w-0 items-center gap-2">
@@ -376,7 +376,7 @@ export default function HostGroupManager({
                   <FolderKanban className="h-4 w-4" />
                 </span>
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold" title={group.name}>{group.name}</p>
+                  <p data-theme-part="resource-name" className="truncate text-sm font-semibold" title={group.name}>{group.name}</p>
                   <p className="mt-0.5 text-xs text-muted-foreground">{groupHostCount(group, hostsById)}{translateText(" 台主机")}</p>
                 </div>
               </div>

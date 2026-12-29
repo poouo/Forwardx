@@ -1,5 +1,5 @@
 import { unusedCommerceKey } from "../panelApps";
-import { appSetting, liteApps } from "../../shared/panelApps";
+import { appIds, appSetting, createInitialAppState, type AppId } from "../../shared/panelApps";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { publicProcedure, router } from "../_core/trpc";
@@ -38,6 +38,7 @@ import { PANEL_MIGRATION_SCOPES } from "../../shared/panelMigration";
 import { withKeyedTaskLock } from "../keyedTaskLock";
 import { describeDatabaseError } from "../databaseHealthState";
 import { createQueryCache } from "../queryCache";
+import { installPack, packageAvailability } from "../appPackages";
 
 let setupSchemaReadyKey = "";
 const SETUP_WRITE_LOCK_KEY = "panel-setup-write";
@@ -310,6 +311,29 @@ async function lockInitialAdminCreation() {
   await queryRaw(`SELECT ${key} FROM ${table} WHERE ${key} = ? FOR UPDATE`, ["registrationEnabled"]);
 }
 
+declare const __PACKAGED_APPS__: boolean;
+
+async function installSelectedInitialApps(selected: readonly AppId[]) {
+  if (typeof __PACKAGED_APPS__ === "undefined" || !__PACKAGED_APPS__ || selected.length === 0) return [] as AppId[];
+  const failed: AppId[] = [];
+  const origins: Record<string, string> = {};
+  // Install dependencies in catalog order. Full bundles can use their local
+  // compatibility archives, while lite bundles download the exact package
+  // pinned by app-catalog.json from the matching GitHub Release.
+  for (const id of selected) {
+    try {
+      const availability = packageAvailability(id);
+      if (!availability.available) await installPack(id);
+      origins["appOrigin:" + id] = availability.available ? "本机离线源" : "官方市场 · GitHub";
+    } catch (error) {
+      failed.push(id);
+      console.warn("[Setup] Optional app install failed", id, error instanceof Error ? error.message : String(error));
+    }
+  }
+  if (Object.keys(origins).length) await setSettings(origins).catch(() => console.warn("[Setup] Could not save module origins"));
+  return failed;
+}
+
 function redactSetupStatusForPublic(status: Awaited<ReturnType<typeof setupStatus>>) {
   return {
     ...status,
@@ -486,11 +510,13 @@ export const setupRouter = router({
       email: z.string().email("请输入有效邮箱地址").max(320),
       password: z.string().min(8, "密码至少 8 位").max(128).refine((value) => !!value.trim(), "请输入管理员密码"),
       name: z.string().trim().max(64).optional(),
+      apps: z.array(z.enum(appIds)).max(appIds.length).optional(),
     }))
     .mutation(async ({ input, ctx }) => {
       return withSetupWriteLock(ctx, async () => {
         await reconnectDatabase();
         await ensureDatabaseSchema();
+        const initialApps = createInitialAppState(input.apps);
         const id = await withDatabaseTransaction(async () => {
           await lockInitialAdminCreation();
           const settings = await getAllSettings();
@@ -500,12 +526,19 @@ export const setupRouter = router({
           const createdId = await createInitialAdmin(input);
           await setSettings({
             setupDataChoice: fresh ? "new-panel" : settings.setupDataChoice || "use-existing",
-            ...(fresh ? { [appSetting]: JSON.stringify(liteApps), [unusedCommerceKey]: "true" } : {}),
+            ...(fresh ? {
+              [appSetting]: JSON.stringify(initialApps),
+              [unusedCommerceKey]: initialApps.installed.includes("commerce") ? "false" : "true",
+            } : {}),
           });
           return createdId;
         });
+        // Optional package downloads must never prevent the administrator from
+        // entering a freshly initialized panel. Failed packages remain in the
+        // selected state and can be retried from App Center.
+        const appInstallFailures = await installSelectedInitialApps(initialApps.installed);
         markLocalSetupComplete();
-        return { id, success: true };
+        return { id, success: true, appInstallFailures };
       });
     }),
 

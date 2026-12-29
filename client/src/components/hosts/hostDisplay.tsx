@@ -31,6 +31,10 @@ export function writeCachedHostMetrics(hostId: number | string, metrics: any[]) 
   writeJsonCache(`${HOST_METRICS_CACHE_PREFIX}${hostId}`, metrics.slice(0, 2));
 }
 
+export function metricLevel(value: number | null) {
+  return value == null ? undefined : value >= 90 ? "critical" : value >= 75 ? "warning" : "normal";
+}
+
 export function metricUsageProgressClass(value: unknown, isOnline: boolean) {
   if (!isOnline) return "h-1.5 bg-muted [&>div]:bg-muted-foreground/40";
   const usage = Number(value || 0);

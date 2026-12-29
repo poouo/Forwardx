@@ -48,6 +48,17 @@ declare const __PACKAGED_APPS__: boolean;
 export let packageGeneration = 0;
 const services = new Map<AppId, Promise<Service>>();
 
+// A package can disappear after a partial upgrade, manual cleanup, or a
+// damaged volume while the database still says that the app is enabled. The
+// modular runtime must treat that app as unavailable until it is reinstalled.
+// The regular bundled build has all optional routes in its main bundle and
+// therefore keeps the database state authoritative.
+export function isAppPackageAvailable(id: AppId) {
+  if (typeof __PACKAGED_APPS__ === "undefined" || !__PACKAGED_APPS__) return true;
+  try { return packageAvailability(id).available; }
+  catch { return false; }
+}
+
 function decode(id: AppId, bytes: Buffer) {
   const payload = JSON.parse(gunzipSync(bytes, { maxOutputLength: 16 << 20 }).toString("utf8"));
   if (payload.id !== id || payload.version !== APP_VERSION || !payload.service?.code) throw new Error("应用包内容异常");
@@ -114,11 +125,11 @@ export async function runAppTask(id: "operations" | "announcements") {
   return (await loadService(id)).runScheduled?.();
 }
 
-export async function installPack(id: AppId, base64?: string, local = false) {
+export async function installPack(id: AppId, base64?: string | Buffer, local = false) {
   const pack = packageInfo(id);
   let bytes: Buffer;
   if (base64 !== undefined) {
-    bytes = verifyPack(pack, Buffer.from(base64, "base64"));
+    bytes = verifyPack(pack, typeof base64 === "string" ? Buffer.from(base64, "base64") : base64);
   } else if (local) {
     bytes = await compatibilityPack(id);
   } else {

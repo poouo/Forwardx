@@ -9,6 +9,8 @@ package main
 // ordered, retransmitted byte pipe beneath it.
 
 import (
+	"github.com/poouo/Forwardx/shared/protocolguard"
+
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
@@ -529,10 +531,10 @@ func handleEntryTCPOverUDP(client net.Conn, cfg config, selector *exitEndpointSe
 	if err := writeSecureHello(sec, hello); err != nil {
 		return err
 	}
-	policy := protocolPolicy{BlockHTTP: cfg.BlockHTTP, BlockSocks: cfg.BlockSocks, BlockTLS: cfg.BlockTLS}
+	inspection := protocolguard.New(protocolPolicy{BlockHTTP: cfg.BlockHTTP, BlockSocks: cfg.BlockSocks, BlockTLS: cfg.BlockTLS})
 	reportBlock := func(proto string) { reportProtocolBlock(cfg, proto) }
 	if len(first) > 0 {
-		if proto := detectBlockedProtocol(first, policy); proto != "" {
+		if proto, blocked := inspection.Client(first); blocked {
 			reportBlock(proto)
 			return nil
 		}
@@ -548,7 +550,7 @@ func handleEntryTCPOverUDP(client net.Conn, cfg config, selector *exitEndpointSe
 	counter.in.Add(uint64(len(first)))
 	stopReporting := startTrafficReporter(cfg, counter)
 	defer stopReporting()
-	return proxyPlainSecureWithPolicy(client, sec, inLimiter, outLimiter, counter, policy, reportBlock, first)
+	return proxyPlainSecureWithPolicy(client, sec, inLimiter, outLimiter, counter, inspection, reportBlock)
 }
 
 func handleRelayUDPStream(upStream *udpStreamConn, cfg config, selector *exitEndpointSelector) error {

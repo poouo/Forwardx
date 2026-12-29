@@ -157,7 +157,7 @@ export function SlidingTabsList<T extends string>({
       >
         <span
           aria-hidden="true"
-          className="pearl-tab-indicator pointer-events-none absolute bottom-1.5 top-1.5 rounded-full bg-primary shadow-[0_1px_1px_rgba(14,17,22,0.06),0_8px_18px_-10px_rgba(14,17,22,0.35)] transition-[transform,width] duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+          className="pearl-tab-indicator pointer-events-none absolute bottom-1.5 top-1.5 rounded-full bg-card shadow-[0_1px_1px_rgba(14,17,22,0.06),0_8px_18px_-10px_rgba(14,17,22,0.35)] transition-[transform,width] duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
           style={indicatorStyle}
         />
         {items.map((item) => {
@@ -174,7 +174,7 @@ export function SlidingTabsList<T extends string>({
               <span className="whitespace-nowrap">{item.label}</span>
               {item.badge !== undefined && item.badge !== null && (
                 <span className={cn(
-                  "ml-0.5 inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-muted px-1.5 text-[11px] font-semibold leading-none text-muted-foreground transition-colors group-data-[state=active]:bg-primary/10 group-data-[state=active]:text-primary",
+                  "pearl-tab-badge ml-0.5 inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-muted px-1.5 text-[11px] font-semibold leading-none text-muted-foreground transition-colors group-data-[state=active]:bg-primary/10 group-data-[state=active]:text-primary",
                   badgeClassName,
                 )}>
                   {item.badge}

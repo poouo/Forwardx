@@ -1,4 +1,4 @@
-﻿import { eq } from "drizzle-orm";
+﻿import { eq, notLike } from "drizzle-orm";
 import { systemSettings } from "../../drizzle/schema";
 import { inArray } from "drizzle-orm";
 import { executeRaw, getDatabaseKind, getDb } from "../dbRuntime";
@@ -67,7 +67,8 @@ export async function getAllSettings(): Promise<Record<string, string | null>> {
   if (activeLoad && activeLoad.db === db) return { ...await activeLoad.promise };
 
   const generation = allSettingsGeneration;
-  const promise = db.select().from(systemSettings).then((rows: Array<{ key: string; value: string | null }>) => {
+  // Parked theme uploads are only needed by the theme editor and switcher.
+  const promise = db.select().from(systemSettings).where(notLike(systemSettings.key, "themeWallpaper:%")).then((rows: Array<{ key: string; value: string | null }>) => {
     const values: Record<string, string | null> = {};
     for (const row of rows) values[row.key] = row.value ?? null;
     if (generation === allSettingsGeneration) {

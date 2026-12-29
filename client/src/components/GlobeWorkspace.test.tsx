@@ -225,5 +225,5 @@ test("globe chrome follows light, dark and custom themes without covering the ca
   assert.match(css, /background: var\(--popover\); color: var\(--popover-foreground\)/);
   assert.match(css, /max-width: min\(330px, 80vw, var\(--globe-tooltip-max-width, 330px\)\)/);
   assert.match(css, /\.globe-list-row:focus-visible/);
-  assert.match(readFileSync("client/src/pages/SettingsPersonalization.tsx", "utf8"), /<ThemeManagementCard\s*\/>/);
+  assert.match(readFileSync("client/src/pages/Apps.tsx", "utf8"), /<ThemeManagementCard\s*\/>/);
 });

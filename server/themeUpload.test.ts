@@ -49,6 +49,7 @@ test("only authenticated enabled administrators receive the larger theme upload 
     const route = `${f.url}/api/trpc/themes.install?batch=1`;
     for (const [role, status] of [[undefined, 401], ["user", 403], ["disabled", 401]] as const) {
       assert.equal(await sendDeclared(route, THEME_UPLOAD_BODY_BYTES, role), status);
+      assert.equal(await sendDeclared(route.replace("themes.install", "themes.configure"), THEME_UPLOAD_BODY_BYTES, role), status);
     }
     const encodedLength = 4 * Math.ceil(THEME_LIMITS.archiveBytes / 3);
     const response = await fetch(route, { method: "POST", headers, body: JSON.stringify({ archiveBase64: "A".repeat(encodedLength) }) });
@@ -61,7 +62,7 @@ test("the upload cap and original limits on other routes and mixed batches are e
   const f = await fixture();
   try {
     assert.equal(await sendDeclared(`${f.url}/api/trpc/themes.install`, THEME_UPLOAD_BODY_BYTES + 1, "admin"), 413);
-    for (const path of ["/other", "/api/trpc/themes.install,auth.login", "/api/trpc/themes.install.fake"]) {
+    for (const path of ["/other", "/api/trpc/themes.configure,auth.login", "/api/trpc/themes.install,auth.login", "/api/trpc/themes.install.fake"]) {
       assert.equal(await sendDeclared(`${f.url}${path}`, 10 * 1024 * 1024 + 1, "admin"), 413);
     }
   } finally { await f.close(); }

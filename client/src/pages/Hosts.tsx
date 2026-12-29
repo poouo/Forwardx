@@ -2267,6 +2267,7 @@ function HostsContent() {
   const themeGridConfigured = !!themeHosts && !!(themeHosts.cardLayout || themeHosts.columns || themeHosts.gap !== undefined);
   const themeGridProps = {
     "data-theme-part": "host-grid",
+    "data-theme-host-layout": themeHosts?.cardLayout,
     "data-theme-host-grid": themeGridConfigured ? "true" : undefined,
     style: themeGridConfigured ? { ...themeColumnStyles(themeHosts?.cardLayout === "rows" ? { mobile: 1, tablet: 1, desktop: 1 } : themeHosts?.columns), gap: themeHosts?.gap ?? 16 } : undefined,
   };
@@ -3363,7 +3364,7 @@ function HostsContent() {
                               value={String(clampMonthlyResetDay(form.trafficResetDay))}
                               onValueChange={(value) => setForm({ ...form, trafficResetDay: clampMonthlyResetDay(Number(value)) })}
                             >
-                              <SelectTrigger className="h-8 w-20">
+                              <SelectTrigger className="h-8 w-24 min-w-0 shrink-0 px-2 [&>span]:whitespace-nowrap">
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>

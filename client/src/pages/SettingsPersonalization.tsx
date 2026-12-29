@@ -13,15 +13,14 @@ import { Switch } from "@/components/ui/switch";
 import DataSectionLoading from "@/components/DataSectionLoading";
 import { trpc } from "@/lib/trpc";
 import { compressImageFile, imageDataUrlSize } from "@/lib/imageUpload";
-import ThemeManagementCard from "@/components/ThemeManagementCard";
-import { cn } from "@/lib/utils";
 import { MAX_CUSTOM_SIDEBAR_ICON_BYTES, MAX_CUSTOM_SIDEBAR_PAGES, CUSTOM_SIDEBAR_OPEN_MODES, decodeCustomSidebarIconDataUrl, isSafeCustomSidebarSvg, isValidCustomSidebarUrl, normalizeCustomSidebarUrl, normalizeCustomSidebarPages, type CustomSidebarPage, type CustomSidebarOpenMode, type CustomSidebarVisibility } from "@shared/customSidebarPages";
-import { Trash2, Globe, ExternalLink, RefreshCw, Eye, Upload, Loader2, Palette, Image as ImageIcon, PanelLeft, Pencil, Plus } from "lucide-react";
+import { Trash2, Globe, RefreshCw, Eye, Upload, Loader2, Palette, Image as ImageIcon, PanelLeft, Pencil, Plus } from "lucide-react";
 import { useRef, useState, useEffect } from "react";
 import { toast } from "@/lib/localizedToast";
 import { BRAND_LOGO_MAX_BYTES } from "@shared/avatar";
 import { ForwardXLogo } from "@/components/ForwardXLogo";
-import { BUILTIN_WALLPAPERS, DEFAULT_PERSONALIZATION_BACKGROUND, clampBackgroundBlur, clampBackgroundOpacity, getPersonalizationThemePreset, normalizePersonalizationThemePresetId, type PersonalizationBackgroundConfig, type PersonalizationThemePresetId, type PersonalizationBackgroundImage, type PersonalizationBackgroundUrlType } from "@shared/personalization";
+import { getPersonalizationThemePreset, normalizePersonalizationThemePresetId, type PersonalizationThemePresetId } from "@shared/personalization";
+import { Link } from "wouter";
 function formatBytes(bytes: number) {
   const value = Number(bytes || 0);
   if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
@@ -210,22 +209,6 @@ function createDefaultHomepageHtml(themeId: PersonalizationThemePresetId) {
 </html>`;
 }
 
-function normalizePersonalizationBackgroundConfig(value: any): PersonalizationBackgroundConfig {
-  const source = value && typeof value === "object" ? value : {};
-  const normalizedSource = source.source === "builtin" || source.source === "upload" || source.source === "url" ? source.source : "none";
-  return {
-    ...DEFAULT_PERSONALIZATION_BACKGROUND,
-    ...source,
-    source: normalizedSource,
-    opacity: clampBackgroundOpacity(source.opacity),
-    blur: clampBackgroundBlur(source.blur),
-    selectedId: source.selectedId ? String(source.selectedId) : null,
-    url: String(source.url || ""),
-    urlType: normalizedSource === "url" && source.urlType === "video" ? "video" : "image",
-    images: Array.isArray(source.images) ? source.images : [],
-  };
-}
-
 function createLocalId(prefix: string) {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return `${prefix}-${crypto.randomUUID()}`;
@@ -262,12 +245,11 @@ function encodeSvgDataUrl(svg: string) {
   return `data:image/svg+xml;base64,${globalThis.btoa(binary)}`;
 }
 
-type PersonalizationSaveKey = "title" | "logo" | "background" | "homepage" | "sidebarPages";
+type PersonalizationSaveKey = "title" | "logo" | "homepage" | "sidebarPages";
 
 const personalizationSaveMessages: Record<PersonalizationSaveKey, string> = {
   title: translateText("网站标题已保存"),
   logo: translateText("Logo 已保存"),
-  background: translateText("自定义背景已保存"),
   homepage: translateText("公开首页已保存"),
   sidebarPages: translateText("自定义菜单已保存"),
 };
@@ -275,7 +257,6 @@ const personalizationSaveMessages: Record<PersonalizationSaveKey, string> = {
 const personalizationSaveErrorMessages: Record<PersonalizationSaveKey, string> = {
   title: translateText("网站标题保存失败"),
   logo: translateText("Logo 保存失败"),
-  background: translateText("自定义背景保存失败"),
   homepage: translateText("公开首页保存失败"),
   sidebarPages: translateText("自定义菜单保存失败"),
 };
@@ -285,7 +266,6 @@ export function PersonalizationSettingsSection() {
   const confirmDialog = useConfirmDialog();
   const { data: settings, isLoading } = trpc.system.getSettings.useQuery();
   const logoInputRef = useRef<HTMLInputElement | null>(null);
-  const backgroundInputRef = useRef<HTMLInputElement | null>(null);
   const customSidebarIconInputRef = useRef<HTMLInputElement | null>(null);
   const savingSectionRef = useRef<PersonalizationSaveKey | null>(null);
   const pendingCustomSidebarPagesRef = useRef<CustomSidebarPage[] | null>(null);
@@ -295,22 +275,14 @@ export function PersonalizationSettingsSection() {
   const [homepageEnabled, setHomepageEnabled] = useState(true);
   const [homepageCustomEnabled, setHomepageCustomEnabled] = useState(false);
   const [homepageHtml, setHomepageHtml] = useState("");
-  const [backgroundConfig, setBackgroundConfig] = useState<PersonalizationBackgroundConfig>(DEFAULT_PERSONALIZATION_BACKGROUND);
-  const [backgroundSourceMode, setBackgroundSourceMode] = useState<Exclude<PersonalizationBackgroundConfig["source"], "none">>("builtin");
-  const [backgroundUrlInput, setBackgroundUrlInput] = useState("");
-  const [backgroundUrlType, setBackgroundUrlType] = useState<PersonalizationBackgroundUrlType>("image");
   const [savingSection, setSavingSection] = useState<PersonalizationSaveKey | null>(null);
   const [compressingLogo, setCompressingLogo] = useState(false);
-  const [compressingBackground, setCompressingBackground] = useState(false);
   const [customSidebarPages, setCustomSidebarPages] = useState<CustomSidebarPage[]>([]);
   const [customSidebarDialogOpen, setCustomSidebarDialogOpen] = useState(false);
   const [customSidebarDraft, setCustomSidebarDraft] = useState<CustomSidebarPageDraft>(() => createCustomSidebarPageDraft());
 
   useEffect(() => {
     if (!settings) return;
-    const nextBackground = normalizePersonalizationBackgroundConfig(
-      (settings as any).personalizationBackgroundConfig || settings.personalizationBackground,
-    );
     setSiteTitleInput(settings.siteTitle || "ForwardX");
     setSiteLogoDataUrl(settings.siteLogoDataUrl || "");
     const nextTheme = normalizePersonalizationThemePresetId((settings as any).personalizationTheme);
@@ -318,10 +290,6 @@ export function PersonalizationSettingsSection() {
     setHomepageEnabled(settings.homepageEnabled ?? true);
     setHomepageCustomEnabled(!!settings.homepageCustomEnabled);
     setHomepageHtml(settings.homepageHtml || "");
-    setBackgroundConfig(nextBackground);
-    setBackgroundSourceMode(nextBackground.source === "none" ? "builtin" : nextBackground.source);
-    setBackgroundUrlInput(nextBackground.url || "");
-    setBackgroundUrlType(nextBackground.urlType || "image");
     setCustomSidebarPages(normalizeCustomSidebarPages((settings as any).customSidebarPages));
   }, [settings]);
 
@@ -362,38 +330,6 @@ export function PersonalizationSettingsSection() {
     updateSettingsMutation.mutate(payload);
   };
 
-  const updateBackground = (patch: Partial<PersonalizationBackgroundConfig>) => {
-    setBackgroundConfig((current) => normalizePersonalizationBackgroundConfig({ ...current, ...patch }));
-    if (patch.source && patch.source !== "none") setBackgroundSourceMode(patch.source);
-  };
-
-  const selectedUploadedBackground = backgroundConfig.images.find((item) => item.id === backgroundConfig.selectedId) || null;
-  const selectedBuiltinBackground = BUILTIN_WALLPAPERS.find((item) => item.id === backgroundConfig.selectedId) || null;
-  const previewBackgroundUrl =
-    backgroundConfig.source === "builtin"
-      ? selectedBuiltinBackground?.url || ""
-      : backgroundConfig.source === "upload"
-        ? selectedUploadedBackground?.dataUrl || ""
-        : backgroundConfig.source === "url"
-          ? backgroundConfig.url
-          : "";
-  const previewIsVideo = backgroundConfig.source === "url" && backgroundConfig.urlType === "video";
-  const opacityPercent = Math.round(clampBackgroundOpacity(backgroundConfig.opacity) * 100);
-  const blurAmount = Math.round(clampBackgroundBlur(backgroundConfig.blur));
-  const backgroundEnabled = backgroundConfig.source !== "none" && !!previewBackgroundUrl;
-  const mobileBackgroundHint = previewIsVideo
-    ? translateText("移动端不会渲染视频背景，并会回退到默认背景，避免浏览器持续解码视频导致卡顿。")
-    : translateText("移动端会自动关闭背景虚化和缩放效果，只保留静态背景和不透明度，降低页面滚动卡顿。");
-  const previewBackdropStyle = {
-    filter: `blur(${blurAmount}px)`,
-    transform: `scale(${1.04 + blurAmount / 280})`,
-  };
-  const backgroundSourceOptions = [
-    { value: "builtin" as const, label: translateText("内置壁纸"), icon: ImageIcon },
-    { value: "upload" as const, label: translateText("上传图片"), icon: Upload },
-    { value: "url" as const, label: translateText("外部链接"), icon: Globe },
-  ];
-
   const handleLogoUpload = async (file: File | undefined) => {
     if (!file) return;
     try {
@@ -412,74 +348,6 @@ export function PersonalizationSettingsSection() {
       setCompressingLogo(false);
       if (logoInputRef.current) logoInputRef.current.value = "";
     }
-  };
-
-  const handleBackgroundUpload = async (file: File | undefined) => {
-    if (!file) return;
-    try {
-      setCompressingBackground(true);
-      const result = await compressImageFile(file, {
-        maxBytes: 1.5 * 1024 * 1024,
-        maxSide: 1920,
-        preferredType: "image/jpeg",
-        minQuality: 0.62,
-      });
-      const item: PersonalizationBackgroundImage = {
-        id: createLocalId("wallpaper"),
-        name: file.name.replace(/\.[^.]+$/, "").slice(0, 60) || "上传背景",
-        dataUrl: result.dataUrl,
-        size: result.size,
-        createdAt: Date.now(),
-      };
-      setBackgroundConfig((current) => {
-        const images = [item, ...current.images].slice(0, 6);
-        return normalizePersonalizationBackgroundConfig({
-          ...current,
-          source: "upload",
-          selectedId: item.id,
-          urlType: "image",
-          images,
-        });
-      });
-      setBackgroundSourceMode("upload");
-      toast.success(translateText("背景已处理为 {0}", [formatBytes(result.size)]));
-    } catch (err: any) {
-      toast.error(err?.message || translateText("背景上传失败"));
-    } finally {
-      setCompressingBackground(false);
-      if (backgroundInputRef.current) backgroundInputRef.current.value = "";
-    }
-  };
-
-  const handleDeleteUploadedBackground = (id: string) => {
-    setBackgroundConfig((current) => {
-      const images = current.images.filter((item) => item.id !== id);
-      const selectedDeleted = current.source === "upload" && current.selectedId === id;
-      return normalizePersonalizationBackgroundConfig({
-        ...current,
-        source: selectedDeleted ? "none" : current.source,
-        selectedId: selectedDeleted ? null : current.selectedId,
-        images,
-      });
-    });
-  };
-
-  const applyBackgroundUrl = () => {
-    const url = backgroundUrlInput.trim();
-    if (!url) {
-      toast.error(translateText("请填写背景链接"));
-      return;
-    }
-    if (!/^https?:\/\//i.test(url)) {
-      toast.error(translateText("背景链接必须以 http:// 或 https:// 开头"));
-      return;
-    }
-    updateBackground({
-      source: "url",
-      url,
-      urlType: backgroundUrlType,
-      selectedId: null,
-    });
   };
 
   const handlePreviewHomepage = () => {
@@ -516,30 +384,6 @@ export function PersonalizationSettingsSection() {
       return;
     }
     savePersonalizationSection("logo", { siteLogoDataUrl });
-  };
-
-  const handleSaveBackground = () => {
-    const nextBackground = normalizePersonalizationBackgroundConfig(backgroundConfig);
-    if (nextBackground.source === "url") {
-      if (!nextBackground.url.trim()) {
-        toast.error(translateText("请先应用背景链接"));
-        return;
-      }
-      if (!/^https?:\/\//i.test(nextBackground.url.trim())) {
-        toast.error(translateText("背景链接必须以 http:// 或 https:// 开头"));
-        return;
-      }
-    }
-    savePersonalizationSection("background", { personalizationBackground: nextBackground });
-  };
-
-  const handleResetBackground = () => {
-    setBackgroundConfig((current) =>
-      normalizePersonalizationBackgroundConfig({
-        ...DEFAULT_PERSONALIZATION_BACKGROUND,
-        images: current.images,
-      }),
-    );
   };
 
   const handleSaveHomepage = () => {
@@ -648,6 +492,9 @@ export function PersonalizationSettingsSection() {
 
   return (
     <div className="space-y-4">
+      <Button variant="outline" asChild>
+        <Link href="/apps?tab=themes"><Palette className="size-4" />{translateText("主题与背景")}</Link>
+      </Button>
       <div className="grid gap-4 xl:grid-cols-2">
         <Card className="border-border/40 bg-card/60 backdrop-blur-md">
           <CardHeader>
@@ -784,286 +631,6 @@ export function PersonalizationSettingsSection() {
             >
               <Plus className="mb-2 h-5 w-5" />{translateText("新增第一个菜单项")}</button>
           )}
-        </CardContent>
-      </Card>
-
-      <ThemeManagementCard />
-
-      <Card className="border-border/40 bg-card/60 backdrop-blur-md">
-        <CardHeader className="gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="space-y-1.5">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Palette className="h-4 w-4 text-primary" />{translateText("自定义背景")}</CardTitle>
-            <CardDescription>{translateText("选择内置背景，或上传、粘贴链接。")}</CardDescription>
-          </div>
-          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-            <Button type="button" variant="outline" onClick={handleResetBackground} disabled={isSavingPersonalization("background")} className="w-full gap-2 sm:w-auto">
-              <RefreshCw className="h-4 w-4" />{translateText("恢复默认")}</Button>
-            <Button type="button" onClick={handleSaveBackground} disabled={compressingBackground || isSavingPersonalization("background")} className="w-full gap-2 sm:w-auto">
-              {isSavingPersonalization("background") && <Loader2 className="h-4 w-4 animate-spin" />}{translateText("保存背景")}</Button>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-5">
-          <div className="grid gap-5 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
-            <div className="space-y-4">
-              <div className="relative min-h-52 overflow-hidden rounded-lg border border-border/40 bg-muted/30">
-                {previewBackgroundUrl ? (
-                  previewIsVideo ? (
-                    <video
-                      src={previewBackgroundUrl}
-                      muted
-                      loop
-                      playsInline
-                      autoPlay
-                      className="absolute inset-0 h-full w-full object-cover opacity-70 transition-[filter,transform] duration-200"
-                      style={previewBackdropStyle}
-                    />
-                  ) : (
-                    <img
-                      src={previewBackgroundUrl}
-                      alt=""
-                      aria-hidden="true"
-                      loading="eager"
-                      decoding="async"
-                      className="absolute inset-0 h-full w-full object-cover opacity-70 transition-[filter,transform] duration-200"
-                      style={previewBackdropStyle}
-                    />
-                  )
-                ) : (
-                  <div className="absolute inset-0 grid place-items-center text-sm text-muted-foreground">{translateText("未启用背景")}</div>
-                )}
-                {previewBackgroundUrl && (
-                  <div
-                    className="absolute inset-0 bg-background"
-                    style={{ opacity: 1 - clampBackgroundOpacity(backgroundConfig.opacity) }}
-                  />
-                )}
-                {previewBackgroundUrl && (
-                  <div className="absolute right-3 top-3 flex aspect-video w-28 max-w-[38%] items-center justify-center overflow-hidden rounded-md border border-border/50 bg-background/70 p-1 shadow-sm backdrop-blur sm:w-32">
-                    {previewIsVideo ? (
-                      <video
-                        src={previewBackgroundUrl}
-                        muted
-                        loop
-                        playsInline
-                        autoPlay
-                        className="h-full w-full rounded-[4px] object-contain"
-                      />
-                    ) : (
-                      <img
-                        src={previewBackgroundUrl}
-                        alt={translateText("背景原图预览")}
-                        loading="eager"
-                        decoding="async"
-                        className="h-full w-full rounded-[4px] object-contain"
-                      />
-                    )}
-                  </div>
-                )}
-                <div className="absolute bottom-3 left-3 rounded-md border border-border/50 bg-background/75 px-3 py-2 text-xs backdrop-blur">
-                  {backgroundEnabled ? translateText("不透明度 {0}% / 虚化 {1}px", [opacityPercent, blurAmount]) : translateText("无背景")}
-                </div>
-              </div>
-
-              {backgroundEnabled && (
-                <div className="space-y-3">
-                  <div className="grid gap-4 lg:grid-cols-2">
-                    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_4rem] items-center gap-3 sm:grid-cols-[minmax(0,1fr)_6rem]">
-                      <div className="space-y-2">
-                        <Label>{translateText("背景不透明度")}</Label>
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          step={5}
-                          value={opacityPercent}
-                          onChange={(event) => updateBackground({ opacity: Number(event.target.value) / 100 })}
-                          className="w-full accent-primary"
-                        />
-                      </div>
-                      <Input
-                        value={String(opacityPercent)}
-                        onChange={(event) => {
-                          const value = Math.min(100, Math.max(0, Number(event.target.value.replace(/\D/g, "") || 0)));
-                          updateBackground({ opacity: value / 100 });
-                        }}
-                        inputMode="numeric"
-                        className="mt-6"
-                      />
-                    </div>
-                    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_4rem] items-center gap-3 sm:grid-cols-[minmax(0,1fr)_6rem]">
-                      <div className="space-y-2">
-                        <Label>{translateText("背景虚化程度")}</Label>
-                        <input
-                          type="range"
-                          min={0}
-                          max={32}
-                          step={1}
-                          value={blurAmount}
-                          onChange={(event) => updateBackground({ blur: Number(event.target.value) })}
-                          className="w-full accent-primary"
-                        />
-                      </div>
-                      <Input
-                        value={String(blurAmount)}
-                        onChange={(event) => {
-                          const value = Math.min(32, Math.max(0, Number(event.target.value.replace(/\D/g, "") || 0)));
-                          updateBackground({ blur: value });
-                        }}
-                        inputMode="numeric"
-                        className="mt-6"
-                      />
-                    </div>
-                  </div>
-                  <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-700 dark:text-amber-300">
-                    {mobileBackgroundHint}
-                  </div>
-                </div>
-              )}
-
-            </div>
-
-            <div className="space-y-4">
-              <div className="grid grid-cols-3 gap-2">
-                {backgroundSourceOptions.map((option) => {
-                  const Icon = option.icon;
-                  const active = backgroundSourceMode === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      onClick={() => setBackgroundSourceMode(option.value)}
-                      className={cn(
-                        "flex min-h-10 items-center justify-center gap-2 rounded-lg border px-2 text-sm transition",
-                        active ? "border-primary bg-primary/10 text-primary" : "border-border/40 bg-muted/20 hover:border-primary/50",
-                      )}
-                    >
-                      <Icon className="h-4 w-4 shrink-0" />
-                      <span className="truncate">{option.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {backgroundSourceMode === "builtin" && (
-                <div className="space-y-2">
-                  <p className="text-sm font-medium">{translateText("内置壁纸")}</p>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
-                    {BUILTIN_WALLPAPERS.map((item) => {
-                      const active = backgroundConfig.source === "builtin" && backgroundConfig.selectedId === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => updateBackground({ source: "builtin", selectedId: item.id, urlType: "image" })}
-                          className={cn(
-                            "group overflow-hidden rounded-lg border bg-muted/20 text-left transition",
-                            active ? "border-primary ring-2 ring-primary/25" : "border-border/40 hover:border-primary/50",
-                          )}
-                        >
-                          <img
-                            src={item.url}
-                            alt={translateText(item.name)}
-                            loading="lazy"
-                            decoding="async"
-                            className="aspect-[16/9] w-full bg-muted/40 object-contain transition-transform group-hover:scale-[1.02]"
-                          />
-                          <div className="px-3 py-2 text-xs font-medium">{translateText(item.name)}</div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {backgroundSourceMode === "upload" && (
-                <div className="space-y-2">
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                    <div>
-                      <p className="text-sm font-medium">{translateText("上传背景")}</p>
-                      <p className="text-xs text-muted-foreground">{translateText("最多保留 6 张，单张最大 1.5MB，超过会自动压缩。")}</p>
-                    </div>
-                    <div>
-                      <input
-                        ref={backgroundInputRef}
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(event) => handleBackgroundUpload(event.target.files?.[0])}
-                      />
-                      <Button type="button" variant="outline" onClick={() => backgroundInputRef.current?.click()} disabled={compressingBackground || isSavingPersonalization("background")}>
-                        {compressingBackground ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}{translateText("上传背景")}</Button>
-                    </div>
-                  </div>
-                  {backgroundConfig.images.length > 0 ? (
-                    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                      {backgroundConfig.images.map((item) => {
-                        const active = backgroundConfig.source === "upload" && backgroundConfig.selectedId === item.id;
-                        return (
-                          <div
-                            key={item.id}
-                            className={cn(
-                              "overflow-hidden rounded-lg border bg-muted/20",
-                              active ? "border-primary ring-2 ring-primary/25" : "border-border/40",
-                            )}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => updateBackground({ source: "upload", selectedId: item.id, urlType: "image" })}
-                              className="block w-full text-left"
-                            >
-                              <img src={item.dataUrl} alt={item.name} loading="lazy" decoding="async" className="aspect-[16/9] w-full bg-muted/40 object-contain" />
-                            </button>
-                            <div className="flex items-center justify-between gap-2 px-3 py-2">
-                              <div className="min-w-0">
-                                <p className="truncate text-xs font-medium" title={item.name}>{item.name}</p>
-                                <p className="text-[11px] text-muted-foreground">{formatBytes(item.size || imageDataUrlSize(item.dataUrl))}</p>
-                              </div>
-                              <Button type="button" variant="ghost" size="icon" onClick={() => handleDeleteUploadedBackground(item.id)} aria-label={translateText("删除 {0}", [item.name])}>
-                                <Trash2 className="h-4 w-4" />
-                              </Button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="rounded-lg border border-dashed border-border/50 bg-muted/20 p-4 text-sm text-muted-foreground">{translateText("还没有上传背景。")}</div>
-                  )}
-                </div>
-              )}
-
-              {backgroundSourceMode === "url" && (
-                <div className="space-y-2">
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                    <p className="text-sm font-medium">{translateText("自定义链接")}</p>
-                    <Button variant="outline" size="sm" className="w-full gap-1.5 sm:w-auto" asChild>
-                      <a href="https://c.7zz.cn/home?path=cloudreve%3A%2F%2FVaU6%40share" target="_blank" rel="noopener noreferrer">
-                        <ExternalLink className="h-3.5 w-3.5" />{translateText("动态 MP4 视频库")}</a>
-                    </Button>
-                  </div>
-                  <div className="grid gap-2 lg:grid-cols-[9rem_minmax(0,1fr)_auto]">
-                    <Select value={backgroundUrlType} onValueChange={(value) => setBackgroundUrlType(value as PersonalizationBackgroundUrlType)}>
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="image">{translateText("图片链接")}</SelectItem>
-                        <SelectItem value="video">{translateText("视频链接")}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <Input
-                      value={backgroundUrlInput}
-                      onChange={(event) => setBackgroundUrlInput(event.target.value)}
-                      placeholder="https://example.com/background.jpg"
-                    />
-                    <Button type="button" variant="outline" onClick={applyBackgroundUrl}>{translateText("应用链接")}</Button>
-                  </div>
-                  <p className="text-xs text-muted-foreground">{translateText("视频背景会静音循环播放，建议使用 HTTPS 链接；移动端不会展示视频背景。")}</p>
-                </div>
-              )}
-            </div>
-          </div>
         </CardContent>
       </Card>
 

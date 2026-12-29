@@ -1,3 +1,5 @@
+import type { AppId } from "./panelApps";
+
 export const SIDEBAR_MENU_KEYS = [
   "dashboard",
   "operations",
@@ -16,6 +18,46 @@ export const SIDEBAR_MENU_KEYS = [
 
 export type SidebarMenuKey = typeof SIDEBAR_MENU_KEYS[number];
 export type SidebarMenuSettings = Record<SidebarMenuKey, boolean>;
+
+/**
+ * Optional applications own these entries. Keeping this mapping next to the
+ * shared menu definitions makes the settings dialog and the actual sidebar
+ * use the same installation gate.
+ */
+export const SIDEBAR_MENU_APP_REQUIREMENTS: Partial<Record<SidebarMenuKey, AppId>> = {
+  operations: "operations",
+  announcements: "announcements",
+  tickets: "tickets",
+  affiliates: "affiliates",
+  payments: "payments",
+  billing: "commerce",
+  plans: "commerce",
+  lookingGlass: "lookingGlass",
+};
+
+export function sidebarMenuRequiredApp(key: SidebarMenuKey): AppId | undefined {
+  return SIDEBAR_MENU_APP_REQUIREMENTS[key];
+}
+
+/**
+ * Hide switches for applications that are not installed and enabled. An
+ * omitted list means the app state is still loading, so retain the existing
+ * menu list until the server response arrives.
+ */
+export function filterSidebarMenuKeysByApps(enabledApps?: readonly AppId[] | null): SidebarMenuKey[] {
+  if (enabledApps == null) return [...SIDEBAR_MENU_KEYS];
+  const enabled = new Set(enabledApps);
+  return SIDEBAR_MENU_KEYS.filter((key) => {
+    const required = sidebarMenuRequiredApp(key);
+    return !required || enabled.has(required);
+  });
+}
+
+/** Return the menu entries that should become visible after an app install. */
+export function sidebarMenuKeysForApp(id: AppId): SidebarMenuKey[] {
+  if (id === "commerce") return ["plans", "billing"];
+  return SIDEBAR_MENU_KEYS.filter((key) => sidebarMenuRequiredApp(key) === id);
+}
 
 export const SIDEBAR_MENU_LABELS: Record<SidebarMenuKey, string> = {
   dashboard: "仪表盘",

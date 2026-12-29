@@ -433,7 +433,7 @@ export function DashboardTrafficOverview({ tunnelData, portData, groupData, load
   const columns = visibleSections.length >= 3 ? "lg:grid-cols-3 lg:divide-x lg:divide-y-0" : visibleSections.length === 2 ? "lg:grid-cols-2 lg:divide-x lg:divide-y-0" : "lg:grid-cols-1";
 
   return (
-    <Card className="border-border/40">
+    <Card data-theme-panel="distribution" className="border-border/40">
       {!loading && emptySections.length > 0 && (
         <div className="flex min-w-0 flex-wrap items-center gap-2 border-b border-border/50 px-4 py-3 text-xs sm:px-5">
           <span className="shrink-0 font-medium text-muted-foreground">{translateText("暂无数据")}</span>
@@ -471,7 +471,7 @@ export function DashboardStatusOverview({ isAdmin, loading, onlineHosts, totalHo
   const onlineRate = totalHosts > 0 ? Math.round((onlineHosts / totalHosts) * 100) : 0;
   const activeRate = totalRules > 0 ? Math.round((activeRules / totalRules) * 100) : 0;
   return (
-    <Card className="border-border/40">
+    <Card data-theme-panel="status" className="border-border/40">
       <div className={`grid min-w-0 divide-y divide-border/50 lg:divide-x lg:divide-y-0 ${isAdmin ? "lg:grid-cols-3" : "lg:grid-cols-2"}`}>
         {isAdmin && (
           <section aria-label={translateText("主机在线率")} className="min-w-0 p-4 sm:p-5">
@@ -673,8 +673,8 @@ function DashboardContent() {
   );
 
   return (
-    <div className="space-y-6">
-      <div className="pearl-page-header">
+    <div data-theme-part="dashboard" className="space-y-6">
+      <div data-theme-part="dashboard-banner" className="pearl-page-header">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">{translateText("仪表盘")}</h1>
           <p className="mt-1 text-xs text-muted-foreground" title={stats?.summaryUpdatedAt ? translateText("上次更新：{0}", [new Date(stats.summaryUpdatedAt).toLocaleString(getFormatLocale())]) : undefined}>{translateText("统计约每分钟更新，余额与额度实时校验")}</p>
@@ -692,7 +692,7 @@ function DashboardContent() {
         </div>
       </div>
 
-      <div className={`grid grid-cols-2 gap-3 sm:gap-4 ${isAdmin ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
+      <div data-theme-part="dashboard-stats" className={`grid grid-cols-2 gap-3 sm:gap-4 ${isAdmin ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
         {isAdmin && (
           <DashboardStatCard
             title={translateText("主机总数")}
@@ -743,7 +743,7 @@ function DashboardContent() {
       <MobileAppSettings snapshot={mobileReminderSnapshot} />
 
       {isAdmin ? (
-        <Card className="relative overflow-hidden border-border/40 bg-card/60 backdrop-blur-md">
+        <Card data-theme-panel="consumption" className="relative overflow-hidden border-border/40 bg-card/60 backdrop-blur-md">
           <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-primary/40 to-transparent" />
           <CardHeader className="pb-3">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -968,7 +968,7 @@ function DashboardContent() {
         </Card>
       )}
 
-      <Card variant="featured" className="border-border/40">
+      <Card data-theme-panel="trend" variant="featured" className="border-border/40">
         <CardHeader className="pb-2">
           <div className="flex items-center justify-between">
             <CardTitle className="flex items-center gap-2 text-sm font-medium text-muted-foreground">

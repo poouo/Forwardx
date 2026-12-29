@@ -267,7 +267,7 @@ function AgentTokenCard({
 
   return (
     <Card className={cn("action-card group/sortable border-border/40 bg-card/60 backdrop-blur-md", sortableClassName)}>
-      <CardContent className="action-card-content space-y-4 p-4">
+      <CardContent data-theme-part="agent-card" className="action-card-content space-y-4 p-4">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
@@ -275,7 +275,7 @@ function AgentTokenCard({
                 <Key className="h-4 w-4" />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium" title={description || "Agent Token"}>
+                <p data-theme-part="resource-name" className="truncate text-sm font-medium" title={description || "Agent Token"}>
                   {description || "Agent Token"}
                 </p>
                 <p

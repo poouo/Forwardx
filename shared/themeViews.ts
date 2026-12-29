@@ -54,7 +54,7 @@ const loginNode = themeNodeSchema.refine(node => {
   return valid(node);
 }, "登录页模板只支持 site 和 viewer 公共字段");
 export const themeViewsSchema = z.object({
-  shell: z.object({ navigation: z.enum(["left", "right"]).optional(), contentWidth: z.number().int().min(640).max(2560).optional(), sidebarWidth: z.number().int().min(180).max(400).optional(), spacing: z.enum(["compact", "comfortable"]).optional() }).strict().optional(),
+  shell: z.object({ navigation: z.enum(["left", "right", "top"]).optional(), contentWidth: z.number().int().min(640).max(2560).optional(), sidebarWidth: z.number().int().min(180).max(400).optional(), spacing: z.enum(["compact", "comfortable"]).optional() }).strict().optional(),
   login: z.object({
     layout: z.enum(["split", "reversed", "centered"]).optional(), showArtwork: z.boolean().optional(), showFeatures: z.boolean().optional(),
     eyebrow: themeTextSchema.optional(), heroTitle: themeTextSchema.optional(), heroDescription: themeTextSchema.optional(),

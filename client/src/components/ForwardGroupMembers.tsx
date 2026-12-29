@@ -20,7 +20,7 @@ export function ForwardGroupMembers({ title, entryGroupName, members, compact = 
 }) {
   const visible = compact ? members.slice(0, 2) : members;
   return (
-    <div className={compact ? "min-w-0 max-w-xs space-y-2" : "min-w-0 space-y-2 rounded-md bg-muted/25 p-2.5"}>
+    <div data-theme-part="group-members" className={compact ? "min-w-0 max-w-xs space-y-2" : "min-w-0 space-y-2 rounded-md bg-muted/25 p-2.5"}>
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 text-xs">
         <span className="text-muted-foreground">{title}</span>
         {entryGroupName && <span className="max-w-full truncate rounded border border-border/50 bg-background/35 px-1.5 py-0.5 text-[11px]" title={entryGroupName}>{t("入口组")} · {entryGroupName}</span>}

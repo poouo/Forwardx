@@ -468,7 +468,8 @@ test("Glass sliding tabs retain intrinsic long-label widths, selected semantics 
     { value: "system", label: "System Configuration" },
     { value: "notifications", label: "Notification Channels", badge: 120 },
   ]} /></Tabs>);
-  assert.match(html, /pearl-tab-indicator/);
+  assert.match(html, /pearl-tab-indicator[^"]*bg-card/);
+  assert.equal(html.match(/pearl-tab-badge/g)?.length, 1);
   assert.match(html, /minmax\(max-content, auto\)/);
   assert.match(html, /aria-selected="true"/);
   assert.doesNotMatch(html, /data-\[state=active\]:text-primary-foreground/);

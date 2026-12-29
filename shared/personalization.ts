@@ -265,7 +265,7 @@ export function getPersonalizationThemePreset(value: unknown) {
   return PERSONALIZATION_THEME_PRESETS.find((preset) => preset.id === id) || PERSONALIZATION_THEME_PRESETS[0];
 }
 
-export type PersonalizationBackgroundSource = "none" | "builtin" | "upload" | "url";
+export type PersonalizationBackgroundSource = "none" | "builtin" | "upload" | "url" | "theme";
 export type PersonalizationBackgroundUrlType = "image" | "video";
 
 export type PersonalizationBackgroundImage = {

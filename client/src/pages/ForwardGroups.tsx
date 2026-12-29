@@ -2348,7 +2348,7 @@ export function ForwardGroupsContent({
 
   return (
     <div className="space-y-6">
-      <div className={`${embedded ? "" : "pearl-page-header "}flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between`}>
+      <div data-theme-part={embedded ? "resource-section" : undefined} className={`${embedded ? "" : "pearl-page-header "}flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between`}>
         <div className="min-w-0">
           {embedded ? (
             <h2 className="text-lg font-semibold tracking-tight sm:text-xl">{pageTitle}</h2>
@@ -2424,11 +2424,11 @@ export function ForwardGroupsContent({
                     isDropTarget && "ring-1 ring-primary/45",
                   )}
                 >
-                  <CardContent className="action-card-content space-y-3 p-4">
+                  <CardContent data-theme-part="forward-group-card" className="action-card-content space-y-3 p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <p className="min-w-0 truncate font-medium">{group.name}</p>
+                        <p data-theme-part="resource-name" className="min-w-0 truncate font-medium" title={group.name}>{group.name}</p>
                         {groupKindBadge(group)}
                         {groupStatusBadge(group)}
                       </div>
@@ -2448,7 +2448,7 @@ export function ForwardGroupsContent({
 
                   {renderGroupMembers(group)}
 
-                  <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div data-theme-part="group-details" className="grid grid-cols-2 gap-2 text-xs">
                     <div className="min-w-0 rounded-md border border-border/40 bg-background/35 p-2">
                       <p className="text-muted-foreground">{normalizeGroupMode(group.groupMode) === "port" ? translateText(group.entryGroupId ? "入口" : "所属主机") : normalizeGroupMode(group.groupMode) === "chain" ? translateText("入口") : normalizeGroupMode(group.groupMode) === "exit" ? translateText("出口") : "DDNS"}</p>
                       <p className="mt-1 truncate">{normalizeGroupMode(group.groupMode) === "port" ? portEntryText(group) : normalizeGroupMode(group.groupMode) === "chain" ? chainEntryText(group) : normalizeGroupMode(group.groupMode) === "exit" ? translateText("{0} 台主机", [(group.members || []).length]) : groupDdnsText(group)}</p>
@@ -2504,11 +2504,11 @@ export function ForwardGroupsContent({
                     isDropTarget && "ring-1 ring-primary/45",
                   )}
                 >
-                  <CardContent className="action-card-content space-y-3 p-4">
+                  <CardContent data-theme-part="forward-group-card" className="action-card-content space-y-3 p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <p className="min-w-0 truncate font-medium">{group.name}</p>
+                        <p data-theme-part="resource-name" className="min-w-0 truncate font-medium" title={group.name}>{group.name}</p>
                         {groupKindBadge(group)}
                         {groupStatusBadge(group)}
                       </div>
@@ -2528,7 +2528,7 @@ export function ForwardGroupsContent({
 
                   {renderGroupMembers(group)}
 
-                  <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div data-theme-part="group-details" className="grid grid-cols-2 gap-2 text-xs">
                     <div className="min-w-0 rounded-md border border-border/40 bg-background/35 p-2">
                       <p className="text-muted-foreground">{normalizeGroupMode(group.groupMode) === "port" ? translateText(group.entryGroupId ? "入口" : "所属主机") : normalizeGroupMode(group.groupMode) === "chain" ? translateText("入口") : normalizeGroupMode(group.groupMode) === "exit" ? translateText("出口") : "DDNS"}</p>
                       <p className="mt-1 truncate">{normalizeGroupMode(group.groupMode) === "port" ? portEntryText(group) : normalizeGroupMode(group.groupMode) === "chain" ? chainEntryText(group) : normalizeGroupMode(group.groupMode) === "exit" ? translateText("{0} 台主机", [(group.members || []).length]) : groupDdnsText(group)}</p>

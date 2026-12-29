@@ -6,10 +6,18 @@ import {
   type ForwardProtocolSettings,
   normalizeForwardProtocolSettings,
 } from "../shared/forwardTypes";
-import { getSetting } from "./repositories/settingsRepository";
+import { getSetting, getSettings } from "./repositories/settingsRepository";
 import { getTunnelById } from "./repositories/tunnelRepository";
 
 export const UNSUPPORTED_FORWARD_PROTOCOL_MESSAGE = "当前不支持，请联系管理员";
+
+export async function getForwardRuntimeSettings() {
+  const settings = await getSettings(["forwardProtocols", "blockedForwardTargets"]);
+  return {
+    protocols: normalizeForwardProtocolSettings(parseSettings(settings.forwardProtocols)),
+    blockedTargets: settings.blockedForwardTargets,
+  };
+}
 
 function parseSettings(value: string | null | undefined) {
   if (!value) return null;

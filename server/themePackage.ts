@@ -27,6 +27,9 @@ export const themeManifestSchema = z.object({
   stylesheet: z.string().refine(value => safePath(value) && value.endsWith(".css"), "样式文件路径无效"),
   variables: z.object({ light: variableMap.optional(), dark: variableMap.optional() }).strict().optional(),
   views: themeViewsSchema.optional(),
+  wallpaper: z.string().refine(value => safePath(value) && /[.](png|jpe?g|webp)$/i.test(value), "主题壁纸路径无效").optional(),
+  preview: z.string().refine(value => safePath(value) && /[.](png|jpe?g|webp)$/i.test(value), "主题截图路径无效").optional(),
+  effects: z.object({ motes: z.boolean().optional() }).strict().optional(),
 }).strict();
 
 const assetTypes: Record<string, string> = {
@@ -221,6 +224,22 @@ export async function parseThemePackage(buffer: Buffer): Promise<ThemeDefinition
   const source = files.get(manifest.stylesheet);
   if (!source) throw new Error("找不到 theme.json 指定的样式表");
   const css = compileTheme(manifest, decodeText(source), files);
-  const revision = createHash("sha256").update(JSON.stringify(manifest)).update(css).digest("hex");
-  return { manifest, css, revision };
+  const hash = createHash("sha256").update(JSON.stringify(manifest)).update(css);
+  let wallpaperUrl: string | undefined;
+  if (manifest.wallpaper) {
+    const image = files.get(manifest.wallpaper);
+    if (!image?.length) throw new Error("找不到 theme.json 指定的主题壁纸");
+    const mime = assetTypes[path.posix.extname(manifest.wallpaper).toLowerCase()];
+    wallpaperUrl = `data:${mime};base64,${image.toString("base64")}`;
+    hash.update(image);
+  }
+  let previewUrl: string | undefined;
+  if (manifest.preview) {
+    const image = files.get(manifest.preview);
+    if (!image?.length || image.length > THEME_LIMITS.previewBytes) throw new Error("主题截图缺失或超过 256 KB");
+    const mime = assetTypes[path.posix.extname(manifest.preview).toLowerCase()];
+    previewUrl = `data:${mime};base64,${image.toString("base64")}`;
+    hash.update(image);
+  }
+  return { manifest, css, revision: hash.digest("hex"), ...(wallpaperUrl && { wallpaperUrl }), ...(previewUrl && { previewUrl }) };
 }

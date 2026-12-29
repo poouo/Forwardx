@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/poouo/Forwardx/shared/protocolguard"
+
 	"encoding/json"
 	"fmt"
 	"io"
@@ -244,7 +246,7 @@ func TestGuardNativeTrafficCountsLiveTCP(t *testing.T) {
 	defer output.Close()
 	done := make(chan error, 1)
 	go func() {
-		done <- server.copyTCPToTargetWithGuard(server.ctx, Config{}, client, target, []byte("payload"), newProtocolGuardInspection(protocolPolicy{}))
+		done <- server.copyTCPToTargetWithGuard(server.ctx, Config{}, client, target, []byte("payload"), protocolguard.New(protocolPolicy{}))
 	}()
 	data := make([]byte, 7)
 	_ = output.SetReadDeadline(time.Now().Add(3 * time.Second))
@@ -270,7 +272,7 @@ func TestGuardNativeTrafficCountsTCPReplies(t *testing.T) {
 	defer input.Close()
 	done := make(chan error, 1)
 	go func() {
-		done <- server.copyTCPToClientWithGuard(server.ctx, Config{}, client, target, newProtocolGuardInspection(protocolPolicy{}))
+		done <- server.copyTCPToClientWithGuard(server.ctx, Config{}, client, target, protocolguard.New(protocolPolicy{}))
 	}()
 	go func() { _, _ = input.Write([]byte("reply")); _ = input.Close() }()
 	_ = output.SetReadDeadline(time.Now().Add(3 * time.Second))

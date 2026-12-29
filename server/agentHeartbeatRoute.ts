@@ -1,3 +1,4 @@
+import { blockedTargetMatcher, gateBlockedTargets } from "./blockedForwardTargets";
 import { isValidTargetHost } from "../shared/ruleTarget";
 import { receiveNginxIssues } from "./nginxTargetIssues";
 import { Router, Request, Response } from "express";
@@ -16,7 +17,7 @@ import { getPanelMigrationAgentDirective } from "./panelMigrationAgentState";
 import * as hopRepo from "./repositories/tunnelRepository";
 import crypto from "crypto";
 import {
-  getForwardProtocolSettings,
+  getForwardRuntimeSettings,
   isRuleProtocolEnabled,
   isTunnelProtocolEnabled,
 } from "./forwardProtocolSettings";
@@ -1293,13 +1294,14 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     }
 
     // 获取该主机的转发规则
-    const [rawRules, hostTunnels, forwardProtocolSettings, configRevision] = await Promise.all([
+    const [rawRules, hostTunnels, { protocols: forwardProtocolSettings, blockedTargets }, configRevision] = await Promise.all([
       db.getForwardRulesForAgent(host.id),
       db.getTunnelsByHost(host.id),
-      getForwardProtocolSettings(),
+      getForwardRuntimeSettings(),
       latestConfigRevision(),
     ]);
-    const rules = await gateForwardRulesForRuntime(rawRules as any[]);
+    const matchesBlockedTarget = blockedTargetMatcher(blockedTargets);
+    const rules = gateBlockedTargets(await gateForwardRulesForRuntime(rawRules as any[]), matchesBlockedTarget);
     const actions: any[] = [];
     const dnsWatches = new Map<string, AgentDnsWatch>();
     const responseIssuedAt = Date.now();
@@ -1700,7 +1702,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       Number(host.id),
       (hostTunnels as any[]).map((tunnel: any) => Number(tunnel.id)),
     );
-    const agentAllRules = await gateForwardRulesForRuntime(rawAgentAllRules as any[]);
+    const agentAllRules = gateBlockedTargets(await gateForwardRulesForRuntime(rawAgentAllRules as any[]), matchesBlockedTarget);
     const forwardGroupHealthConfigs = await db.getForwardGroupHealthConfigs(([...agentAllRules, ...agentHostRules] as any[])
       .map((rule: any) => Number(rule?.forwardGroupId || 0)));
     const forwardGroupRuntimeConfigById = new Map((forwardGroupHealthConfigs as any[])

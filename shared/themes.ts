@@ -1,4 +1,4 @@
-import { PERSONALIZATION_THEME_PRESETS, type PersonalizationThemePresetId } from "./personalization";
+import type { PersonalizationThemePresetId } from "./personalization";
 import { themeHostCardExample, type ThemeViews } from "./themeViews";
 
 export const THEME_API_VERSION = 1;
@@ -8,6 +8,7 @@ export const THEME_LIMITS = {
   expandedBytes: 60 * 1024 * 1024,
   fileBytes: 10 * 1024 * 1024,
   cssBytes: 128 * 1024,
+  previewBytes: 256 * 1024,
   compiledCssBytes: 40 * 1024 * 1024,
   files: 64,
   installed: 12,
@@ -23,11 +24,23 @@ export type ThemeManifest = {
   author?: string;
   base: PersonalizationThemePresetId;
   stylesheet: string;
+  wallpaper?: string;
+  preview?: string;
   variables?: { light?: Record<string, string>; dark?: Record<string, string> };
   views?: ThemeViews;
+  effects?: { motes?: boolean };
+};
+
+export type ThemeLayout = {
+  motes?: boolean;
+  navigation?: "left" | "top";
+  spacing?: "compact" | "comfortable";
+  loginLayout?: "split" | "reversed" | "centered";
 };
 
 export type ThemeSummary = {
+  layout?: ThemeLayout;
+  previewLayout?: ThemeLayout;
   id: string;
   name: string;
   version: string;
@@ -38,15 +51,21 @@ export type ThemeSummary = {
   revision: string;
 };
 
-export type ThemeDefinition = { manifest: ThemeManifest; css: string; revision: string };
+export type ThemeDefinition = { wallpaperUrl?: string; previewUrl?: string; manifest: ThemeManifest; css: string; revision: string };
 
-export const BUILTIN_THEMES: ThemeSummary[] = PERSONALIZATION_THEME_PRESETS.map(preset => ({
-  id: preset.id, name: preset.name, description: preset.description,
-  base: preset.id, version: "1.0.0", author: "ForwardX", builtin: true, revision: "builtin-v1",
-}));
+// Keep the original reserved ID so existing packages (including "classic") never collide.
+export const CLASSIC_THEME: ThemeSummary = {
+  id: "ink", name: "ForwardX Classic", description: "经典布局，支持六种配色",
+  base: "ink", version: "1.0.0", author: "ForwardX", builtin: true, revision: "builtin-v1",
+};
 
 /** Versioned public styling hooks; theme authors should prefer these to utility classes. */
-export const THEME_PARTS = ["shell", "sidebar", "workspace", "header", "content", "card", "button", "input", "table", "dialog", "login", "login-header", "login-hero", "login-form", "login-before", "login-after", "login-footer", "hosts", "hosts-toolbar", "hosts-page", "hosts-intro", "hosts-summary", "hosts-groups", "hosts-list", "hosts-outro", "host-grid", "host-card", "host-actions", "theme-group", "theme-field", "theme-label", "theme-value", "theme-text"] as const;
+export const THEME_PARTS = ["dashboard", "dashboard-banner", "public-home", "shell", "sidebar", "workspace", "header", "content", "card", "button", "input", "table", "dialog", "login", "login-header", "login-hero", "login-form", "login-before", "login-after", "login-footer", "hosts", "hosts-toolbar", "hosts-page", "hosts-intro", "hosts-summary", "hosts-groups", "hosts-list", "hosts-outro", "host-grid", "host-card", "host-actions", "host-identity", "host-address", "host-status", "host-resources", "host-metrics",
+  "dashboard-stats", "operations", "operations-stats", "operations-rankings", "monitor", "monitor-summary", "monitor-groups",
+  "monitor-detail", "monitor-info", "monitor-identity", "monitor-resources", "monitor-compact-metrics",
+  "agent-card", "host-group-card", "service-card", "resource-filters", "resource-section", "resource-name", "resource-traffic", "tunnel-card", "tunnel-route",
+  "forward-group-card", "group-members", "group-details", "rule-group-heading", "rule-card", "rule-metrics",
+  "theme-group", "theme-field", "theme-label", "theme-value", "theme-text"] as const;
 
 export function themeTemplateFiles(base: PersonalizationThemePresetId = "teal") {
   const manifest: ThemeManifest = {
@@ -76,6 +95,6 @@ export function themeTemplateFiles(base: PersonalizationThemePresetId = "teal") 
 }
 /* Add local assets with url("assets/background.webp"). No remote URLs or JS. */
 `,
-    "README.md": "Edit theme.json (views: layouts, login copy, host field bindings) and theme.css, archive these files with theme.json at the root, then upload in Settings > Personalization > Theme management. Remove views to keep the original layouts. Change id for a new theme; keep id and enable replace to upgrade. Developer documentation: /guide/themes\n",
+    "README.md": "Edit theme.json (views: layouts, login copy, host field bindings) and theme.css, archive these files with theme.json at the root, then upload in App Center > Themes. Remove views to keep the original layouts. Change id for a new theme; keep id and enable replace to upgrade. Developer documentation: /guide/themes\n",
   };
 }

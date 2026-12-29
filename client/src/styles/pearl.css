@@ -242,7 +242,7 @@
   [data-sliding-tabs] { background: var(--muted); box-shadow: inset 0 1px 3px rgb(20 34 28 / 5%); }
   [data-sliding-tabs] > .pearl-tab-indicator { background: var(--pearl-surface); box-shadow: var(--pearl-shadow); border: 1px solid var(--border); }
   [data-sliding-tabs] [role="tab"][data-state="active"] { color: var(--primary); }
-  [data-sliding-tabs] [role="tab"][data-state="active"] > span:last-child:not(:first-child) { color: inherit; }
+  [data-sliding-tabs] [role="tab"][data-state="active"] > .pearl-tab-badge { color: inherit; }
   .action-menu-content, .pearl-select-content {
     background: var(--pearl-glass);
     border-color: var(--border);

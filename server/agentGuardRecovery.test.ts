@@ -94,6 +94,15 @@ test("upgrading an online Agent reconciles existing rate Guards and carries thei
       const restored=body.desiredState.actions.find(a=>a.ruleId===21 && a.op==="apply");
       const config=restored.preCommands.find(cmd=>cmd.includes("base64 -d")).split("'")[3];
       assert.match(Buffer.from(config,"base64").toString(),/listen = "\[::0\]:24100"/);
+      const settings=await import("./server/repositories/settingsRepository.ts");
+      await settings.setSetting("blockedForwardTargets","192.0.2.10:80");
+      body=await beat({agentProcessId:202});
+      assert.equal(body.guardRules?.length || 0,0);
+      assert.ok(!body.desiredState.actions.some(a=>a.ruleId>0&&a.op==="apply"));
+      assert.ok(body.desiredState.actions.some(a=>a.ruleId===11&&a.op==="remove"));
+      await settings.setSetting("blockedForwardTargets",null);
+      body=await beat({agentProcessId:202});
+      assert.ok(body.guardRules.some(g=>g.ruleId===12));
     } finally { client.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await runtime.closeDatabase(); }
   `;
   try {

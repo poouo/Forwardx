@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/poouo/Forwardx/shared/protocolguard"
+
 	"bytes"
 	"container/heap"
 	"crypto/aes"
@@ -47,11 +49,7 @@ type helloFrame struct {
 	ProxyProtocolVersion     int    `json:"proxyProtocolVersion,omitempty"`
 }
 
-type protocolPolicy struct {
-	BlockHTTP  bool
-	BlockSocks bool
-	BlockTLS   bool
-}
+type protocolPolicy = protocolguard.Policy
 
 type envelope struct {
 	V   int    `json:"v"`
@@ -118,24 +116,23 @@ func (h *replayExpiryHeap) Pop() any {
 }
 
 const (
-	fxpHandshakeVersion  = 2
-	fxpSaltSize          = 32
-	fxpMaxFrame          = 16 * 1024 * 1024
-	fxpEntryToExit       = uint32(1)
-	fxpExitToEntry       = uint32(2)
-	fxpHandshakeWindow   = 5 * time.Minute
-	fxpHandshakeTimeout  = 10 * time.Second
-	fxpHelloTimeout      = 10 * time.Second
-	fxpTCPKeepAlive      = 30 * time.Second
-	fxpHalfCloseLinger   = 30 * time.Second
-	fxpUDPIdleTimeout    = 5 * time.Minute
-	fxpProtocolSampleMax = 512
-	fxpMasterContext     = "forwardx-fxp-v2 master"
-	fxpRuntimeVersion    = "2.2.125"
-	fxpFallbackRetry     = 5 * time.Second
-	fxpFallbackRetryMax  = time.Minute
-	fxpFallbackDial      = 3 * time.Second
-	fxpShutdownDrain     = 5 * time.Second
+	fxpHandshakeVersion = 2
+	fxpSaltSize         = 32
+	fxpMaxFrame         = 16 * 1024 * 1024
+	fxpEntryToExit      = uint32(1)
+	fxpExitToEntry      = uint32(2)
+	fxpHandshakeWindow  = 5 * time.Minute
+	fxpHandshakeTimeout = 10 * time.Second
+	fxpHelloTimeout     = 10 * time.Second
+	fxpTCPKeepAlive     = 30 * time.Second
+	fxpHalfCloseLinger  = 30 * time.Second
+	fxpUDPIdleTimeout   = 5 * time.Minute
+	fxpMasterContext    = "forwardx-fxp-v2 master"
+	fxpRuntimeVersion   = "2.2.126"
+	fxpFallbackRetry    = 5 * time.Second
+	fxpFallbackRetryMax = time.Minute
+	fxpFallbackDial     = 3 * time.Second
+	fxpShutdownDrain    = 5 * time.Second
 
 	// Exit and relay ports are reachable by other nodes and must remain bounded
 	// even when user-facing access limits are disabled. The active limits are
@@ -1374,7 +1371,7 @@ func handleReverseEntryTCP(client net.Conn, cfg config, pool *reversePeerPool, i
 	}
 	counter := &trafficCounter{}
 	counter.connections.Store(1)
-	return proxyPlainSecureWithPolicy(client, peer.sec, inLimiter, outLimiter, counter, protocolPolicy{BlockHTTP: cfg.BlockHTTP, BlockSocks: cfg.BlockSocks, BlockTLS: cfg.BlockTLS}, func(string) {}, nil)
+	return proxyPlainSecureWithPolicy(client, peer.sec, inLimiter, outLimiter, counter, protocolguard.New(protocolPolicy{BlockHTTP: cfg.BlockHTTP, BlockSocks: cfg.BlockSocks, BlockTLS: cfg.BlockTLS}), func(proto string) { reportProtocolBlock(cfg, proto) })
 }
 
 // serveReverseEntryUDP keeps one authenticated stream per client address. The
@@ -1678,12 +1675,12 @@ func handleEntryTCP(client net.Conn, cfg config, selector *exitEndpointSelector,
 	}
 	defer exit.Close()
 	fxpVerbosef("entry tcp routed tunnel=%d rule=%d client=%s exit=%s:%d target=%s:%d", cfg.TunnelID, cfg.RuleID, client.RemoteAddr(), endpoint.Host, endpoint.Port, cfg.TargetIP, cfg.TargetPort)
-	policy := protocolPolicy{BlockHTTP: cfg.BlockHTTP, BlockSocks: cfg.BlockSocks, BlockTLS: cfg.BlockTLS}
+	inspection := protocolguard.New(protocolPolicy{BlockHTTP: cfg.BlockHTTP, BlockSocks: cfg.BlockSocks, BlockTLS: cfg.BlockTLS})
 	reportBlock := func(proto string) {
 		reportProtocolBlock(cfg, proto)
 	}
 	if len(first) > 0 {
-		if proto := detectBlockedProtocol(first, policy); proto != "" {
+		if proto, blocked := inspection.Client(first); blocked {
 			reportBlock(proto)
 			return nil
 		}
@@ -1698,7 +1695,7 @@ func handleEntryTCP(client net.Conn, cfg config, selector *exitEndpointSelector,
 	counter.in.Add(uint64(len(first)))
 	stopReporting := startTrafficReporter(cfg, counter)
 	defer stopReporting()
-	return proxyPlainSecureWithPolicy(client, sec, inLimiter, outLimiter, counter, policy, reportBlock, first)
+	return proxyPlainSecureWithPolicy(client, sec, inLimiter, outLimiter, counter, inspection, reportBlock)
 }
 
 func readInitialTCPPayload(conn net.Conn, timeout time.Duration) ([]byte, error) {
@@ -2821,10 +2818,10 @@ func relayCopy(src, dst *secureConn) error {
 }
 
 func proxyPlainSecure(plain net.Conn, sec *secureConn, inLimiter, outLimiter *limiter, counter *trafficCounter) error {
-	return proxyPlainSecureWithPolicy(plain, sec, inLimiter, outLimiter, counter, protocolPolicy{}, nil, nil)
+	return proxyPlainSecureWithPolicy(plain, sec, inLimiter, outLimiter, counter, nil, nil)
 }
 
-func proxyPlainSecureWithPolicy(plain net.Conn, sec *secureConn, inLimiter, outLimiter *limiter, counter *trafficCounter, policy protocolPolicy, onBlock func(string), initialSample []byte) error {
+func proxyPlainSecureWithPolicy(plain net.Conn, sec *secureConn, inLimiter, outLimiter *limiter, counter *trafficCounter, inspection *protocolguard.Inspection, onBlock func(string)) error {
 	errCh := make(chan error, 2)
 	var inCounter, outCounter *atomic.Uint64
 	if counter != nil {
@@ -2832,9 +2829,9 @@ func proxyPlainSecureWithPolicy(plain net.Conn, sec *secureConn, inLimiter, outL
 		outCounter = &counter.out
 	}
 	go func() {
-		errCh <- copyPlainToSecureWithPolicy(sec, plain, inLimiter, inCounter, policy, onBlock, initialSample)
+		errCh <- copyPlainToSecureWithPolicy(sec, plain, inLimiter, inCounter, inspection, onBlock)
 	}()
-	go func() { errCh <- copySecureToPlain(plain, sec, outLimiter, outCounter) }()
+	go func() { errCh <- copySecureToPlainWithPolicy(plain, sec, outLimiter, outCounter, inspection, onBlock) }()
 	linger := fxpHalfCloseLinger
 	if sec.logicalFrames {
 		linger = 0
@@ -2882,38 +2879,17 @@ func waitBidirectionalWithLinger(errCh <-chan error, closeAll func(), halfCloseL
 }
 
 func copyPlainToSecure(dst *secureConn, src net.Conn, limiter *limiter, counter *atomic.Uint64) error {
-	return copyPlainToSecureWithPolicy(dst, src, limiter, counter, protocolPolicy{}, nil, nil)
+	return copyPlainToSecureWithPolicy(dst, src, limiter, counter, nil, nil)
 }
 
-func copyPlainToSecureWithPolicy(dst *secureConn, src net.Conn, limiter *limiter, counter *atomic.Uint64, policy protocolPolicy, onBlock func(string), initialSample []byte) error {
+func copyPlainToSecureWithPolicy(dst *secureConn, src net.Conn, limiter *limiter, counter *atomic.Uint64, inspection *protocolguard.Inspection, onBlock func(string)) error {
 	buf := getFXPByteBuffer(32 * 1024)
 	defer putFXPByteBuffer(buf)
-	sample := make([]byte, 0, fxpProtocolSampleMax)
-	if len(initialSample) > 0 {
-		n := len(initialSample)
-		if n > fxpProtocolSampleMax {
-			n = fxpProtocolSampleMax
-		}
-		sample = append(sample, initialSample[:n]...)
-	}
-	policyEnabled := policy.BlockHTTP || policy.BlockSocks || policy.BlockTLS
-	inspect := func(chunk []byte) (string, bool) {
-		if !policyEnabled || len(chunk) == 0 || len(sample) >= fxpProtocolSampleMax {
-			return "", false
-		}
-		remaining := fxpProtocolSampleMax - len(sample)
-		if remaining > len(chunk) {
-			remaining = len(chunk)
-		}
-		sample = append(sample, chunk[:remaining]...)
-		proto := detectBlockedProtocol(sample, policy)
-		return proto, proto != ""
-	}
 	for {
 		n, err := src.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
-			if proto, blocked := inspect(chunk); blocked {
+			if proto, blocked := inspection.Client(chunk); blocked {
 				if onBlock != nil {
 					go onBlock(proto)
 				}
@@ -2937,6 +2913,10 @@ func copyPlainToSecureWithPolicy(dst *secureConn, src net.Conn, limiter *limiter
 }
 
 func copySecureToPlain(dst net.Conn, src *secureConn, limiter *limiter, counter *atomic.Uint64) error {
+	return copySecureToPlainWithPolicy(dst, src, limiter, counter, nil, nil)
+}
+
+func copySecureToPlainWithPolicy(dst net.Conn, src *secureConn, limiter *limiter, counter *atomic.Uint64, inspection *protocolguard.Inspection, onBlock func(string)) error {
 	reader := &secureFrameReader{conn: src}
 	defer reader.release()
 	for {
@@ -2950,6 +2930,12 @@ func copySecureToPlain(dst net.Conn, src *secureConn, limiter *limiter, counter 
 		if len(frame) == 0 {
 			closeWriteConn(dst)
 			return nil
+		}
+		if proto, blocked := inspection.Server(frame); blocked {
+			if onBlock != nil {
+				go onBlock(proto)
+			}
+			return fmt.Errorf("protocol blocked: %s", proto)
 		}
 		limiter.wait(len(frame))
 		if _, err := dst.Write(frame); err != nil {
@@ -3458,96 +3444,6 @@ func remoteIP(addr net.Addr) string {
 		return addr.String()
 	}
 	return host
-}
-
-func detectBlockedProtocol(data []byte, policy protocolPolicy) string {
-	if policy.BlockHTTP && detectHTTPProtocol(data) {
-		return "http"
-	}
-	if policy.BlockTLS && detectTLSProtocol(data) {
-		return "tls"
-	}
-	if policy.BlockSocks && detectSocksProtocol(data) {
-		return "socks"
-	}
-	return ""
-}
-
-func detectHTTPProtocol(data []byte) bool {
-	if bytes.HasPrefix(data, []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")) {
-		return true
-	}
-	limit := minInt(len(data), 256)
-	if limit < len("GET / HTTP/1.0\r\n") {
-		return false
-	}
-	lineEnd := bytes.Index(data[:limit], []byte("\r\n"))
-	if lineEnd < 0 {
-		return false
-	}
-	parts := bytes.Split(data[:lineEnd], []byte{' '})
-	if len(parts) != 3 {
-		return false
-	}
-	method := string(parts[0])
-	switch method {
-	case "GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "CONNECT", "TRACE":
-	default:
-		return false
-	}
-	version := string(parts[2])
-	if version != "HTTP/1.0" && version != "HTTP/1.1" {
-		return false
-	}
-	return validHTTPRequestTarget(method, parts[1])
-}
-
-func validHTTPRequestTarget(method string, target []byte) bool {
-	if len(target) == 0 {
-		return false
-	}
-	for _, value := range target {
-		if value < 0x21 || value > 0x7e {
-			return false
-		}
-	}
-	if method == "CONNECT" {
-		return bytes.Contains(target, []byte{':'})
-	}
-	if bytes.Equal(target, []byte("*")) {
-		return method == "OPTIONS"
-	}
-	if target[0] == '/' {
-		return true
-	}
-	lower := bytes.ToLower(target)
-	return bytes.HasPrefix(lower, []byte("http://")) || bytes.HasPrefix(lower, []byte("https://"))
-}
-
-func detectTLSProtocol(data []byte) bool {
-	return len(data) >= 5 && data[0] == 0x16 && data[1] == 0x03 && data[2] >= 0x01 && data[2] <= 0x04
-}
-
-func detectSocksProtocol(data []byte) bool {
-	if len(data) < 2 {
-		return false
-	}
-	if data[0] == 0x04 {
-		return len(data) >= 7 && (data[1] == 0x01 || data[1] == 0x02)
-	}
-	if data[0] != 0x05 {
-		return false
-	}
-	nMethods := int(data[1])
-	if nMethods <= 0 || len(data) < 2+nMethods {
-		return false
-	}
-	for _, method := range data[2 : 2+nMethods] {
-		if method == 0x00 || method == 0x02 {
-			return true
-		}
-	}
-	return false
 }
 
 func reportProtocolBlock(cfg config, proto string) {

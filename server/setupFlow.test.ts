@@ -241,6 +241,23 @@ test("fresh setup is lite and an upgrade preserves existing features without rew
   `);
 });
 
+test("fresh setup can install selected apps and their dependencies during admin creation", () => {
+  runSetupFlow(String.raw`
+    await caller.createAdmin({
+      email: "selected-apps@example.test",
+      password: "test-password-123",
+      apps: ["payments", "operations", "tickets"],
+    });
+    const { appSetting } = await import(url("shared/panelApps.ts"));
+    const settings = await import(url("server/repositories/settingsRepository.ts"));
+    assert.deepEqual(JSON.parse(await settings.getSetting(appSetting)), {
+      installed: ["commerce", "payments", "operations", "tickets"],
+      enabled: ["commerce", "payments", "operations", "tickets"],
+    });
+    assert.equal(await settings.getSetting("panelCommerceUnusedV1"), "false");
+  `);
+});
+
 test("packaged services install and unload on a lite server without compatibility files", {
   skip: !fs.existsSync("dist/app-runtime.js"),
 }, () => {

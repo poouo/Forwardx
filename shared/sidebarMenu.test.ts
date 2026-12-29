@@ -3,8 +3,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   getSidebarMenuLabel,
+  filterSidebarMenuKeysByApps,
   isSidebarMenuVisible,
   normalizeSidebarMenuSettings,
+  sidebarMenuKeysForApp,
   SIDEBAR_MENU_KEYS,
   SIDEBAR_MENU_LABELS,
 } from "./sidebarMenu";
@@ -48,6 +50,28 @@ test("affiliate labels match each role while other menu labels stay unchanged", 
     assert.equal(getSidebarMenuLabel(key, true), SIDEBAR_MENU_LABELS[key]);
     assert.equal(getSidebarMenuLabel(key, false), SIDEBAR_MENU_LABELS[key]);
   }
+});
+
+test("optional menu switches are limited to available apps", () => {
+  const withoutOptionalApps = filterSidebarMenuKeysByApps([]);
+  assert.equal(withoutOptionalApps.includes("operations"), false);
+  assert.equal(withoutOptionalApps.includes("payments"), false);
+  assert.equal(withoutOptionalApps.includes("plans"), false);
+  assert.equal(withoutOptionalApps.includes("dashboard"), true);
+  assert.equal(withoutOptionalApps.includes("settings"), true);
+
+  const withPayments = filterSidebarMenuKeysByApps(["payments", "commerce"]);
+  assert.equal(withPayments.includes("payments"), true);
+  assert.equal(withPayments.includes("plans"), true);
+  assert.equal(withPayments.includes("billing"), true);
+  assert.equal(withPayments.includes("operations"), false);
+});
+
+test("installing an app opens its associated menus by default", () => {
+  assert.deepEqual(sidebarMenuKeysForApp("commerce"), ["plans", "billing"]);
+  assert.deepEqual(sidebarMenuKeysForApp("payments"), ["payments"]);
+  assert.deepEqual(sidebarMenuKeysForApp("operations"), ["operations"]);
+  assert.deepEqual(sidebarMenuKeysForApp("messaging"), []);
 });
 
 test("layout wires both affiliate routes and tickets through the shared visibility filter", () => {

@@ -54,11 +54,20 @@ test("English network result states and built-in appearance options contain no C
 });
 
 test("Appearance settings translate built-in names without rewriting uploaded filenames", () => {
-  const source = readFileSync("client/src/pages/SettingsPersonalization.tsx", "utf8");
+  const source = readFileSync("client/src/components/themes/ThemeEditor.tsx", "utf8");
   const themes = readFileSync("client/src/components/ThemeManagementCard.tsx", "utf8");
   assert.match(themes, /theme\.builtin \? t\(theme\.name\) : theme\.name/);
   assert.match(themes, /theme\.builtin \? t\(theme\.description\) : theme\.description/);
   assert.match(source, /alt=\{translateText\(item\.name\)\}/);
   assert.match(source, /font-medium">\{translateText\(item\.name\)\}/);
   assert.match(source, /title=\{item\.name\}>\{item\.name\}/);
+});
+
+test("Theme navigation keeps the translated return action during loading and editing", () => {
+  const editor = readFileSync("client/src/components/themes/ThemeEditor.tsx", "utf8");
+  const manager = readFileSync("client/src/components/ThemeManagementCard.tsx", "utf8");
+  assert.match(editor, /translateText\("返回主题管理"\)/);
+  assert.match(editor, /<ThemeEditorHeader[^>]*onBack=\{handleBack\}/);
+  assert.match(manager, /<ThemeEditorHeader[^>]*onBack=\{close\}/);
+  assert.match(editor, /translateText\("放弃未保存的修改？"\)/);
 });

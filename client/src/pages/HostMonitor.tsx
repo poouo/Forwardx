@@ -38,7 +38,7 @@ import {
   X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type CSSProperties, useMemo, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis } from "recharts";
 import { Link, useLocation } from "wouter";
 import {
@@ -53,6 +53,7 @@ import {
   formatBytes,
   formatUptime,
   HostRegionBadge,
+  metricLevel,
   metricUsageProgressClass,
 } from "@/components/hosts/hostDisplay";
 import { applyLatencyPeakCut, getLatencyYAxisTicks, normalizeLatencyProbeCounts } from "@/lib/latencyChart";
@@ -362,6 +363,9 @@ function PublicHostCard({
 
   return (
     <Card
+      data-theme-panel="probe"
+      data-theme-card-mode={compact ? "compact" : "standard"}
+      data-theme-host-status={isOnline ? "online" : "offline"}
       hoverable={!!onSelect}
       role={onSelect ? "button" : undefined}
       tabIndex={onSelect ? 0 : undefined}
@@ -376,7 +380,7 @@ function PublicHostCard({
       className={`${cardMinHeightClass} border-border/40 bg-card/70 backdrop-blur-md transition-[border-color,background-color,box-shadow,transform] ${onSelect ? "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" : ""} ${isOnline ? "hover:border-border/70" : "bg-muted/35 text-muted-foreground"}`}
     >
       <CardContent className={`${compact ? "space-y-2" : "space-y-3"} ${cardPaddingClass}`}>
-        <div className={cn("rounded-md border border-transparent px-2.5", compact ? "py-1.5" : "py-2", isOnline ? "pearl-readout" : "bg-muted/30")}>
+        <div data-theme-part="monitor-identity" className={cn("rounded-md border border-transparent px-2.5", compact ? "py-1.5" : "py-2", isOnline ? "pearl-readout" : "bg-muted/30")}>
           <div className="flex min-w-0 items-center gap-2">
             <span className={`h-2 w-2 shrink-0 rounded-full ${isOnline ? "bg-chart-2 shadow-sm shadow-chart-2/50" : "bg-destructive shadow-sm shadow-destructive/50"}`} />
             <span className="min-w-0 truncate text-sm font-semibold" title={host.name}>{host.name || "-"}</span>
@@ -390,9 +394,9 @@ function PublicHostCard({
           </div>
         </div>
 
-        <div className={compact ? cn("rounded-md border px-2.5 py-2", trafficPanelClass) : "border-t border-border/30 pt-2"}>
+        <div data-theme-part="monitor-resources" className={compact ? cn("rounded-md border px-2.5 py-2", trafficPanelClass) : "border-t border-border/30 pt-2"}>
           <TooltipProvider delayDuration={120}>
-            <div className={compact ? "space-y-1.5" : "space-y-3"}>
+            <div data-theme-part={compact ? "monitor-compact-metrics" : "host-metrics"} className={compact ? "space-y-1.5" : "space-y-3"}>
               {metricItems.map((item) => {
                 const Icon = item.icon;
                 const percent = item.value == null ? "∞" : formatPercent(item.value);
@@ -401,23 +405,23 @@ function PublicHostCard({
                 const progressClass = item.value == null ? "h-1.5 bg-muted" : metricUsageProgressClass(item.progress, isOnline);
                 if (!compact) {
                   return (
-                    <div key={item.key} className="space-y-1.5">
+                    <div key={item.key} data-theme-metric={item.key} className="space-y-1.5">
                       {item.key === "cpu" ? <HostCpuReadout metric={metric} usage={percent} /> : (
                         <div className="flex min-w-0 items-center justify-between gap-2 text-xs">
                           <span className="flex shrink-0 items-center gap-1 text-muted-foreground"><Icon className="h-3 w-3" aria-hidden="true" />{item.label}</span>
                           <span className="min-w-0 truncate text-right font-medium tabular-nums" title={value}>{value}</span>
                         </div>
                       )}
-                      <Progress aria-label={item.label} value={item.progress} className={progressClass} />
+                      <Progress aria-label={item.label} data-theme-level={metricLevel(item.value)} value={item.progress} className={progressClass} />
                     </div>
                   );
                 }
                 return (
                   <Tooltip key={item.key}>
                     <TooltipTrigger asChild>
-                      <div tabIndex={0} aria-label={tooltip} className="grid min-w-0 grid-cols-[18px_minmax(0,1fr)_42px] items-center gap-2 rounded px-1 py-0.5 text-xs hover:bg-background/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                      <div data-theme-metric={item.key} tabIndex={0} aria-label={tooltip} className="grid min-w-0 grid-cols-[18px_minmax(0,1fr)_42px] items-center gap-2 rounded px-1 py-0.5 text-xs hover:bg-background/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
                         <Icon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                        <Progress aria-label={item.label} value={item.progress} className={progressClass} />
+                        <Progress aria-label={item.label} data-theme-level={metricLevel(item.value)} value={item.progress} className={progressClass} />
                         <span className="text-right font-semibold leading-none tabular-nums">{percent}</span>
                       </div>
                     </TooltipTrigger>
@@ -767,7 +771,7 @@ function HostMonitorDetail({
   };
 
   return (
-    <div className="animate-in fade-in-0 slide-in-from-right-2 duration-200">
+    <div data-theme-part="monitor-detail" className="animate-in fade-in-0 slide-in-from-right-2 duration-200">
       <MonitorRefreshStatus error={detail.error} refreshedAt={detail.data?.refreshedAt} />
       <div className="mb-4 flex min-w-0 items-center gap-2 sm:mb-6">
         <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 rounded-full" onClick={onBack} title={translateText("返回")}>
@@ -780,7 +784,7 @@ function HostMonitorDetail({
         </Badge>
       </div>
 
-      <div className="grid max-w-6xl grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-x-8 sm:gap-y-4 lg:grid-cols-6">
+      <div data-theme-part="monitor-info" className="grid max-w-6xl grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-x-8 sm:gap-y-4 lg:grid-cols-6">
         <DetailInfoItem label={translateText("状态")} value={isOnline ? translateText("在线") : translateText("离线")} className={isOnline ? "text-emerald-600" : "text-destructive"} />
         <DetailInfoItem label={translateText("运行时间")} value={metric?.uptime == null ? "-" : formatUptime(metric.uptime)} />
         <DetailInfoItem label={translateText("内存")} value={formatMetricSizeDetail(metric?.memoryUsed, detailHost?.memoryTotal) || formatUsagePercent(metric?.memoryUsage)} />
@@ -954,7 +958,7 @@ export default function HostMonitor() {
   if (isMonitorNotFound(monitor.error)) return <NotFound />;
 
   return (
-    <div className="min-h-screen bg-background/65">
+    <div data-theme-part="monitor" className="min-h-screen bg-background/65">
       <header className="sticky top-0 z-20 border-b border-border/40 bg-background/75 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
@@ -1025,13 +1029,17 @@ export default function HostMonitor() {
             {monitor.isError && <p className="text-xs text-amber-600 dark:text-amber-400" role="status">
               {translateText("刷新失败，正在自动重试")}{translateText("；当前展示上次数据")}
             </p>}
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            <div
+              data-theme-part="monitor-summary"
+              className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3"
+              style={{ "--monitor-online": `${totalCount ? onlineCount / totalCount * 100 : 0}%` } as CSSProperties}
+            >
               <HostMonitorStatCard
                 title={translateText("在线状态")}
                 value={`${onlineCount} / ${totalCount}`}
-                subtitle={totalCount - onlineCount > 0 ? translateText("离线 {0} 台", [Math.max(0, totalCount - onlineCount)]) : translateText("全部在线")}
+                subtitle={!totalCount ? translateText("暂无主机") : totalCount > onlineCount ? translateText("离线 {0} 台", [totalCount - onlineCount]) : translateText("全部在线")}
                 icon={MonitorCheck}
-                leadingIcon={CircleCheck}
+                leadingIcon={onlineCount > 0 && onlineCount === totalCount ? CircleCheck : Server}
               />
               <HostMonitorTrafficStatCard
                 title={translateText("当前瞬时流量")}
@@ -1049,10 +1057,11 @@ export default function HostMonitor() {
               />
             </div>
 
-            <div className="flex min-h-9 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div data-theme-part="monitor-groups" className="flex min-h-9 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex min-w-0 gap-2 overflow-x-auto pb-1 sm:pb-0">
                 <Button
                   type="button"
+                  aria-pressed={activeGroupId === "all"}
                   variant={activeGroupId === "all" ? "secondary" : "outline"}
                   size="sm"
                   className="shrink-0"
@@ -1063,6 +1072,7 @@ export default function HostMonitor() {
                   <Button
                     key={group.id}
                     type="button"
+                    aria-pressed={activeGroupId === String(group.id)}
                     variant={activeGroupId === String(group.id) ? "secondary" : "outline"}
                     size="sm"
                     className="shrink-0"

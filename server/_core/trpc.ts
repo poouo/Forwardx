@@ -10,6 +10,7 @@ import { DATABASE_UNAVAILABLE_MESSAGE, SERVICE_BUSY_MESSAGE } from "../../shared
 import { displayQueries } from "../displayQueryCache";
 import { isDatabaseGuardRequestError } from "../databaseNetworkGuard";
 import { IMPERSONATION_SECURITY_BLOCKED } from "../../shared/userImpersonation";
+import { isAppPackageAvailable } from "../appPackages";
 
 const t = initTRPC.context<TrpcContext>().create({
   transformer: superjson,
@@ -25,7 +26,7 @@ const databaseSafeProcedure = t.procedure.use(async ({ next, type, ctx, path }) 
     throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: DATABASE_UNAVAILABLE_MESSAGE });
   }
   const required = requiredApp(path);
-  if (required && !await appEnabled(required, type === "mutation")) {
+  if (required && (!await appEnabled(required, type === "mutation") || !isAppPackageAvailable(required))) {
     throw new TRPCError({ code: "NOT_FOUND", message: "该应用尚未安装或已停用" });
   }
   // Invalidate both before and after writes (also failed/partial writes).

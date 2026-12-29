@@ -1,4 +1,5 @@
 import { isValidTargetHost } from "../../shared/ruleTarget";
+import { blockedTargetMatcher } from "../blockedForwardTargets";
 import { nginxIssuesForRules } from "../nginxTargetIssues";
 import { protectedProcedure, router } from "../_core/trpc";
 import { z } from "zod";
@@ -18,7 +19,11 @@ import { ruleTasksRouter } from "./rules.tasks";
 import { rulesTopologyRouter } from "./rulesTopology";
 
 async function withRuleResourceAccess<T extends any>(value: T, user: { id: number; role: string }): Promise<T> {
-  const scope = user.role === "admin" ? null : await getLinkAccessScope(user);
+  const [scope, blockedTargets] = await Promise.all([
+    user.role === "admin" ? null : getLinkAccessScope(user),
+    db.getSetting("blockedForwardTargets"),
+  ]);
+  const isBlocked = blockedTargetMatcher(blockedTargets);
   const rules: any[] = Array.isArray(value) ? value : value && Array.isArray((value as any).items) ? (value as any).items : value ? [value] : [];
   const ownIds = rules.filter(rule => Number(rule.userId) === user.id).map(rule => Number(rule.id));
   const groups = new Map<number, number[]>();
@@ -35,6 +40,9 @@ async function withRuleResourceAccess<T extends any>(value: T, user: { id: numbe
       if (result.resourceAccessAllowed && result.protocolBlockReason === RULE_RESOURCE_AUTHORIZATION_REVOKED_REASON) {
         result.protocolBlockReason = null;
       }
+    }
+    if (!result.protocolBlockReason && isBlocked(rule)) {
+      result.protocolBlockReason = "转发目标或备用目标已被管理员限制";
     }
     return result;
   };

@@ -1,8 +1,9 @@
+import ThemeMotes from "./themes/ThemeMotes";
 import { trpc } from "@/lib/trpc";
 import { mobileAuth } from "@/lib/mobileAuth";
-import { applyManagedTheme, clearManagedTheme, isThemeSafeMode, leaveThemeSafeMode } from "@/lib/managedTheme";
+import { applyManagedTheme, resolveTheme, clearManagedTheme, isThemeSafeMode, leaveThemeSafeMode } from "@/lib/managedTheme";
 import { t } from "@/i18n";
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { applySiteFavicon } from "@/lib/siteFavicon";
 import { watchMobileAppIcon } from "@/lib/mobileAppIcon";
 import { saveSiteBranding } from "@/lib/siteBranding";
@@ -34,9 +35,14 @@ export default function PersonalizationLayer() {
     staleTime: 60_000, retry: false, refetchOnWindowFocus: false,
   });
   const [reduceMobileBackground, setReduceMobileBackground] = useState(shouldReduceMobileBackground);
-  const background = data?.personalizationBackground;
-  const effectiveUrl = String(background?.effectiveUrl || "");
+  const resolved = useMemo(() => {
+    if (themeSafeMode || !activeTheme) return null;
+    if (activeTheme.builtin) return resolveTheme(activeTheme, null);
+    return customTheme.data?.revision === activeTheme.revision ? resolveTheme(activeTheme, customTheme.data) : null;
+  }, [activeTheme, customTheme.data, themeSafeMode]);
+  const background = themeSafeMode ? undefined : data?.personalizationBackground;
   const source = background?.source || "none";
+  const effectiveUrl = source === "theme" ? resolved?.wallpaperUrl ?? "" : String(background?.effectiveUrl || "");
   const urlType = background?.urlType || "image";
   const opacity = Math.min(1, Math.max(0, Number(background?.opacity ?? 0.22)));
   const blur = Math.min(32, Math.max(0, Number(background?.blur ?? 0)));
@@ -91,8 +97,7 @@ export default function PersonalizationLayer() {
   useLayoutEffect(() => {
     const root = document.documentElement;
     const applyTheme = () => {
-      const definition = customTheme.data?.revision === activeTheme?.revision ? customTheme.data : null;
-      applyManagedTheme(themeSafeMode ? "ink" : personalizationTheme, themeSafeMode ? null : definition, root);
+      applyManagedTheme(themeSafeMode ? "ink" : personalizationTheme, resolved, root);
     };
     applyTheme();
     const observer = new MutationObserver(applyTheme);
@@ -101,12 +106,12 @@ export default function PersonalizationLayer() {
       observer.disconnect();
       clearManagedTheme(root);
     };
-  }, [personalizationTheme, activeTheme?.revision, customTheme.data, themeSafeMode]);
+  }, [personalizationTheme, resolved, themeSafeMode]);
 
   useLayoutEffect(() => {
-    setThemeRuntime(!themeSafeMode && !activeTheme?.builtin && customTheme.data?.revision === activeTheme?.revision ? customTheme.data ?? null : null);
+    setThemeRuntime(resolved);
     return () => setThemeRuntime(null);
-  }, [activeTheme?.builtin, activeTheme?.revision, customTheme.data, themeSafeMode]);
+  }, [resolved]);
 
   useLayoutEffect(() => {
     if (!data) return;
@@ -128,6 +133,7 @@ export default function PersonalizationLayer() {
 
   return (
     <>
+    {resolved?.manifest.effects?.motes && <ThemeMotes />}
     {themeSafeMode && <div role="status" className="fixed bottom-4 left-1/2 z-[9999] flex w-[min(94vw,640px)] -translate-x-1/2 items-center gap-3 rounded-lg border bg-card p-3 text-sm text-card-foreground shadow-lg">
       <span className="flex-1">{t("主题安全模式：已暂时恢复内置主题，可在主题管理中切换主题。")}</span>
       <button type="button" className="shrink-0 underline" onClick={() => { leaveThemeSafeMode(); setThemeSafeMode(false); }}>{t("退出安全模式")}</button>

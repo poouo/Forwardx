@@ -1,3 +1,6 @@
+import { TRPCError } from "@trpc/server";
+import { blockedTargetMatcher } from "../blockedForwardTargets";
+import { getSetting } from "./settingsRepository";
 ﻿import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { forwardGroupMembers, forwardGroups, forwardRuleTunnelExits, forwardRules, InsertForwardRule, tunnels, ruleGroupMembers } from "../../drizzle/schema";
 import { afterDatabaseCommit, executeRaw, getDatabaseKind, getDb, insertAndGetId, nowDate, withDatabaseTransaction } from "../dbRuntime";
@@ -1115,11 +1118,18 @@ export function assertIntegerForwardRulePorts(data: Record<string, unknown>) {
   }
 }
 
+async function assertTargetAllowed(rule: Partial<InsertForwardRule>) {
+  if (blockedTargetMatcher(await getSetting("blockedForwardTargets"))(rule)) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "转发目标或备用目标已被管理员限制" });
+  }
+}
+
 export async function createForwardRule(rule: InsertForwardRule & { personalGroupIds?: number[] }) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   const payload = { ...(rule as any) };
   assertIntegerForwardRulePorts(payload);
+  await assertTargetAllowed(payload);
   const personalGroupIds = payload.personalGroupIds;
   delete payload.personalGroupIds;
   if (payload.sortOrder === undefined && !payload.forwardGroupRuleId && !payload.forwardGroupMemberId) {
@@ -1192,6 +1202,9 @@ export async function updateForwardRule(id: number, input: Partial<InsertForward
   assertIntegerForwardRulePorts(data as Record<string, unknown>);
   const audit = shouldAuditConfigPatch(data as any);
   const before = audit ? await getForwardRuleById(id).catch(() => undefined) : undefined;
+  if (data.targetIp !== undefined || data.targetPort !== undefined || data.failoverTargets !== undefined || data.failoverEnabled === true) {
+    await assertTargetAllowed({ ...(before ?? await getForwardRuleById(id)), ...data });
+  }
   const save = async () => (await getDb())!.update(forwardRules).set({ ...data, updatedAt: nowDate() }).where(eq(forwardRules.id, id));
   const stockKeys = ["userId", "hostId", "tunnelId", "forwardGroupId", "forwardGroupRuleId", "forwardGroupMemberId", "pendingDelete"] as const;
   const changesStock = stockKeys.some((key) => Object.hasOwn(data, key));

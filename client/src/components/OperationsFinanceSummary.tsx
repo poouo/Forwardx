@@ -44,7 +44,7 @@ export default function OperationsFinanceSummary({from,to,userId,refreshInterval
     {title:t("新增套餐记录"),value:summary.isLoading ? "—" : String(newSubscriptions),hint:t("当前生效 {0} 个",[data?.activeSubscriptions || 0]),icon:PackagePlus},
   ];
   const currentPage = ledger.data?.page ?? page, pages = Math.max(1,Math.ceil((ledger.data?.total || 0)/10));
-  return <Card>
+  return <Card data-theme-panel="finance">
     <CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle className="text-base">{t("账务汇总")}</CardTitle><Link href="/billing" className="text-xs text-primary hover:underline">{t("查看完整账单")}</Link></div>
       <p className="text-xs leading-relaxed text-muted-foreground">{t("在线实收与余额消费分别统计，不相加；测试订单不计入。当前生效套餐为实时状态。")}</p>
     </CardHeader>

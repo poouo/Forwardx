@@ -206,7 +206,7 @@ function ServiceCard({
   const scope = scopeText(service, hostsById);
   return (
     <Card className={cn("action-card group/sortable border-border/40 bg-card/60 backdrop-blur-md", sortableClassName)}>
-      <CardContent className="action-card-content space-y-4 p-4">
+      <CardContent data-theme-part="service-card" className="action-card-content space-y-4 p-4">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex min-w-0 items-center gap-2">
@@ -214,7 +214,7 @@ function ServiceCard({
                 <Activity className="h-4 w-4" />
               </span>
               <div className="min-w-0">
-                <p className="truncate text-sm font-medium" title={service.name}>{service.name}</p>
+                <p data-theme-part="resource-name" className="truncate text-sm font-medium" title={service.name}>{service.name}</p>
                 <Badge variant="outline" className="mt-1 px-1.5 py-0 text-[11px] uppercase">{serviceMethodLabel(service)}</Badge>
               </div>
             </div>

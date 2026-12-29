@@ -61,6 +61,7 @@ import {
   Loader2,
   Download,
   RefreshCw,
+  ChevronDown,
   ExternalLink,
   Image,
   Globe2,
@@ -1291,27 +1292,34 @@ function DashboardLayoutContent({
       toast.error(error?.message || translateText("检查更新失败"));
     }
   };
+  const openMenuItem = (item: SidebarNavItem) => {
+    if (!item.externalUrl) {
+      navigateFromSidebar(item.path);
+      return;
+    }
+    closeMobileNavigation();
+    window.open(item.externalUrl, "_blank", "noopener,noreferrer");
+  };
+  const menuPrefetch = (item: SidebarNavItem, dropdown = false) => {
+    if (item.externalUrl || item.path === currentPath) return {};
+    return {
+      onPointerEnter: () => warmRoute(item.path, true),
+      onPointerLeave: cancelRoutePrefetch,
+      // Radix moves focus on pointer hover, so keep the delay for dropdown items.
+      onFocus: () => warmRoute(item.path, dropdown),
+      onBlur: cancelRoutePrefetch,
+      onPointerDown: () => warmRoute(item.path),
+    };
+  };
   const renderSidebarItems = (items: SidebarNavItem[]) => items.map((item) => {
     const isActive = currentPath === item.path;
-    const handleClick = () => {
-      if (!item.externalUrl) {
-        navigateFromSidebar(item.path);
-        return;
-      }
-      closeMobileNavigation();
-      window.open(item.externalUrl, "_blank", "noopener,noreferrer");
-    };
     return (
       <SidebarMenuItem key={item.path}>
         <SidebarMenuButton
           isActive={isActive}
           aria-current={isActive ? "page" : undefined}
-          onClick={handleClick}
-          onPointerEnter={() => { if (!item.externalUrl) warmRoute(item.path, true); }}
-          onPointerLeave={cancelRoutePrefetch}
-          onFocus={() => { if (!item.externalUrl) warmRoute(item.path); }}
-          onBlur={cancelRoutePrefetch}
-          onPointerDown={() => { if (!item.externalUrl) warmRoute(item.path); }}
+          onClick={() => openMenuItem(item)}
+          {...menuPrefetch(item)}
           tooltip={item.label}
           className={cn("h-10 text-sm font-normal leading-5 mobile-sidebar-menu-button", isDesktopCollapsed && "justify-center")}
         >
@@ -1414,9 +1422,103 @@ function DashboardLayoutContent({
     };
   }, [isMobile, setOpenMobile]);
 
+  const navigation = managedTheme?.manifest.views?.shell?.navigation;
+  const topNav = !isMobile && navigation === "top";
+  const accountMenu = (
+    <DropdownMenu open={accountMenuOpen} onOpenChange={setAccountMenuOpen} modal={false}>
+      <DropdownMenuTrigger asChild>
+        <button
+          data-top-account={topNav || undefined}
+          className="flex items-center gap-2 rounded-lg border border-border/40 bg-background/35 px-2 py-2.5 text-left transition-colors hover:bg-accent/50 w-full group-data-[collapsible=icon]:h-10 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:px-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          title={accountDisplayName}
+        >
+          <UserAvatar user={user as any} className={cn("shrink-0", isDesktopCollapsed ? "h-8 w-8" : "h-9 w-9")} />
+          <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
+            <p className="truncate text-sm font-medium leading-5">{accountDisplayName}</p>
+            <p className="mt-1 whitespace-normal break-words text-xs leading-4 text-muted-foreground">
+              {isAdmin ? translateText("管理员") : translateText("用户")}
+              {accountBindingStatus && <> · {accountBindingStatus}</>}
+            </p>
+          </div>
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56">
+        <div className="px-2 py-1.5">
+          <div className="flex items-start gap-2">
+            <UserAvatar user={user as any} className="h-8 w-8 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium">{accountDisplayName}</p>
+              <p className="mt-1 truncate text-xs text-muted-foreground">{isAdmin ? translateText("管理员") : translateText("普通用户")} · {accountUsername}</p>
+            </div>
+          </div>
+        </div>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onClick={() => navigateFromAccountMenu("/profile")}
+          className="cursor-pointer"
+        >
+          <UserRound />
+          <span>{translateText("个人资料")}</span>
+        </DropdownMenuItem>
+        {hasApp("messaging") && <DropdownMenuItem
+          onClick={() => { setAccountMenuOpen(false); openTelegramDialog(); }}
+          disabled={!discordStatus || createTelegramBindMutation.isPending}
+          className="cursor-pointer"
+        >
+          <Send />
+          <span>{discordStatus?.selected ? translateText("Discord 绑定") : translateText("Telegram 绑定")}</span>
+        </DropdownMenuItem>}
+        {!mobileAuth.isNative && isAdmin && (
+          <DropdownMenuItem
+            onClick={openPanelUpdateFromAccountMenu}
+            className="cursor-pointer"
+          >
+            <Download />
+            <span>{translateText("软件更新")}</span>
+          </DropdownMenuItem>
+        )}
+        {mobileAuth.isNative && (
+          <DropdownMenuItem
+            onClick={handleMobileUpdateCheck}
+            disabled={checkingMobileUpdate}
+            className="cursor-pointer"
+          >
+            {checkingMobileUpdate ? (
+              <RefreshCw className="forwardx-icon-spin" />
+            ) : (
+              <Download />
+            )}
+            <span>{checkingMobileUpdate ? translateText("检查中...") : translateText("软件更新")}</span>
+          </DropdownMenuItem>
+        )}
+        {isAdmin && (
+          <DropdownMenuItem
+            onClick={() => navigateFromAccountMenu("/settings")}
+            className="cursor-pointer"
+          >
+            <Settings />
+            <span>{translateText("系统设置")}</span>
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
+        <LanguageSelector compact />
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onClick={handleLogout}
+          variant="destructive"
+        >
+          <LogOut />
+          <span>{translateText("退出登录")}</span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+  const shortcuts = primaryMenuItems.slice(0, 4);
+  const moreItems = [...primaryMenuItems.slice(4), ...managementMenuItems, ...otherMenuItems];
+
   return (
     <>
-      <Sidebar data-theme-part="sidebar" side={managedTheme?.manifest.views?.shell?.navigation || "left"} collapsible="icon" className="pearl-sidebar border-r border-sidebar-border/60">
+      {!topNav && <Sidebar data-theme-part="sidebar" side="left" collapsible="icon" className="pearl-sidebar border-r border-sidebar-border/60">
         <SidebarHeader className="h-16 md:h-[var(--pearl-header-height)] justify-center mobile-sidebar-header">
           <div className={cn("flex w-full items-center gap-3", isDesktopCollapsed ? "justify-center px-0" : "px-2")}>
             {!isDesktopCollapsed ? (
@@ -1542,109 +1644,54 @@ function DashboardLayoutContent({
               </div>
             </button>
           )}
-          <DropdownMenu open={accountMenuOpen} onOpenChange={setAccountMenuOpen} modal={false}>
-            <DropdownMenuTrigger asChild>
-              <button
-                className="flex items-center gap-2 rounded-lg border border-border/40 bg-background/35 px-2 py-2.5 text-left transition-colors hover:bg-accent/50 w-full group-data-[collapsible=icon]:h-10 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:px-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                title={accountDisplayName}
-              >
-                <UserAvatar user={user as any} className={cn("shrink-0", isDesktopCollapsed ? "h-8 w-8" : "h-9 w-9")} />
-                <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
-                  <p className="truncate text-sm font-medium leading-5">{accountDisplayName}</p>
-                  <p className="mt-1 whitespace-normal break-words text-xs leading-4 text-muted-foreground">
-                    {isAdmin ? translateText("管理员") : translateText("用户")}
-                    {accountBindingStatus && <> · {accountBindingStatus}</>}
-                  </p>
-                </div>
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
-              <div className="px-2 py-1.5">
-                <div className="flex items-start gap-2">
-                  <UserAvatar user={user as any} className="h-8 w-8 shrink-0" />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">{accountDisplayName}</p>
-                    <p className="mt-1 truncate text-xs text-muted-foreground">{isAdmin ? translateText("管理员") : translateText("普通用户")} · {accountUsername}</p>
-                  </div>
-                </div>
-              </div>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={() => navigateFromAccountMenu("/profile")}
-                className="cursor-pointer"
-              >
-                <UserRound />
-                <span>{translateText("个人资料")}</span>
-              </DropdownMenuItem>
-              {hasApp("messaging") && <DropdownMenuItem
-                onClick={() => { setAccountMenuOpen(false); openTelegramDialog(); }}
-                disabled={!discordStatus || createTelegramBindMutation.isPending}
-                className="cursor-pointer"
-              >
-                <Send />
-                <span>{discordStatus?.selected ? translateText("Discord 绑定") : translateText("Telegram 绑定")}</span>
-              </DropdownMenuItem>}
-              {!mobileAuth.isNative && isAdmin && (
-                <DropdownMenuItem
-                  onClick={openPanelUpdateFromAccountMenu}
-                  className="cursor-pointer"
-                >
-                  <Download />
-                  <span>{translateText("软件更新")}</span>
-                </DropdownMenuItem>
-              )}
-              {mobileAuth.isNative && (
-                <DropdownMenuItem
-                  onClick={handleMobileUpdateCheck}
-                  disabled={checkingMobileUpdate}
-                  className="cursor-pointer"
-                >
-                  {checkingMobileUpdate ? (
-                    <RefreshCw className="forwardx-icon-spin" />
-                  ) : (
-                    <Download />
-                  )}
-                  <span>{checkingMobileUpdate ? translateText("检查中...") : translateText("软件更新")}</span>
-                </DropdownMenuItem>
-              )}
-              {isAdmin && (
-                <DropdownMenuItem
-                  onClick={() => navigateFromAccountMenu("/settings")}
-                  className="cursor-pointer"
-                >
-                  <Settings />
-                  <span>{translateText("系统设置")}</span>
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuSeparator />
-              <LanguageSelector compact />
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={handleLogout}
-                variant="destructive"
-              >
-                <LogOut />
-                <span>{translateText("退出登录")}</span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {accountMenu}
         </SidebarFooter>
-      </Sidebar>
+      </Sidebar>}
 
       <SidebarInset data-theme-part="workspace" className="pearl-workspace">
         {!isMobile && (
           <header data-theme-part="header" className="pearl-topbar">
-            <div className="pearl-topbar-crumb">
+            {topNav ? <>
+              <div className="flex min-w-0 items-center gap-2 font-semibold">{logoMark}<span className="hidden max-w-44 truncate lg:block">{siteTitle}</span></div>
+              <nav className="top-navigation" aria-label={translateText("主菜单")}>
+                {shortcuts.map(item => (
+                  <Button variant="ghost" size="sm" key={item.path} title={item.label} aria-label={item.label}
+                    aria-current={currentPath === item.path ? "page" : undefined}
+                    {...menuPrefetch(item)}
+                    onClick={() => openMenuItem(item)}>
+                    <item.icon className="size-4" /><span className="hidden truncate lg:block">{item.label}</span>
+                  </Button>
+                ))}
+                {moreItems.length > 0 && <DropdownMenu modal={false}>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="sm" data-active={moreItems.some(item => item.path === currentPath)}>
+                      <span className="truncate">{moreItems.find(item => item.path === currentPath)?.label ?? translateText("更多")}</span>
+                      <ChevronDown className="size-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="max-h-[70svh] w-56 overflow-y-auto">
+                    {moreItems.map(item => <DropdownMenuItem key={item.path} {...menuPrefetch(item, true)} onSelect={() => openMenuItem(item)}
+                      className={cn("gap-2", currentPath === item.path && "bg-accent text-accent-foreground")}>
+                      {item.iconSrc ? <img src={item.iconSrc} alt="" className="size-4" /> : <item.icon className="size-4" />}
+                      <span className="truncate">{item.label}</span>
+                    </DropdownMenuItem>)}
+                  </DropdownMenuContent>
+                </DropdownMenu>}
+              </nav>
+            </> : <div className="pearl-topbar-crumb">
               <span className="text-muted-foreground">{siteTitle}</span>
               <span className="text-muted-foreground/50" aria-hidden="true">/</span>
               <span className="font-medium">{pendingSidebar ? pendingPageTitle(currentPath, pendingSidebar) : activeMenuItem?.label ?? pendingPageTitle(currentPath)}</span>
-            </div>
+            </div>}
             <div className="pearl-topbar-actions">
               <LanguageSelector compact />
               <Button variant="ghost" size="icon" className="h-9 w-9" onClick={toggleTheme} aria-label={translateText("切换主题")}>
                 {resolvedTheme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </Button>
-              <span className="max-w-36 truncate border-l border-border pl-3 text-xs text-muted-foreground">{user?.name || user?.username}</span>
+              {topNav ? <>
+                {showUpgradeNotice && <Button variant="ghost" size="icon" title={panelVersionActionLabel} onClick={openPanelUpdateFromAccountMenu}><RefreshCw className="size-4" /></Button>}
+                {accountMenu}
+              </> : <span className="max-w-36 truncate border-l border-border pl-3 text-xs text-muted-foreground">{user?.name || user?.username}</span>}
             </div>
           </header>
         )}

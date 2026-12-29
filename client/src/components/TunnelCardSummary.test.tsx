@@ -36,6 +36,7 @@ test("popover details retain every route, unknown value and timeout", () => {
 test("route summaries use one compact line with the protocol and open a real dialog", () => {
   const html = renderToStaticMarkup(<TunnelCardRoute summary="entry → 3 exits" name="Example" mode="GOST TLS">full route</TunnelCardRoute>);
   assert.match(html, /class="flex h-10 w-full /);
+  assert.match(html, /data-theme-part="tunnel-route"/);
   assert.match(html, /truncate/);
   assert.match(html, /GOST TLS/);
   assert.doesNotMatch(html, /full route|line-clamp-2/);

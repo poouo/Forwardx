@@ -52,7 +52,7 @@ function BuiltInPublicHome() {
   };
 
   return (
-    <div className="public-home-shell min-h-screen text-foreground">
+    <div data-theme-part="public-home" className="public-home-shell min-h-screen text-foreground">
       <header className="mx-auto flex w-full max-w-6xl items-center justify-between px-4 py-5">
         <Link href="/" className="flex items-center gap-3">
           <ForwardXLogo size={36} alt={siteTitle} src={info?.siteLogoDataUrl} />

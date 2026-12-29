@@ -10,6 +10,7 @@ const members = [1, 2, 3].map(id => ({ id, label: `入口 · host-${id}`, active
 test("entry group uses the shared route member layout without inventing hop or failover roles", () => {
   const html = renderToStaticMarkup(<ForwardGroupMembers title="入口主机" entryGroupName="香港入口" members={members}><PortEntryRuntimeSummary summary={{ expectedHostCount: 3, runningHostCount: 1, nodes: [] }} /></ForwardGroupMembers>);
   assert.match(html, /入口组.*香港入口/);
+  assert.match(html, /data-theme-part="group-members"/);
   for (const member of members) assert.ok(html.includes(member.label));
   assert.match(html, /text-emerald-600/);
   assert.match(html, /节点详情/);

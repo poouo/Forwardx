@@ -56,3 +56,13 @@ test("the total deadline also covers a stalled DNS/address validation", async ()
   controller.abort();
   await assert.rejects(pending, /超时|取消/);
 });
+
+test("market downloads enforce catalog size and refuse HTTPS downgrade independently", async () => {
+  const validate = async (url: string) => new URL(url);
+  await assert.rejects(downloadThemeArchive("https://example.org/index", {
+    index: true, validate, request: async () => response(200, {}, [Buffer.alloc(512 * 1024 + 1)]),
+  }), /超过大小限制/);
+  await assert.rejects(downloadThemeArchive("https://example.org/index", {
+    validate, request: async () => response(302, { location: "http://example.org/index" }),
+  }), /不允许从 HTTPS/);
+});

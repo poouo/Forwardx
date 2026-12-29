@@ -1,3 +1,4 @@
+import { marketRouter } from "./routers/market";
 import { appsRouter } from "./routers/apps";
 import { systemRouter } from "./_core/systemRouter";
 import { themesRouter } from "./routers/themes";
@@ -18,6 +19,7 @@ import { usersRouter } from "./routers/users";
 export const coreRouters = {
   system: systemRouter,
   apps: appsRouter,
+  market: marketRouter,
   themes: themesRouter,
   setup: setupRouter,
   plugins: pluginsRouter,

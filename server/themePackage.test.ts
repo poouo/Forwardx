@@ -5,10 +5,41 @@ import { randomBytes } from "node:crypto";
 import { zipSync, strToU8 } from "fflate";
 import tar from "tar-stream";
 import { parseThemePackage, readThemeArchive } from "./themePackage";
+import { catalogArchive } from "./themeCatalog";
 import { THEME_LIMITS, themeTemplateFiles } from "../shared/themes";
 
 const files = () => themeTemplateFiles();
+
+test("Lucent ships the dashboard, operations and probe layouts with motion preferences", async () => {
+  const { css, manifest } = await parseThemePackage(await catalogArchive("forwardx-lucent"));
+  assert.equal(manifest.views?.hosts?.columns, undefined);
+  assert.match(css, /\[data-theme-part="host-grid"\]\.standard-card-grid\s*\{\s*grid-template-columns:\s*repeat\(auto-fill/);
+  assert.match(css, /\[data-theme-part="host-grid"\]\.standard-card-grid-compact\s*\{\s*grid-template-columns:\s*repeat\(auto-fill/);
+  for (const part of ["dashboard-stats", "operations-stats", "operations-rankings", "monitor-summary", "monitor-detail"]) {
+    assert.ok(css.includes(`[data-theme-part="${part}"]`), part);
+  }
+  assert.match(css, /prefers-reduced-motion:\s*no-preference/);
+  assert.match(css, /data-forwardx-motion="enhanced"/);
+  assert.doesNotMatch(css, /url\(/i, "the illustration belongs to the site background");
+});
 const zip = (values: Record<string, string | Uint8Array>) => Buffer.from(zipSync(Object.fromEntries(Object.entries(values).map(([key, value]) => [key, typeof value === "string" ? strToU8(value) : value]))));
+test("catalog archives include screenshots and external previews stay inside the package", async () => {
+  for (const id of ["forwardx-iris", "forwardx-lucent", "forwardx-tide"]) {
+    const theme = await parseThemePackage(await catalogArchive(id));
+    if (id === "forwardx-iris") assert.equal(theme.manifest.views?.shell?.navigation, "top");
+    if (id === "forwardx-tide") {
+      assert.equal(theme.manifest.views?.hosts?.cardLayout, "grid");
+      assert.match(theme.css, /repeat\(auto-fill/);
+    }
+    assert.match(theme.previewUrl ?? "", /^data:image\/jpeg;base64,\/9j/);
+  }
+  const base = files();
+  const manifest = (preview: string) => JSON.stringify({ ...JSON.parse(base["theme.json"]), preview });
+  await assert.rejects(parseThemePackage(zip({ ...base, "theme.json": manifest("https://example.com/image.jpg") })), /截图路径/);
+  await assert.rejects(parseThemePackage(zip({ ...base, "theme.json": manifest("missing.webp") })), /截图缺失/);
+  await assert.rejects(parseThemePackage(zip({ ...base, "theme.json": manifest("image.png"), "image.png": new Uint8Array(THEME_LIMITS.previewBytes + 1) })), /256 KB/);
+});
+
 async function tarball(values: Record<string, string>, symlink = false) {
   const pack = tar.pack();
   const chunks: Buffer[] = [];

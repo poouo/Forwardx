@@ -37,7 +37,7 @@ export function ResourceTrafficSummary({ summary, compact = false, showRuleCount
     </div>
   </div>;
   return (
-    <div className={compact ? "min-w-0 space-y-1" : "min-w-0 space-y-2 rounded-md border border-border/40 bg-background/35 p-2.5"} title={`${t(resettable ? "当日流量按北京时间 00:00 起统计；当日重置后从重置时起算。" : "当日流量按北京时间 00:00 起统计。")}${title}`}>
+    <div data-theme-part="resource-traffic" className={compact ? "min-w-0 space-y-1" : "min-w-0 space-y-2 rounded-md border border-border/40 bg-background/35 p-2.5"} title={`${t(resettable ? "当日流量按北京时间 00:00 起统计；当日重置后从重置时起算。" : "当日流量按北京时间 00:00 起统计。")}${title}`}>
       {showRuleCount && <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs" title={t("引用规则按逻辑规则去重，包含停用规则，不含待删除规则；普通用户仅统计自己的规则。")}>
         <span className="text-muted-foreground">{t("引用规则")}</span>
         <span className="font-medium tabular-nums">{summary ? summary.ruleCount : "—"}</span>

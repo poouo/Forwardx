@@ -906,7 +906,9 @@
      sr-only makes the icon jump halfway through the width transition. */
   .group[data-collapsible="icon"] [data-sidebar="menu-button"] .sidebar-nav-label {
     max-width: 0;
-    margin-left: -.5rem;
+    /* Theme decorations (e.g. Lucent's butterfly) must reserve no space on the icon rail. */
+    margin-inline: 0 !important;
+    padding-inline: 0 !important;
     opacity: 0;
     overflow: hidden;
     pointer-events: none;
@@ -928,7 +930,15 @@
   }
 
   .group[data-collapsible="icon"] [data-sidebar="menu-button"] {
-    gap: 0;
+    gap: 0 !important;
+  }
+
+  .group[data-collapsible="icon"] [data-sidebar="content"] {
+    scrollbar-width: none !important;
+  }
+
+  .group[data-collapsible="icon"] [data-sidebar="content"]::-webkit-scrollbar {
+    display: none;
   }
 
   .group[data-collapsible="icon"] [data-sidebar="menu-button"] .sidebar-nav-icon,

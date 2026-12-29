@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/poouo/Forwardx/shared/protocolguard"
+
 	"bytes"
 	"net"
 	"testing"
@@ -17,7 +19,7 @@ func TestDetectHTTPProtocolRequiresRequestLine(t *testing.T) {
 		"GET /\x00 HTTP/1.1\r\n",
 		"GET example.com HTTP/1.1\r\n",
 	} {
-		if detectHTTPProtocol([]byte(sample)) {
+		if protocolguard.HTTP([]byte(sample)) {
 			t.Fatalf("unexpected HTTP detection for %q", sample)
 		}
 	}
@@ -27,58 +29,58 @@ func TestDetectHTTPProtocolRequiresRequestLine(t *testing.T) {
 		"CONNECT example.com:443 HTTP/1.1\r\n",
 		"GET https://example.com/ HTTP/1.1\r\n",
 	} {
-		if !detectHTTPProtocol([]byte(sample)) {
+		if !protocolguard.HTTP([]byte(sample)) {
 			t.Fatalf("expected HTTP detection for %q", sample)
 		}
 	}
 }
 
 func TestDetectTLSProtocolRequiresHandshakeShape(t *testing.T) {
-	if detectTLSProtocol([]byte{0x16, 0x03, 0x03, 0x00, 0x10}) {
+	if protocolguard.TLS([]byte{0x16, 0x03, 0x03, 0x00, 0x10}) {
 		t.Fatal("expected short tls record to be rejected")
 	}
-	if !detectTLSProtocol([]byte{0x16, 0x03, 0x03, 0x00, 0x48, 0x01, 0x00, 0x00, 0x44}) {
+	if !protocolguard.TLS([]byte{0x16, 0x03, 0x03, 0x00, 0x48, 0x01, 0x00, 0x00, 0x44}) {
 		t.Fatal("expected shaped tls record to be detected")
 	}
 }
 
 func TestDetectSocksProtocolRequiresFullGreeting(t *testing.T) {
-	if detectSocksProtocol([]byte{0x05, 0x02, 0x00}) {
+	if protocolguard.SOCKS([]byte{0x05, 0x02, 0x00}) {
 		t.Fatal("expected incomplete socks greeting to be rejected")
 	}
-	if !detectSocksProtocol([]byte{0x05, 0x01, 0x00}) {
+	if !protocolguard.SOCKS([]byte{0x05, 0x01, 0x00}) {
 		t.Fatal("expected one-method socks greeting to be detected")
 	}
-	if !detectSocksProtocol([]byte{0x05, 0x02, 0x00, 0x02}) {
+	if !protocolguard.SOCKS([]byte{0x05, 0x02, 0x00, 0x02}) {
 		t.Fatal("expected socks greeting to be detected")
 	}
-	if detectSocksProtocol([]byte{0x05, 0x02, 0x00, 0x02, 0x91, 0x7c, 0x36, 0xa4}) {
+	if protocolguard.SOCKS([]byte{0x05, 0x02, 0x00, 0x02, 0x91, 0x7c, 0x36, 0xa4}) {
 		t.Fatal("encrypted payload sharing a socks prefix must be rejected")
 	}
 }
 
 func TestProtocolGuardRequiresSocksServerConfirmation(t *testing.T) {
-	inspection := newProtocolGuardInspection(protocolPolicy{BlockSocks: true})
-	if proto, blocked := inspection.inspectClient([]byte{0x05, 0x02}); blocked || proto != "" {
+	inspection := protocolguard.New(protocolPolicy{BlockSocks: true})
+	if proto, blocked := inspection.Client([]byte{0x05, 0x02}); blocked || proto != "" {
 		t.Fatalf("fragmented greeting prefix blocked proto=%q", proto)
 	}
-	if proto, blocked := inspection.inspectClient([]byte{0x00, 0x02}); blocked || proto != "" {
+	if proto, blocked := inspection.Client([]byte{0x00, 0x02}); blocked || proto != "" {
 		t.Fatalf("client greeting must remain a candidate proto=%q", proto)
 	}
-	if proto, blocked := inspection.inspectServer([]byte{0x05, 0x00}); !blocked || proto != "socks" {
+	if proto, blocked := inspection.Server([]byte{0x05, 0x00}); !blocked || proto != "socks" {
 		t.Fatalf("matching server response not blocked proto=%q blocked=%v", proto, blocked)
 	}
 }
 
 func TestProtocolGuardDoesNotBlockSS2022CollisionPrefix(t *testing.T) {
-	inspection := newProtocolGuardInspection(protocolPolicy{BlockSocks: true})
-	if proto, blocked := inspection.inspectClient([]byte{0x05, 0x02, 0x00, 0x02}); blocked || proto != "" {
+	inspection := protocolguard.New(protocolPolicy{BlockSocks: true})
+	if proto, blocked := inspection.Client([]byte{0x05, 0x02, 0x00, 0x02}); blocked || proto != "" {
 		t.Fatalf("collision prefix blocked before confirmation proto=%q", proto)
 	}
-	if proto, blocked := inspection.inspectClient([]byte{0x91, 0x7c, 0x36, 0xa4, 0xe8, 0x19}); blocked || proto != "" {
+	if proto, blocked := inspection.Client([]byte{0x91, 0x7c, 0x36, 0xa4, 0xe8, 0x19}); blocked || proto != "" {
 		t.Fatalf("continued encrypted payload blocked proto=%q", proto)
 	}
-	if proto, blocked := inspection.inspectServer([]byte{0x05, 0x00}); blocked || proto != "" {
+	if proto, blocked := inspection.Server([]byte{0x05, 0x00}); blocked || proto != "" {
 		t.Fatalf("cleared collision candidate was revived proto=%q", proto)
 	}
 }

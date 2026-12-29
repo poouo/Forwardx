@@ -7,6 +7,7 @@ test("resource traffic cards show total and both directions with an explicit acc
   const html = renderToStaticMarkup(<ResourceTrafficSummary summary={{bytesIn:1024,bytesOut:2048,totalBytes:3072,ruleCount:2,daily:{bytesIn:128,bytesOut:256,totalBytes:384}}} />);
   assert.ok(html.indexOf('>当日流量<') < html.indexOf('>累计流量<'));
   assert.match(html, /384 B/);
+  assert.match(html, /data-theme-part="resource-traffic"/);
   assert.match(html, /入向.*128 B/);
   assert.match(html, /出向.*256 B/);
   assert.match(html, /grid-cols-2/);

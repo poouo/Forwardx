@@ -2688,7 +2688,7 @@ function TunnelsContent() {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+      <div data-theme-part="resource-filters" className="flex flex-wrap items-center gap-2 sm:gap-3">
         <div className="hidden items-center gap-2 sm:flex">
           <Filter className="h-4 w-4 text-muted-foreground" />
           <span className="text-sm text-muted-foreground">{translateText("筛选：")}</span>
@@ -2721,7 +2721,7 @@ function TunnelsContent() {
         <LinkSectionTabs counts={sectionCountsQuery.data} activeSection={activeSection} onSectionChange={setActiveSection} />
 
         <TabsContent value="tunnels" className="space-y-4">
-          <div className="min-w-0">
+          <div data-theme-part="resource-section" className="min-w-0">
             <h2 className="text-lg font-semibold tracking-tight sm:text-xl">{translateText("隧道链路")}</h2>
             <p className="mt-1 text-xs text-muted-foreground sm:text-sm">{translateText("管理 GOST、ForwardX 和 Nginx 隧道。")}</p>
           </div>
@@ -2767,14 +2767,14 @@ function TunnelsContent() {
                     )}
                     title={!supported ? unsupportedProtocolTitle : undefined}
                   >
-                    <CardContent className="action-card-content space-y-3 p-4">
+                    <CardContent data-theme-part="tunnel-card" className="action-card-content space-y-3 p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex min-w-0 items-start gap-2">
                         <div className="mt-1 flex h-4 w-4 shrink-0 items-center justify-center">
                           {renderTunnelStatusDot(tunnel, supported)}
                         </div>
                         <div className="min-w-0">
-                          <p className="truncate font-medium">{tunnel.name}</p>
+                          <p data-theme-part="resource-name" className="truncate font-medium" title={tunnel.name}>{tunnel.name}</p>
                           {renderReverseTunnelStatus(tunnel, supported)}
                           {!supported && (
                             <p className="mt-1 text-[11px] text-destructive">
@@ -2859,14 +2859,14 @@ function TunnelsContent() {
                     )}
                     title={!supported ? unsupportedProtocolTitle : undefined}
                   >
-                    <CardContent className="action-card-content space-y-3 p-4">
+                    <CardContent data-theme-part="tunnel-card" className="action-card-content space-y-3 p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex min-w-0 items-start gap-2">
                         <div className="mt-1 flex h-4 w-4 shrink-0 items-center justify-center">
                           {renderTunnelStatusDot(tunnel, supported)}
                         </div>
                         <div className="min-w-0">
-                          <p className="truncate font-medium">{tunnel.name}</p>
+                          <p data-theme-part="resource-name" className="truncate font-medium" title={tunnel.name}>{tunnel.name}</p>
                           {renderReverseTunnelStatus(tunnel, supported)}
                           {!supported && (
                             <p className="mt-1 text-[11px] text-destructive">

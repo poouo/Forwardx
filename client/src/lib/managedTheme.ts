@@ -1,5 +1,5 @@
 import { applyPersonalizationTheme, clearPersonalizationTheme } from "./personalizationTheme";
-import type { ThemeDefinition } from "@shared/themes";
+import type { ThemeDefinition, ThemeLayout, ThemeSummary } from "@shared/themes";
 
 const appliedVariables = new WeakMap<HTMLElement, Set<string>>();
 const STYLE_ID = "forwardx-custom-theme";
@@ -42,7 +42,7 @@ export function applyManagedTheme(base: unknown, definition?: ThemeDefinition | 
   const values = { ...modes?.light, ...(root.classList.contains("dark") ? modes?.dark : {}) };
   const shell = definition.manifest.views?.shell;
   if (shell) {
-    root.setAttribute("data-theme-navigation", shell.navigation || "left");
+    root.setAttribute("data-theme-navigation", shell.navigation === "top" ? "top" : "left");
     root.setAttribute("data-theme-spacing", shell.spacing || "comfortable");
     if (shell.contentWidth) {
       values["--theme-content-width"] = `${shell.contentWidth}px`;
@@ -65,4 +65,20 @@ export function applyManagedTheme(base: unknown, definition?: ThemeDefinition | 
   style.id = STYLE_ID;
   style.textContent = definition.css;
   root.ownerDocument.head.appendChild(style);
+}
+
+// Apply only explicit overrides. Unset fields keep the package's own defaults across updates.
+export function resolveTheme(theme: ThemeSummary, definition: ThemeDefinition | null, layout: ThemeLayout = theme.layout ?? {}): ThemeDefinition | null {
+  const { navigation, spacing, loginLayout } = layout;
+  const motes = definition?.manifest.effects?.motes !== undefined ? layout.motes : undefined;
+  if (!navigation && !spacing && !loginLayout && motes === undefined) return definition;
+  const manifest = definition?.manifest ?? {
+    apiVersion: 1 as const, id: theme.id, base: theme.base, name: theme.name, version: theme.version, stylesheet: "",
+  };
+  const views = { ...manifest.views };
+  if (navigation || spacing) views.shell = {
+    ...views.shell, ...(navigation && { navigation }), ...(spacing && { spacing }),
+  };
+  if (loginLayout) views.login = { ...views.login, layout: loginLayout };
+  return { ...definition, manifest: { ...manifest, views, ...(motes !== undefined && { effects: { ...manifest.effects, motes } }) }, css: definition?.css ?? "", revision: theme.revision };
 }
