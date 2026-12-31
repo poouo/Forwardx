@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   buildCountingChainCmds,
@@ -10,6 +14,7 @@ import {
   buildNftCleanupCmds,
   buildNftForwardCmds,
   buildNftTransitionCleanupCmds,
+  removeManagedServiceCmd,
   restartMimicServiceIfConfigChangedCmd,
   gostRuntimeApiConfig,
   syncGostServiceIfConfigChangedCmd,
@@ -293,4 +298,26 @@ test("Mimic service reconciliation cleans stale hooks and has an skb fallback", 
   assert.match(commands, /service is active but XDP\/TC hooks were not detected/);
   assert.doesNotMatch(commands, /\/sys\/class\/net\/'eth0'\//);
   assert.doesNotMatch(commands, /systemctl disable 'mimic@eth0'/);
+});
+
+test("managed cleanup skips absent SysV services but cleans scripts and dangling links once", () => {
+  const root = mkdtempSync(join(tmpdir(), "forwardx-sysv-"));
+  try {
+    for (const dir of ["init.d", "rc2.d", "rcS.d"]) mkdirSync(join(root, dir));
+    writeFileSync(join(root, "update-rc.d"), '#!/bin/sh\necho "$@" >> calls\n', { mode: 0o700 });
+    writeFileSync(join(root, "calls"), "");
+    const script = removeManagedServiceCmd("forwardx-test").replaceAll("/etc/", "./").replaceAll("/var/", "./var/");
+    const run = () => execFileSync("/bin/sh", ["-c", script], { cwd: root, env: { PATH: root } });
+    run();
+    assert.equal(readFileSync(join(root, "calls"), "utf8"), "");
+    writeFileSync(join(root, "init.d/forwardx-test"), "");
+    run();
+    rmSync(join(root, "init.d/forwardx-test"), { force: true });
+    symlinkSync("missing", join(root, "rc2.d/S01forwardx-test"));
+    symlinkSync("missing", join(root, "rcS.d/K99forwardx-test"));
+    run();
+    assert.equal(readFileSync(join(root, "calls"), "utf8"), "-f forwardx-test remove\n".repeat(2));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

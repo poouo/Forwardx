@@ -7991,6 +7991,14 @@ func sysVServiceScript(name, execStart string) string {
 	}, "\n")
 }
 
+// Debian update-rc.d reloads systemd even for missing services. A broken
+// runlevel link still needs cleanup after its init script disappears.
+func removeSysVLinksShell(quotedName string) string {
+	return `if command -v update-rc.d >/dev/null 2>&1; then for entry in /etc/init.d/` + quotedName +
+		` /etc/rc?.d/[SK][0-9][0-9]` + quotedName + `; do if [ -e "$entry" ] || [ -L "$entry" ]; then update-rc.d -f ` +
+		quotedName + ` remove >/dev/null 2>&1 || true; break; fi; done; fi`
+}
+
 func managedServiceCleanupShell(name string) string {
 	name = sanitizeServiceName(name)
 	if name == "" {
@@ -8001,7 +8009,7 @@ func managedServiceCleanupShell(name string) string {
 		"if command -v rc-service >/dev/null 2>&1; then rc-service " + q + " stop 2>/dev/null || true; fi; " +
 		"if command -v rc-update >/dev/null 2>&1; then rc-update del " + q + " default 2>/dev/null || true; fi; " +
 		"if [ -x /etc/init.d/" + name + " ]; then /etc/init.d/" + name + " stop 2>/dev/null || true; fi; " +
-		"if command -v update-rc.d >/dev/null 2>&1; then update-rc.d -f " + q + " remove >/dev/null 2>&1 || true; fi; " +
+		removeSysVLinksShell(q) + "; " +
 		"if command -v chkconfig >/dev/null 2>&1; then chkconfig " + q + " off >/dev/null 2>&1 || true; fi; " +
 		"rm -f /etc/init.d/" + name + " /var/lib/forwardx-agent/service_" + name + ".signature /var/log/forwardx-agent/" + name + ".log"
 }
