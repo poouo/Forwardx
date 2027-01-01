@@ -2,6 +2,19 @@
   "version": 1,
   "announcements": [
     {
+      "id": "cdn-cache-page-load-failure-20270101",
+      "revision": 1,
+      "publishedAt": "2027-01-01T08:20:00Z",
+      "title": {
+        "zh-CN": "页面加载失败？请先清理 CDN 缓存",
+        "en": "Page load failures? Clear the CDN cache first"
+      },
+      "content": {
+        "zh-CN": "<p>升级面板后，如果打开主机管理、转发规则、转发组、链路管理、用户管理或系统设置等页面时出现“页面加载失败，请重试”，可能是 CDN/反向代理在升级切换期间缓存了某个前端资源的 404。账号和数据通常不受影响，不依赖该资源的页面仍可正常使用。</p><p><strong>管理员：</strong>请在 Cloudflare 等 CDN 控制台对面板域名执行“清除全部缓存 / Purge Everything”，并清理源站前的反向代理缓存，然后强制刷新页面。CDN 缓存清除前，仅清理浏览器缓存可能无效。清理后请通知站点用户刷新；如果站点有普通用户，建议在面板“公告”中另行发布说明，因为开发者公告只对管理员展示。</p><p><strong>普通用户：</strong>请先强制刷新（Ctrl+Shift+R / Cmd+Shift+R）或清除该站点的浏览器数据；如果仍出现同样提示，请等待管理员清理 CDN 缓存后再试。</p><p>为避免再次发生，升级后请及时清理 CDN 缓存，并避免缓存静态资源的 404 响应。</p>",
+        "en": "<p>After a panel upgrade, pages such as Hosts, Rules, Forward Groups, Tunnels, Users, or Settings may show <code>Unable to load this page. Please retry.</code> This is usually not an account or data problem: a CDN or reverse proxy may have cached a 404 for a frontend asset during the upgrade window. Other pages that do not depend on that asset can still work.</p><p><strong>Administrators:</strong> purge the CDN cache for the panel domain (for Cloudflare, use Purge Everything) and any reverse-proxy cache, then hard-refresh. Clearing only the browser cache may not help until the CDN cache is cleared. Tell site users to refresh afterward; if the site has regular users, post a separate notice on the panel Announcements page, because developer notices are shown to administrators only.</p><p><strong>Users:</strong> hard-refresh (Ctrl+Shift+R / Cmd+Shift+R) or clear browsing data for this site. If the same error remains, wait for an administrator to clear the CDN cache before retrying.</p><p>To prevent recurrence, clear CDN caches after upgrades and avoid caching 404 responses for static assets.</p>"
+      }
+    },
+    {
       "id": "historical-jwt-secret-check-20261028",
       "revision": 1,
       "publishedAt": "2026-10-28T14:40:00Z",
