@@ -24,6 +24,34 @@ func TestReverseFXPEntryGroupKeepsReverseIdentityAndCredentials(t *testing.T) {
 	}
 }
 
+func TestReverseFXPRestore(t *testing.T) {
+	usePersistentRuntimeTestDirs(t)
+	exit := fxpSpec{Role: "reverse-exit", Reverse: true, TransportVersion: "v1", TunnelID: 42, Key: "test", ReverseConnectHost: "entry.example", ReverseConnectPort: 20120,
+		Entries: []fxpSpec{{RuleID: 8, Protocol: "both", TargetIP: "192.0.2.1", TargetPort: 80}}}
+	if err := persistFXPSpec(exit); err != nil {
+		t.Fatal(err)
+	}
+	got := planPersistedFXPRestoreSpecs(loadPersistedFXPSpecs())
+	if len(got) != 1 || len(got[0].Entries) != 1 || got[0].ReverseConnectPort != 20120 {
+		t.Fatal("lost reverse exit after restart")
+	}
+	prev := fxpServerSignature(got[0])
+	got[0].Entries[0].TargetPort = 81
+	if prev == fxpServerSignature(got[0]) {
+		t.Fatal("stale exit destination would remain active")
+	}
+	exit.ReverseConnectPort = 0
+	if persistFXPSpec(exit) == nil {
+		t.Fatal("accepted reverse exit without endpoint")
+	}
+	group := fxpSpec{Role: "reverse-entry-group", Reverse: true, TransportVersion: "v1", TunnelID: 43, Key: "test", ReverseListenPort: 20120,
+		Entries: []fxpSpec{{RuleID: 8, ListenPort: 24001, Protocol: "both"}}}
+	restored := planPersistedFXPRestoreSpecs([]fxpSpec{group})
+	if len(restored) != 1 || restored[0].ReverseListenPort != 20120 || restored[0].Key != "test" {
+		t.Fatal("lost reverse entry after restart")
+	}
+}
+
 func TestNormalizeReverseFXPExitRetainsOnlyConfiguredTargets(t *testing.T) {
 	spec := normalizeFXPSpec(fxpSpec{
 		Role: "reverse-exit", Reverse: true, TransportVersion: "v1", TunnelID: 7,

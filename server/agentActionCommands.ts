@@ -1,5 +1,6 @@
 import { forwardRuleProtocols, normalizeForwardRuleProtocol } from "@shared/forwardTypes";
 import { isIP } from "net";
+import { agentServiceCleanupScript } from "./managementAssets";
 
 type IptablesBinary = "iptables" | "ip6tables";
 
@@ -410,19 +411,16 @@ export function buildNftForwardCmds(rule: any): string[] {
 export function buildManagedPortCleanupCmds(port: number, protocol?: string): string[] {
   const normalizedProtocol = normalizeForwardRuleProtocol(protocol, "both");
   const protocols = forwardRuleProtocols(protocol, "both");
-  const legacyServiceCleanup = normalizedProtocol === "both"
-    ? [
-        removeManagedServiceCmd(`forwardx-socat-${port}`),
-        removeManagedServiceCmd(`forwardx-realm-${port}`),
-        `rm -f /etc/forwardx/realm/forwardx-realm-${port}.toml /etc/forwardx/realm/forwardx-realm-${port}.toml.sha256 2>/dev/null || true`,
-      ]
-    : [];
+  const legacy = normalizedProtocol === "both";
   return [
     ...buildIptablesForwardPortCleanupCmds(port, protocol),
     ...buildNftPortCleanupCmds(port, protocol),
-    ...legacyServiceCleanup,
-    ...protocols.map((proto) => removeManagedServiceCmd(`forwardx-socat-${proto}-${port}`)),
-    removeManagedServiceCmd(`forwardx-realm-${normalizedProtocol}-${port}`),
+    removeManagedServicesCmd(
+      ...(legacy ? [`forwardx-socat-${port}`, `forwardx-realm-${port}`] : []),
+      ...protocols.map((proto) => `forwardx-socat-${proto}-${port}`),
+      `forwardx-realm-${normalizedProtocol}-${port}`,
+    ),
+    ...(legacy ? [`rm -f /etc/forwardx/realm/forwardx-realm-${port}.toml /etc/forwardx/realm/forwardx-realm-${port}.toml.sha256 2>/dev/null || true`] : []),
     `rm -f /etc/forwardx/realm/forwardx-realm-${normalizedProtocol}-${port}.toml /etc/forwardx/realm/forwardx-realm-${normalizedProtocol}-${port}.toml.sha256 2>/dev/null || true`,
     `rm -f /var/lib/forwardx-agent/traffic_${port}.prev /var/lib/forwardx-agent/port_${port}.rule /var/lib/forwardx-agent/port_${port}.fwtype /var/lib/forwardx-agent/port_${port}.tunnel /var/lib/forwardx-agent/target_${port}.info 2>/dev/null || true`,
     ...buildCountingCleanupCmds(port),
@@ -472,7 +470,7 @@ export function shQuote(value: string) {
 
 function serviceName(value: string) {
   const name = String(value || "").trim();
-  if (!/^[A-Za-z0-9_.@-]+$/.test(name)) throw new Error(`Invalid service name: ${value}`);
+  if (name === "." || name === ".." || name.startsWith("-") || !/^[A-Za-z0-9_.@-]+$/.test(name)) throw new Error(`Invalid service name: ${value}`);
   return name;
 }
 
@@ -552,17 +550,16 @@ export function writeManagedServiceCmd(svcNameRaw: string, unit: string) {
   const boundedUnit = hardenManagedServiceUnit(unit);
   const execStart = unitExecStart(boundedUnit);
   if (!execStart) return `echo "[service] ${svcName} missing ExecStart"; exit 1`;
-  const q = shQuote(svcName);
   const unitB64 = Buffer.from(boundedUnit, "utf8").toString("base64");
   const openRcB64 = Buffer.from(openRcScript(svcName, execStart), "utf8").toString("base64");
   const sysVB64 = Buffer.from(sysVScript(svcName, execStart), "utf8").toString("base64");
-  return `mkdir -p /var/log/forwardx-agent; if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then mkdir -p /etc/systemd/system; unit_path=/etc/systemd/system/${svcName}.service; unit_tmp="$unit_path.forwardx-new.$$"; printf '%s' '${unitB64}' | base64 -d > "$unit_tmp" || { rm -f "$unit_tmp"; exit 1; }; if [ ! -f "$unit_path" ] || ! cmp -s "$unit_tmp" "$unit_path"; then mv -f "$unit_tmp" "$unit_path"; chmod 644 "$unit_path"; systemctl daemon-reload; else rm -f "$unit_tmp"; fi; systemctl reset-failed ${q}.service 2>/dev/null || true; elif command -v rc-service >/dev/null 2>&1 && command -v rc-update >/dev/null 2>&1; then script_path=/etc/init.d/${svcName}; script_tmp="$script_path.forwardx-new.$$"; printf '%s' '${openRcB64}' | base64 -d > "$script_tmp" || { rm -f "$script_tmp"; exit 1; }; if [ ! -f "$script_path" ] || ! cmp -s "$script_tmp" "$script_path"; then mv -f "$script_tmp" "$script_path"; chmod 755 "$script_path"; else rm -f "$script_tmp"; fi; elif [ -d /etc/init.d ]; then script_path=/etc/init.d/${svcName}; script_tmp="$script_path.forwardx-new.$$"; printf '%s' '${sysVB64}' | base64 -d > "$script_tmp" || { rm -f "$script_tmp"; exit 1; }; if [ ! -f "$script_path" ] || ! cmp -s "$script_tmp" "$script_path"; then mv -f "$script_tmp" "$script_path"; chmod 755 "$script_path"; else rm -f "$script_tmp"; fi; else echo "[service] unsupported init system for ${svcName}"; exit 1; fi`;
+  return `mkdir -p /var/log/forwardx-agent; if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then mkdir -p /etc/systemd/system; unit_path=/etc/systemd/system/${svcName}.service; unit_tmp="$unit_path.forwardx-new.$$"; printf '%s' '${unitB64}' | base64 -d > "$unit_tmp" || { rm -f "$unit_tmp"; exit 1; }; if [ ! -f "$unit_path" ] || ! cmp -s "$unit_tmp" "$unit_path"; then mv -f "$unit_tmp" "$unit_path"; chmod 644 "$unit_path"; systemctl daemon-reload || exit 1; else rm -f "$unit_tmp"; fi; elif command -v rc-service >/dev/null 2>&1 && command -v rc-update >/dev/null 2>&1; then script_path=/etc/init.d/${svcName}; script_tmp="$script_path.forwardx-new.$$"; printf '%s' '${openRcB64}' | base64 -d > "$script_tmp" || { rm -f "$script_tmp"; exit 1; }; if [ ! -f "$script_path" ] || ! cmp -s "$script_tmp" "$script_path"; then mv -f "$script_tmp" "$script_path"; chmod 755 "$script_path"; else rm -f "$script_tmp"; fi; elif [ -d /etc/init.d ]; then script_path=/etc/init.d/${svcName}; script_tmp="$script_path.forwardx-new.$$"; printf '%s' '${sysVB64}' | base64 -d > "$script_tmp" || { rm -f "$script_tmp"; exit 1; }; if [ ! -f "$script_path" ] || ! cmp -s "$script_tmp" "$script_path"; then mv -f "$script_tmp" "$script_path"; chmod 755 "$script_path"; else rm -f "$script_tmp"; fi; else echo "[service] unsupported init system for ${svcName}"; exit 1; fi`;
 }
 
 export function startManagedServiceCmd(svcNameRaw: string) {
   const svcName = serviceName(svcNameRaw);
   const q = shQuote(svcName);
-  return `if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl enable ${q}.service 2>/dev/null || true; systemctl restart ${q}.service || { systemctl status ${q}.service --no-pager -l 2>/dev/null || true; journalctl -u ${q}.service -n 80 --no-pager 2>/dev/null || true; exit 1; }; elif command -v rc-service >/dev/null 2>&1 && command -v rc-update >/dev/null 2>&1; then rc-update add ${q} default >/dev/null 2>&1 || true; rc-service ${q} restart || { rc-service ${q} status 2>/dev/null || true; exit 1; }; elif [ -x /etc/init.d/${svcName} ]; then command -v update-rc.d >/dev/null 2>&1 && update-rc.d ${q} defaults >/dev/null 2>&1 || true; command -v chkconfig >/dev/null 2>&1 && chkconfig ${q} on >/dev/null 2>&1 || true; /etc/init.d/${svcName} restart; else echo "[service] missing init script for ${svcName}"; exit 1; fi`;
+  return `if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl reset-failed ${q}.service 2>/dev/null || true; SYSTEMCTL_SKIP_SYSV=1 systemctl enable --no-reload ${q}.service 2>/dev/null || true; systemctl restart ${q}.service || { systemctl status ${q}.service --no-pager -l 2>/dev/null || true; journalctl -u ${q}.service -n 80 --no-pager 2>/dev/null || true; exit 1; }; elif command -v rc-service >/dev/null 2>&1 && command -v rc-update >/dev/null 2>&1; then [ -e /etc/runlevels/default/${svcName} ] || rc-update add ${q} default >/dev/null 2>&1 || true; rc-service ${q} restart || { rc-service ${q} status 2>/dev/null || true; exit 1; }; elif [ -x /etc/init.d/${svcName} ]; then if command -v update-rc.d >/dev/null 2>&1; then update-rc.d ${q} defaults >/dev/null 2>&1 || true; elif command -v chkconfig >/dev/null 2>&1; then chkconfig ${q} on >/dev/null 2>&1 || true; fi; /etc/init.d/${svcName} restart; else echo "[service] missing init script for ${svcName}"; exit 1; fi`;
 }
 
 export function restartManagedServiceIfConfigChangedCmd(svcNameRaw: string, configPath: string) {
@@ -664,7 +661,7 @@ export function restartMimicServiceIfConfigChangedCmd(svcNameRaw: string, config
     `  if [ ! -f ${shQuote(dropInPath)} ] || ! cmp -s "$mimic_dropin_tmp" ${shQuote(dropInPath)}; then`,
     `    mv -f "$mimic_dropin_tmp" ${shQuote(dropInPath)}`,
     `    chmod 644 ${shQuote(dropInPath)}`,
-    `    systemctl daemon-reload`,
+    `    systemctl daemon-reload || exit 1`,
     `    mimic_dropin_changed=1`,
     `  else`,
     `    rm -f "$mimic_dropin_tmp"`,
@@ -732,7 +729,7 @@ export function restartMimicServiceIfConfigChangedCmd(svcNameRaw: string, config
   ].join("\n");
   const startService = [
     `mimic_start_service() {`,
-    `  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl enable ${q}.service >/dev/null 2>&1 || true; systemctl restart ${q}.service || { systemctl status ${q}.service --no-pager -l 2>/dev/null || true; journalctl -u ${q}.service -n 80 --no-pager 2>/dev/null || true; return 1; }; elif command -v rc-service >/dev/null 2>&1; then command -v rc-update >/dev/null 2>&1 && rc-update add ${q} default >/dev/null 2>&1 || true; rc-service ${q} restart; elif [ -x /etc/init.d/${svcName} ]; then command -v update-rc.d >/dev/null 2>&1 && update-rc.d ${q} defaults >/dev/null 2>&1 || true; command -v chkconfig >/dev/null 2>&1 && chkconfig ${q} on >/dev/null 2>&1 || true; /etc/init.d/${svcName} restart; else echo "[mimic] unsupported init system for ${svcName}"; return 1; fi`,
+    `  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl enable --no-reload ${q}.service >/dev/null 2>&1 || true; systemctl restart ${q}.service || { systemctl status ${q}.service --no-pager -l 2>/dev/null || true; journalctl -u ${q}.service -n 80 --no-pager 2>/dev/null || true; return 1; }; elif command -v rc-service >/dev/null 2>&1; then [ -e /etc/runlevels/default/${svcName} ] || { command -v rc-update >/dev/null 2>&1 && rc-update add ${q} default >/dev/null 2>&1 || true; }; rc-service ${q} restart; elif [ -x /etc/init.d/${svcName} ]; then if command -v update-rc.d >/dev/null 2>&1; then update-rc.d ${q} defaults >/dev/null 2>&1 || true; elif command -v chkconfig >/dev/null 2>&1; then chkconfig ${q} on >/dev/null 2>&1 || true; fi; /etc/init.d/${svcName} restart; else echo "[mimic] unsupported init system for ${svcName}"; return 1; fi`,
     `}`,
   ].join("\n");
   const startAndWait = [
@@ -777,14 +774,56 @@ export function restartMimicServiceIfConfigChangedCmd(svcNameRaw: string, config
   ].join("\n");
 }
 
-export function stopManagedServiceCmd(svcNameRaw: string) {
-  const svcName = serviceName(svcNameRaw);
-  const q = shQuote(svcName);
-  return `if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl disable ${q}.service 2>/dev/null || true; systemctl stop ${q}.service 2>/dev/null || true; fi; if command -v rc-service >/dev/null 2>&1; then rc-service ${q} stop 2>/dev/null || true; fi; if command -v rc-update >/dev/null 2>&1; then rc-update del ${q} default 2>/dev/null || true; fi; if [ -x /etc/init.d/${svcName} ]; then /etc/init.d/${svcName} stop 2>/dev/null || true; fi`;
+function serviceCleanupCmd(mode: "stop" | "remove", names: string[], dropIn?: string) {
+  const quoted = [...new Set(names.map(serviceName))].map(shQuote);
+  if (!quoted.length) return ":";
+  const commands = ["(", agentServiceCleanupScript(), `fwx_cleanup_services ${mode} ${quoted.join(" ")} || exit 1`];
+  if (dropIn) {
+    if (mode !== "stop" || names.length !== 1 || !names[0].startsWith("mimic@") ||
+        dropIn !== `/etc/systemd/system/${names[0]}.service.d/forwardx-bpf.conf`) {
+      throw new Error("Invalid managed Mimic drop-in");
+    }
+    const file = shQuote(dropIn);
+    commands.push(`if [ -f ${file} ] || [ -L ${file} ]; then rm -f ${file} || exit 1; fx_reload=1; fi`);
+  }
+  return [...commands, "fwx_flush_services", ")"].join("\n");
 }
 
-export function removeManagedServiceCmd(svcNameRaw: string) {
-  const svcName = serviceName(svcNameRaw);
-  const q = shQuote(svcName);
-  return `${stopManagedServiceCmd(svcName)}; systemd_unit=/etc/systemd/system/${svcName}.service; systemd_removed=0; if [ -e "$systemd_unit" ]; then rm -f "$systemd_unit"; systemd_removed=1; fi; rm -f /etc/init.d/${svcName} /var/lib/forwardx-agent/service_${svcName}.signature /var/log/forwardx-agent/${svcName}.log 2>/dev/null || true; if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then if [ "$systemd_removed" = "1" ]; then systemctl daemon-reload 2>/dev/null || true; fi; systemctl reset-failed ${q}.service 2>/dev/null || true; fi; command -v update-rc.d >/dev/null 2>&1 && update-rc.d -f ${q} remove >/dev/null 2>&1 || true; command -v chkconfig >/dev/null 2>&1 && chkconfig ${q} off >/dev/null 2>&1 || true`;
+export function stopManagedServiceCmd(svcNameRaw: string, dropIn?: string) {
+  return serviceCleanupCmd("stop", [svcNameRaw], dropIn);
+}
+
+export function stopManagedServicesCmd(...names: string[]) {
+  return serviceCleanupCmd("stop", names);
+}
+
+export function removeManagedServicesCmd(...names: string[]) {
+  return serviceCleanupCmd("remove", names);
+}
+
+export const removeManagedServiceCmd = (name: string) => removeManagedServicesCmd(name);
+
+// Only for remove actions. Combine the rule, legacy and guard units before
+// sending the script, including to Agents that do not batch shell commands.
+export function batchServiceRemovalCommands(commands: string[]) {
+  const names: string[] = [];
+  const result: string[] = [];
+  let first = -1;
+  for (const command of commands) {
+    const match = command.startsWith("(\n# BEGIN ForwardX service cleanup")
+      && command.match(/\nfwx_cleanup_services remove ((?:'[A-Za-z0-9_.@-]+' )+)\|\| exit 1\n/);
+    if (match) {
+      const batch = match[1].trim().slice(1, -1).split("' '");
+      if (batch.every(name => name !== "." && name !== ".." && !name.startsWith("-")) &&
+          removeManagedServicesCmd(...batch) === command) {
+        if (first < 0) first = result.length;
+        names.push(...batch);
+        continue;
+      }
+    }
+    result.push(command);
+  }
+  if (first < 0) return commands;
+  result.splice(first, 0, removeManagedServicesCmd(...names));
+  return result;
 }

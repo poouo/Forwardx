@@ -10,6 +10,7 @@ import { paymentHistoryRouter } from "./paymentCore";
 import { releaseNotices } from "./releaseNotices";
 
 declare const __PACKAGED_APPS__: boolean;
+const coreRouter = router(coreRouters);
 const fallback = {
   payment: router({
     ...paymentHistoryRouter._def.record,
@@ -37,9 +38,16 @@ async function assemble(enabled: AppId[]) {
 // Capture one immutable route table per request, including batched calls.
 // Permissions and app state are checked again inside the actual procedures.
 let current: { key: string; router: Promise<AppRouter> } | undefined;
-export async function getActiveRouter(): Promise<AppRouter> {
+export function getActiveRouter(): Promise<AppRouter>;
+export function getActiveRouter(path: string): Promise<AppRouter | typeof coreRouter>;
+export async function getActiveRouter(path?: string) {
   if (typeof __PACKAGED_APPS__ === "undefined" || !__PACKAGED_APPS__) {
     return (await import("./routers")).appRouter;
+  }
+  // Core-only requests (including anonymous auth.me) need no registry read.
+  // Mixed batches still resolve against one complete application snapshot.
+  if (path && path.split(",").every(name => Object.hasOwn(coreRouter._def.procedures, name))) {
+    return coreRouter;
   }
   // Initial setup can run before a database is connected or configured.
   let raw: string | null | undefined;

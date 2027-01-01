@@ -7,13 +7,14 @@ import { rulesRouter } from "./routers/rules";
 import { applyRuleLimitsForRuntime, reconcileRuleLimits, recordRuleQuotaTraffic } from "./ruleLimits";
 import { shouldAccountForwardRuleTraffic } from "./agentReportRoutes";
 import { parsePanelCall } from "./ai/panelTools";
+import { recordRuleAccessSupport } from "./ruleAccessLimits";
 import { gateForwardRulesForRuntime } from "./linkAccessView";
 
 await runtime.connectDatabase({ type: "sqlite", sqlite: { path: process.env.FORWARDX_TEST_DB! } });
 try {
   await ensureDatabaseSchema();
   // Simulate the pre-feature table, then migrate a live legacy rule in place.
-  for (const column of ["rateLimitMbps", "trafficLimit", "trafficMode", "expiresAt", "ruleLimitReason", "quotaUsedIn", "quotaUsedOut", "adminManaged"]) {
+  for (const column of ["maxConnections", "maxIPs", "rateLimitMbps", "trafficLimit", "trafficMode", "expiresAt", "ruleLimitReason", "quotaUsedIn", "quotaUsedOut", "adminManaged"]) {
     await runtime.executeRaw(`ALTER TABLE forward_rules DROP COLUMN "${column}"`);
   }
   await runtime.executeRaw(`INSERT INTO forward_rules (id,"hostId",name,"sourcePort","targetIp","targetPort","userId") VALUES (99,1,'legacy',23999,'192.0.2.99',443,1)`);
@@ -22,6 +23,7 @@ try {
   assert.equal(legacy.isEnabled, true); assert.equal(legacy.rateLimitMbps, 0);
   assert.equal(legacy.trafficLimit, 0); assert.equal(legacy.trafficMode, "both"); assert.equal(legacy.expiresAt, null);
   assert.equal(legacy.adminManaged, false);
+  assert.equal(legacy.maxIPs, 0); assert.equal(legacy.maxConnections, 0);
   await runtime.executeRaw(`INSERT INTO users (id,username,password,name,role,"accountEnabled","canAddRules","manualCanAddRules","maxRules","maxPorts") VALUES (1,'admin','unused','Admin','admin',1,1,1,100,100),(2,'user','unused','User','user',1,1,1,100,100)`);
   await runtime.executeRaw(`INSERT INTO hosts (id,name,ip,"userId","agentVersion","isOnline","lastHeartbeat") VALUES (1,'entry','192.0.2.1',1,'2.2.190',1,?),(2,'exit','192.0.2.2',1,'2.2.190',1,?)`, [Math.floor(Date.now()/1000),Math.floor(Date.now()/1000)]);
   await db.setUserHostPermissions(2, [1, 2]);
@@ -33,8 +35,15 @@ try {
   const base = { hostId: 1, name: "limited", forwardType: "iptables" as const, protocol: "both" as const, sourcePort: 24001, targetIp: "192.0.2.99", targetPort: 443 };
   const createdAt = new Date(Date.now() - 86400000);
   const expiresAt = new Date(Date.now() + 86400000);
-  const { id } = await admin.create({ ...base, userId: 2, rateLimitMbps: 12, trafficLimit: 1000, trafficMode: "max", createdAt, expiresAt });
+  const { id } = await admin.create({ ...base, userId: 2, maxIPs: 4, maxConnections: 30, rateLimitMbps: 12, trafficLimit: 1000, trafficMode: "max", createdAt, expiresAt });
   let saved: any = await db.getForwardRuleById(id);
+  assert.equal(saved.maxIPs, 4); assert.equal(saved.maxConnections, 30);
+  await admin.update({ id, maxIPs: 2, maxConnections: 12 });
+  assert.equal((await customer.getById({ id }))!.maxIPs, 2);
+  assert.equal((await db.getForwardRuleById(id))!.maxConnections, 12);
+  await admin.update({ id, maxIPs: 0, maxConnections: 0 });
+  assert.equal((await db.getForwardRuleById(id))!.maxIPs, 0);
+  assert.equal((await db.getForwardRuleById(id))!.maxConnections, 0);
   assert.equal(saved.userId, 2); assert.equal(saved.rateLimitMbps, 12); assert.equal(saved.trafficLimit, 1000);
   assert.equal(saved.trafficMode, "max"); assert.ok(Math.abs(saved.createdAt.getTime() - createdAt.getTime()) < 1000);
   assert.ok(Math.abs(saved.expiresAt.getTime() - expiresAt.getTime()) < 1000);
@@ -42,6 +51,19 @@ try {
   const defaults: any = await db.getForwardRuleById(normal.id);
   assert.equal(defaults.trafficLimit, 0); assert.equal(defaults.rateLimitMbps, 0); assert.equal(defaults.expiresAt, null);
   assert.equal((await applyRuleLimitsForRuntime([defaults]))[0].isEnabled, true);
+  await assert.rejects(customer.create({ ...base, sourcePort: 24003, maxIPs: 2 }), /仅管理员/);
+  await assert.rejects(customer.update({ id, maxConnections: 0 }), /仅管理员/);
+  await assert.rejects(admin.update({ id, maxIPs: 100001 }));
+  await assert.rejects(admin.update({ id, maxConnections: 1.5 }));
+  recordRuleAccessSupport(1, false);
+  await assert.rejects(admin.update({ id: normal.id, maxIPs: 1 }), /升级.*Agent/);
+  recordRuleAccessSupport(1, true);
+  await admin.update({ id: normal.id, maxIPs: 1, maxConnections: 10 });
+  const own = await admin.getById({ id: normal.id });
+  assert.equal(own!.userId, 1); assert.equal(own!.maxIPs, 1); assert.equal(own!.maxConnections, 10);
+  recordRuleAccessSupport(1, false);
+  await admin.update({ id: normal.id, maxIPs: 0, maxConnections: 0 });
+  recordRuleAccessSupport(1, true);
   await assert.rejects(customer.create({ ...base, sourcePort: 24003, trafficLimit: 1 }), /仅管理员/);
   await assert.rejects(customer.update({ id, rateLimitMbps: 0 }), /仅管理员/);
   assert.throws(() => parsePanelCall({ role: "user" }, "rules.update", { id, expiresAt: null }, "write"), /仅管理员/);
@@ -99,11 +121,11 @@ try {
   await runtime.executeRaw(`INSERT INTO forward_groups (id,name,"groupType","groupMode",domain,"targetIp","userId") VALUES (10,'group','host','failover','','0.0.0.0',1)`);
   await runtime.executeRaw(`INSERT INTO forward_group_members (id,"groupId","memberType","hostId",priority,"isEnabled") VALUES (101,10,'host',1,0,1),(102,10,'host',2,1,1)`);
   await db.setUserForwardGroupPermissions(2, [10]);
-  const template = await admin.create({ ...base, userId: 2, hostId: undefined, sourcePort: 24100, forwardGroupId: 10, rateLimitMbps: 10, trafficLimit: 1000, trafficMode: "max" });
+  const template = await admin.create({ ...base, userId: 2, hostId: undefined, sourcePort: 24100, forwardGroupId: 10, maxIPs: 4, maxConnections: 12, rateLimitMbps: 10, trafficLimit: 1000, trafficMode: "max" });
   const children = await db.getForwardGroupChildRulesForTemplate(template.id);
   assert.equal(children.length, 2);
   let gated = await applyRuleLimitsForRuntime(children);
-  assert.ok(gated.every((child: any) => child.rateLimitMbps === 10 && child.isEnabled));
+  assert.ok(gated.every((child: any) => child.rateLimitMbps === 10 && child.maxIPs === 4 && child.maxConnections === 12 && child.isEnabled));
   await recordTraffic([stat(600, 50, children[0].id, 1), stat(500, 60, children[1].id, 2)]);
   await reconcileRuleLimits([template.id]);
   assert.equal((await db.getForwardRuleById(template.id))!.ruleLimitReason, "traffic_limit");
@@ -121,11 +143,14 @@ try {
   await runtime.executeRaw(`INSERT INTO forward_groups (id,name,"groupType","groupMode",domain,"targetIp","userId", "forwardType") VALUES (11,'chain','host','chain','','0.0.0.0',1,'gost')`);
   await runtime.executeRaw(`INSERT INTO forward_group_members (id,"groupId","memberType","hostId",priority,"isEnabled") VALUES (201,11,'host',1,0,1),(202,11,'host',2,1,1)`);
   await db.setUserForwardGroupPermissions(2, [10, 11]);
-  const chain = await admin.create({ ...base, userId: 2, hostId: undefined, sourcePort: 24200, forwardGroupId: 11, rateLimitMbps: 8, trafficLimit: 1000, trafficMode: "max" });
+  const chain = await admin.create({ ...base, userId: 2, hostId: undefined, sourcePort: 24200, forwardGroupId: 11, maxIPs: 3, maxConnections: 11, rateLimitMbps: 8, trafficLimit: 1000, trafficMode: "max" });
   const chainChildren: any[] = await db.getForwardGroupChildRulesForTemplate(chain.id);
   assert.equal(chainChildren.length, 2);
   const first = chainChildren.find(child => Number(child.hostId) === 1)!;
   const last = chainChildren.find(child => Number(child.hostId) === 2)!;
+  const [entry, relay] = await applyRuleLimitsForRuntime([first, last]);
+  assert.equal(entry.maxIPs, 3); assert.equal(entry.maxConnections, 11);
+  assert.equal(relay.maxIPs, 0); assert.equal(relay.maxConnections, 0);
   await recordTraffic([stat(600, 10, first.id, 1), stat(600, 10, last.id, 2)]);
   await reconcileRuleLimits([chain.id]);
   assert.equal((await db.getForwardRuleById(chain.id))!.ruleLimitReason, null);

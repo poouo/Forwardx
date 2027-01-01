@@ -227,7 +227,7 @@ export default function Subscriptions() {
     if (firstMethod) setPaymentType(firstMethod);
     const firstUsdtNetwork = (availablePaymentMethods.find(method => method.value === "usdt") as any)?.networks?.[0];
     if (firstUsdtNetwork) setUsdtNetwork(firstUsdtNetwork);
-    setPayMode(firstMethod ? "gateway" : "balance");
+    setPayMode(firstMethod || (sub.currency || "CNY").toUpperCase() !== "CNY" ? "gateway" : "balance");
     setDiscountCode("");
     setDiscountPreview(null);
     setRenewQuantity("1");
@@ -386,7 +386,7 @@ export default function Subscriptions() {
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
                       <Badge variant={isActive ? "default" : "secondary"}>{statusLabel(subscriptionStatus)}</Badge>
-                      {isActive && sub.allowAutoRenew && canRenew && (
+                      {isActive && sub.allowAutoRenew && canRenew && (sub.currency || "CNY").toUpperCase() === "CNY" && (
                         <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
                           {translateText("自动续费")}
                           <Switch
@@ -497,7 +497,7 @@ export default function Subscriptions() {
                   onChange={(days) => { setRenewalCycleDays(days); setDiscountPreview(null); }} disabled={createOrder.isPending || renewWithBalance.isPending} />
                 {permitsMultiple && <PlanPurchaseQuantity value={renewQuantity} onChange={(value) => { setRenewQuantity(value); setDiscountPreview(null); }}
                   durationDays={selectedRenewalCycleDays} valid={!!renewTotals} disabled={createOrder.isPending || renewWithBalance.isPending} showTotalDuration={false} />}
-                <PlanCheckoutBenefits plan={renewalPlan} durationDays={renewTotals?.durationDays} />
+                <PlanCheckoutBenefits plan={renewalPlan} durationDays={renewTotals?.durationDays} quantity={renewTotals?.quantity} />
                 <div className="rounded-lg border bg-muted/20 p-3 text-sm">
                   <div className="flex items-center justify-between">
                     <span className="text-muted-foreground">{translateText("套餐金额")}</span>
@@ -533,7 +533,7 @@ export default function Subscriptions() {
                 )}
 
                 {!freeRenewal && <div className="grid gap-2">
-                  <button
+                  {renewalCurrency.toUpperCase() === "CNY" ? <button
                     type="button"
                     onClick={() => setPayMode("balance")}
                     disabled={walletLoading}
@@ -552,7 +552,7 @@ export default function Subscriptions() {
                       ）
                     </span>
                     {payMode === "balance" && <CheckCircle2 className="h-4 w-4" />}
-                  </button>
+                  </button> : null}
                   {paymentChoices.map((choice) => (
                     <button
                       key={choice.id}
@@ -569,7 +569,7 @@ export default function Subscriptions() {
                     </button>
                   ))}
                   {paymentMethods.length === 0 && (
-                    <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">{translateText("暂无在线支付方式。")}</div>
+                    <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">{renewalCurrency.toUpperCase() === "CNY" ? translateText("暂无在线支付方式。") : translateText("当前币种暂无可用支付方式")}</div>
                   )}
                 </div>}
               </> : renewalPlanQuery.isPending ? (

@@ -103,6 +103,38 @@ test("upgrading an online Agent reconciles existing rate Guards and carries thei
       await settings.setSetting("blockedForwardTargets",null);
       body=await beat({agentProcessId:202});
       assert.ok(body.guardRules.some(g=>g.ruleId===12));
+
+      // A rule owned by an administrator can be capped without an account quota.
+      await runtime.executeRaw("UPDATE forward_rules SET maxConnections=15, maxIPs=2 WHERE id=11");
+      const supported={agentProcessId:202,ipAccessLimitsSupported:true,connectionLimitsSupported:true,ruleAccessLimitsSupported:true};
+      body=await beat(supported);
+      const access=body.desiredState.actions;
+      assert.deepEqual(access.find(a=>a.connectionLimits)?.connectionLimits.filter(s=>s.ruleId===11),
+        [{userId:1,ruleId:11,maxConnections:15,tcpPorts:[24011],udpPorts:[]}]);
+      assert.deepEqual(access.find(a=>a.ipAccessLimits)?.ipAccessLimits.filter(s=>s.ruleId===11),
+        [{userId:1,ruleId:11,maxIPs:2,tcpPorts:[24011],udpPorts:[]}]);
+      body=await beat({...supported,ruleAccessLimitsSupported:false});
+      assert.ok(body.desiredState.actions.some(a=>a.ruleId===11 && a.op==="remove"));
+      assert.ok(body.guardRules.some(g=>g.ruleId===12));
+      assert.ok(!body.desiredState.actions.some(a=>a.ipAccessLimits?.some(s=>s.ruleId)));
+      body=await beat(supported);
+      assert.ok(body.desiredState.actions.some(a=>a.ruleId===11 && a.op==="apply"));
+
+      await runtime.executeRaw("UPDATE forward_rules SET maxConnections=9, maxIPs=3 WHERE id=23");
+      const win={...supported,agentPlatform:"windows",windowsRuntimeVersion:1,localState:{rules:[],tunnels:[],services:[]}};
+      body=await beat(win);
+      assert.equal(body.windowsRuntime.version,1);
+      assert.deepEqual(body.actions,[]);
+      assert.equal(body.desiredState,undefined);
+      const direct=body.windowsRuntime.rules.find(r=>r.ruleId===23);
+      assert.equal(direct.unsupported,"");
+      assert.equal(direct.maxConnections,9);
+      assert.equal(direct.maxIPs,3);
+      assert.equal(direct.bindAddress,"0.0.0.0");
+      assert.match(body.windowsRuntime.rules.find(r=>r.ruleId===11).unsupported,/Windows/);
+      await runtime.executeRaw("UPDATE forward_rules SET isEnabled=0 WHERE id=23");
+      body=await beat(win);
+      assert.equal(body.windowsRuntime.rules.find(r=>r.ruleId===23)?.op,"remove");
     } finally { client.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await runtime.closeDatabase(); }
   `;
   try {

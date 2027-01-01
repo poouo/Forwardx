@@ -16,8 +16,11 @@ export async function deleteRowsInBatches(
   batchSize = SCOPED_DELETE_BATCH_SIZE,
 ) {
   const size = Number.isFinite(batchSize) ? Math.max(1, Math.min(10_000, Math.floor(batchSize))) : SCOPED_DELETE_BATCH_SIZE;
+  // Probe history is indexed by (hostId, recordedAt) and (serviceId, recordedAt).
+  // Sorting by id would sort the remaining host history again for every batch.
+  const orderBy = tableName === "host_probe_service_stats" ? "recordedAt" : "id";
   const selection = `SELECT ${q("id")} FROM ${q(tableName)} WHERE ${whereSql}
-    ORDER BY ${q("id")} ASC LIMIT ${size}`;
+    ORDER BY ${q(orderBy)} ASC LIMIT ${size}`;
   const selectedIds = getDatabaseKind() === "mysql" ? `SELECT ${q("id")} FROM (${selection}) scoped_delete` : selection;
   let deleted = 0;
   while (true) {

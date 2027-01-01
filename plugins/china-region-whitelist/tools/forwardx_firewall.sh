@@ -602,19 +602,32 @@ cn_install_systemd_service() {
   temporary="${unit}.tmp.$$"
   mkdir -p "$(dirname "${unit}")"
   {
-    printf '[Unit]\nDescription=ForwardX China region whitelist\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/bash %q apply-config\nExecStop=/bin/bash %q clear\n\n[Install]\nWantedBy=multi-user.target\n' "${CN_ROOT}/forwardx-agent-run.sh" "${CN_ROOT}/forwardx-agent-run.sh"
+    printf '[Unit]\nDescription=ForwardX China region whitelist\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/bash %q apply-runtime\nExecStop=/bin/bash %q clear-runtime\n\n[Install]\nWantedBy=multi-user.target\n' "${CN_ROOT}/forwardx-agent-run.sh" "${CN_ROOT}/forwardx-agent-run.sh"
   } > "${temporary}"
-  chmod 0644 "${temporary}"
-  mv -f "${temporary}" "${unit}"
-  systemctl daemon-reload || true
-  systemctl enable "${CN_SERVICE_NAME}" >/dev/null 2>&1 || true
+  if [ -f "${unit}" ] && cmp -s "${temporary}" "${unit}"; then
+    rm -f "${temporary}"
+  else
+    chmod 0644 "${temporary}" && mv -f "${temporary}" "${unit}" || return 1
+    systemctl daemon-reload || return 1
+  fi
+  systemctl enable --no-reload "${CN_SERVICE_NAME}" >/dev/null 2>&1 || true
 }
 
 cn_disable_systemd_service() {
-  if command -v systemctl >/dev/null 2>&1; then
-    systemctl disable --now "${CN_SERVICE_NAME}" >/dev/null 2>&1 || true
-    rm -f "/etc/systemd/system/${CN_SERVICE_NAME}"
-    systemctl daemon-reload >/dev/null 2>&1 || true
+  local unit="/etc/systemd/system/${CN_SERVICE_NAME}" link changed=0
+  if [ -f "$unit" ] || [ -L "$unit" ] || [ -d "/sys/fs/cgroup/system.slice/${CN_SERVICE_NAME}" ] || [ -L "/run/systemd/units/invocation:${CN_SERVICE_NAME}" ]; then
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+      systemctl stop "${CN_SERVICE_NAME}" >/dev/null 2>&1 || true
+    fi
+    if [ -f "$unit" ] || [ -L "$unit" ]; then rm -f "$unit" || return 1; changed=1; fi
+  fi
+  for link in /etc/systemd/system/*.{wants,requires,upholds}/"${CN_SERVICE_NAME}" /run/systemd/system/*.{wants,requires,upholds}/"${CN_SERVICE_NAME}"; do
+    [ -L "$link" ] || continue
+    rm -f "$link" || return 1
+    changed=1
+  done
+  if [ "$changed" = 1 ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || return 1
   fi
 }
 

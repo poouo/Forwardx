@@ -45,6 +45,14 @@ test("V3 multiplex normalises every database boolean representation", () => {
   assert.equal(normalizeForwardXV3Multiplex(""), undefined);
 });
 
+test("reverse V3 registration uses a dedicated connection on both peers", async () => {
+  for (const role of ["reverse-entry-group", "reverse-exit"]) {
+    const spec = await applyForwardXTransport({ role, reverse: true, tunnelId: 41 }, v3Tunnel, async () => null);
+    assert.equal(spec?.v3Multiplex, false);
+    assert.equal(spec?.v3Transport, "ws");
+  }
+});
+
 test("applyForwardXTransport emits V3 with every configured option", async () => {
   const spec = await applyForwardXTransport({ role: "entry", tunnelId: 41, ruleId: 7 }, v3Tunnel, async () => null);
   assert.deepEqual(spec, {

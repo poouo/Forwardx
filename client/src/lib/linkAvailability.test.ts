@@ -247,6 +247,20 @@ test("a shared group uses the server summary without exposing hidden members", (
   assert.equal(groupAvailabilityById.get(22)?.status, "available");
 });
 
+test("a chain needs its relay and any one online exit from its enabled group", () => {
+  const member = (id: number) => ({ id, hostId: id, memberType: "host", isEnabled: true, isChainExit: id >= 3 });
+  const chain = { id: 20, groupMode: "chain", isEnabled: true, exitGroupId: 21, members: [1,2,3,4].map(member) };
+  const available = (online: number[], isEnabled = true) => buildLinkAvailabilityIndex({
+    hosts: [1,2,3,4].map(id => ({ id, isOnline: online.includes(id) })),
+    groups: [chain, { id: 21, groupMode: "exit", isEnabled, members: [3,4].map(member) }],
+    tunnels: [], now,
+  }).groupAvailabilityById.get(20)?.available;
+  assert.equal(available([1,2,4]), true);
+  assert.equal(available([1,3,4]), false);
+  assert.equal(available([1,2]), false);
+  assert.equal(available([1,2,3,4], false), false);
+});
+
 test("forward-chain availability is independent from referenced rule runtime fields", () => {
   const groups = [{
     id: 30,

@@ -21,7 +21,10 @@ test("short numbers stay paired while date/time fields wrap when their container
   const html = renderToStaticMarkup(<RuleLimitsForm value={newRuleLimitsForm()} onChange={() => {}} />);
   assert.equal((html.match(/grid min-w-0 grid-cols-2 gap-3/g) || []).length, 1);
   assert.ok(html.includes("grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))]"));
-  assert.equal((html.match(/type="number"/g) || []).length, 2);
+  assert.equal((html.match(/type="number"/g) || []).length, 4);
+  for (const id of ["rule-max-connections", "rule-max-ips"]) {
+    assert.ok(html.includes(`id="${id}"`));
+  }
   assert.equal((html.match(/type="time"/g) || []).length, 2);
   const health = renderToStaticMarkup(<HostChinaHealthSettings value={{ ...createChinaHealthDraft(), enabled: true, notify: false }} onChange={() => {}} />);
   assert.match(health, /grid min-w-0 grid-cols-2 gap-2\.5/);

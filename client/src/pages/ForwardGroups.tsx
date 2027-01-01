@@ -94,7 +94,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { MAX_FORWARD_GROUP_MEMBERS } from "@shared/forwardGroup";
+import { MAX_FORWARD_GROUP_MEMBERS, forwardChainSegments } from "@shared/forwardGroup";
 import { forwardGroupDdnsHostValue, type ForwardGroupRecordType } from "@shared/forwardGroupDdns";
 import { LinkTestProbeView, parseLinkTestMessage, type LinkTestPlannedSegment } from "@/components/LinkTestLatencySummary";
 import { addHostNodeMeta, addNodeMetaAliases, hostDisplayName } from "@/lib/linkTestNodeMeta";
@@ -135,6 +135,7 @@ type GroupForm = {
   groupMode: GroupMode;
   exitStrategy: ExitGroupStrategy;
   entryGroupId: number | null;
+  exitGroupId: number | null;
   groupType: GroupType;
   protocol: ForwardRuleProtocol;
   forwardType: ForwardType;
@@ -167,6 +168,7 @@ const makeDefaultForm = (): GroupForm => ({
   groupMode: "failover",
   exitStrategy: "round_robin",
   entryGroupId: null,
+  exitGroupId: null,
   groupType: "host",
   protocol: "both",
   forwardType: "iptables",
@@ -623,41 +625,16 @@ function ForwardGroupSelfTestDialog({
     const targetLabel = targetRemark || hostDisplayName(lastHost) || groupName;
     const targetMeta = targetLabel ? { label: targetLabel } : undefined;
     if (targetMeta) addNodeMetaAliases(meta, [targetLabel, "目标", "目的节点"], targetMeta);
-    const plannedSegments: LinkTestPlannedSegment[] = [];
-    const hopCount = (entryMembers.length > 0 ? 1 : 0) + Math.max(0, members.length - 1);
-    if (entryMembers.length > 0 && members[0]) {
-      const firstChainHost = hostById?.get(Number(members[0].hostId || 0));
-      entryMembers.forEach((entryMember: any) => {
-        const entryHostId = Number(entryMember.hostId || 0);
-        const firstChainHostId = Number(members[0].hostId || 0);
-        const entryHost = hostById?.get(Number(entryMember.hostId || 0));
-        plannedSegments.push({
-          from: hostDisplayName(entryHost) || translateText("入口主机 #{0}", [entryMember.hostId || "-"]),
-          to: hostDisplayName(firstChainHost) || translateText("主机 #{0}", [members[0].hostId || "-"]),
-          fromHostId: entryHostId || null,
-          toHostId: firstChainHostId || null,
-          hopIndex: 0,
-          hopCount,
-          fromMeta: meta[hostDisplayName(entryHost)] || meta[String(entryMember.hostId || "")],
-          toMeta: meta[hostDisplayName(firstChainHost)] || meta[String(members[0].hostId || "")],
-        });
-      });
-    }
-    members.slice(0, -1).forEach((member: any, index: number) => {
-      const fromHostId = Number(member.hostId || 0);
-      const toHostId = Number(members[index + 1]?.hostId || 0);
-      const fromHost = hostById?.get(Number(member.hostId || 0));
-      const toHost = hostById?.get(Number(members[index + 1]?.hostId || 0));
-      plannedSegments.push({
-        from: hostDisplayName(fromHost) || translateText("主机 #{0}", [member.hostId || "-"]),
-        to: hostDisplayName(toHost) || translateText("主机 #{0}", [members[index + 1]?.hostId || "-"]),
-        fromHostId: fromHostId || null,
-        toHostId: toHostId || null,
-        hopIndex: index + (entryMembers.length > 0 ? 1 : 0),
-        hopCount,
-        fromMeta: meta[hostDisplayName(fromHost)] || meta[String(member.hostId || "")],
-        toMeta: meta[hostDisplayName(toHost)] || meta[String(members[index + 1]?.hostId || "")],
-      });
+    const plannedSegments: LinkTestPlannedSegment[] = forwardChainSegments(members, entryMembers).map(edge => {
+      const fromHost = hostById?.get(edge.fromHostId);
+      const toHost = hostById?.get(edge.toHostId);
+      return {
+        ...edge,
+        from: hostDisplayName(fromHost) || translateText("主机 #{0}", [edge.fromHostId]),
+        to: hostDisplayName(toHost) || translateText("主机 #{0}", [edge.toHostId]),
+        fromMeta: meta[hostDisplayName(fromHost)] || meta[String(edge.fromHostId)],
+        toMeta: meta[hostDisplayName(toHost)] || meta[String(edge.toHostId)],
+      };
     });
     return {
       nodeMeta: meta,
@@ -854,6 +831,8 @@ export function ForwardGroupsContent({
     return next;
   }, [groups]);
   const usableEntryGroups = useMemo(() => groupsByMode.entry.filter((group: any) => group.isEnabled && String(group.domain || "").trim()), [groupsByMode.entry]);
+  const selectedExit = groupsByMode.exit.find(group => Number(group.id) === form.exitGroupId);
+  const exitHostIds = (selectedExit?.members || []).filter((m: any) => m.isEnabled).map((m: any) => Number(m.hostId));
   const entryGroupHostIds = (entryGroupId: number | null | undefined) => {
     const id = Number(entryGroupId || 0);
     if (!id) return [] as number[];
@@ -1002,6 +981,7 @@ export function ForwardGroupsContent({
     clearCloseResetTimer();
     const groupMode = normalizeGroupMode(group.groupMode);
     const normalizedMembers = (group.members || []).reduce((acc: MemberForm[], member: any) => {
+      if (member.isChainExit) return acc;
       if (member.memberType === "host") {
         const hostId = member.hostId ? Number(member.hostId) : null;
         if (!hostId) return acc;
@@ -1037,6 +1017,7 @@ export function ForwardGroupsContent({
       groupMode,
       exitStrategy: normalizeExitGroupStrategy(group.exitStrategy),
       entryGroupId: group.entryGroupId ? Number(group.entryGroupId) : null,
+      exitGroupId: group.exitGroupId ? Number(group.exitGroupId) : null,
       groupType: "host",
       protocol: normalizeForwardRuleProtocol(group.protocol, "both"),
       forwardType: FORWARD_TYPES.includes(group.forwardType as ForwardType) ? group.forwardType : "iptables",
@@ -1385,7 +1366,15 @@ export function ForwardGroupsContent({
     if (isPortMode) {
       if (!form.entryGroupId && form.members.length !== 1) return toast.error(translateText("端口转发需要选择 1 台所属主机"));
     } else if (isChainGroup) {
-      const minChainMembers = form.entryGroupId ? 1 : 2;
+      if (form.exitGroupId) {
+        if (!selectedExit || (form.isEnabled && !selectedExit.isEnabled)) return toast.error(translateText("请先启用关联的出口组"));
+        if (!form.entryGroupId && !form.members.length) return toast.error(translateText("请选择入口主机或入口组"));
+        if ([...entryGroupHostIds(form.entryGroupId), ...form.members.map(m => Number(m.hostId))].some(id => exitHostIds.includes(id))) {
+          return toast.error(translateText("出口组主机不能与转发链入口或中转主机重复"));
+        }
+      }
+      const minChainMembers = (form.entryGroupId ? 1 : 2) - (form.exitGroupId ? 1 : 0);
+      if (form.exitGroupId && form.members.length >= MAX_FORWARD_GROUP_MEMBERS) return toast.error(translateText("出口组占用一跳，请减少中转主机"));
       if (form.members.length < minChainMembers || form.members.length > MAX_FORWARD_GROUP_MEMBERS) {
         return toast.error(form.entryGroupId
           ? translateText("转发链需要配置 1-{0} 台主机", [MAX_FORWARD_GROUP_MEMBERS])
@@ -1451,6 +1440,7 @@ export function ForwardGroupsContent({
       name: form.name.trim(),
       remark: null,
       entryGroupId: isChainGroup || isPortMode ? form.entryGroupId || null : null,
+      exitGroupId: isChainGroup ? form.exitGroupId : null,
       groupType: "host" as const,
       exitStrategy: isExitGroup ? normalizeExitGroupStrategy(form.exitStrategy) : "round_robin",
       domain: isFailoverMode || isEntryGroup ? form.domain.trim() || null : null,
@@ -1616,7 +1606,7 @@ export function ForwardGroupsContent({
 
   const memberDecoratedLabel = (group: any, member: any, index: number) => {
     const prefix = normalizeGroupMode(group.groupMode) === "chain"
-      ? `${chainRoleLabel(index, group.members?.length || 0, !!Number(group.entryGroupId || 0))} · `
+      ? `${member.isChainExit ? translateText("出口") : chainRoleLabel(index, group.members?.length || 0, !!Number(group.entryGroupId || 0))} · `
       : normalizeGroupMode(group.groupMode) === "port" && group.entryGroupId ? `${translateText("入口")} · ` : "";
     const connectLabel = normalizeGroupMode(group.groupMode) === "exit" ? memberConnectLabel(member) : "";
     const suffix = connectLabel ? ` · ${connectLabel}` : "";
@@ -1626,6 +1616,7 @@ export function ForwardGroupsContent({
   const renderGroupMembers = (group: any, compact = false) => {
     const members = Array.isArray(group.members) ? group.members : [];
     const hasEntryGroup = (group.groupMode === "port" || group.groupMode === "chain") && !!group.entryGroupId;
+    const exit = group.exitGroupId ? groupsByMode.exit.find(row => row.id === group.exitGroupId) : null;
     const entry = hasEntryGroup ? groupsByMode.entry.find((item: any) => Number(item.id) === Number(group.entryGroupId)) : null;
     return (
       <ForwardGroupMembers
@@ -1638,6 +1629,7 @@ export function ForwardGroupsContent({
           icon: renderMemberConfigIcon(group, member),
         }))}
       >
+        {exit && <div className="text-xs text-muted-foreground">{translateText("出口组")} · {exit.name} · {translateText(EXIT_GROUP_STRATEGY_LABELS[normalizeExitGroupStrategy(exit.exitStrategy)])}</div>}
         {group.groupMode === "port" && hasEntryGroup && <PortEntryRuntimeSummary summary={group.entryRuntime} resourceName={group.name} />}
       </ForwardGroupMembers>
     );
@@ -1653,7 +1645,8 @@ export function ForwardGroupsContent({
 
   const chainLatencyActions = (group: any) => group.groupMode === "chain" ? (
     <>
-      <LinkSpeedTestButton resourceType="chain" resourceId={Number(group.id)} name={group.name} />
+      <LinkSpeedTestButton resourceType="chain" resourceId={Number(group.id)} name={group.name}
+        exits={(group.members || []).filter((m: any) => m.isChainExit && m.isEnabled).map((m: any) => ({ hostId: Number(m.hostId), label: memberLabel(m) }))} />
       <Button
         variant="ghost"
         size="icon"
@@ -1740,11 +1733,11 @@ export function ForwardGroupsContent({
     },
     exit: {
       title: translateText("出口组"),
-      description: translateText("管理隧道可复用的出口主机。"),
+      description: translateText("管理隧道和转发链可复用的出口主机。"),
       addButtonText: translateText("添加出口组"),
       loadingLabel: translateText("正在加载出口组"),
       emptyTitle: translateText("暂无出口组"),
-      emptyDescription: translateText("创建后可作为隧道出口使用"),
+      emptyDescription: translateText("创建后可供隧道和转发链复用"),
       paginationItemName: translateText("个出口组"),
     },
   };
@@ -1996,6 +1989,36 @@ export function ForwardGroupsContent({
         </div>
       )}
 
+      {form.groupMode === "chain" && (
+        <div className="space-y-2">
+          <Label>{translateText("出口组")}</Label>
+          <Select value={form.exitGroupId ? String(form.exitGroupId) : "none"}
+            onValueChange={value => setForm(prev => {
+              const id = value === "none" ? null : Number(value);
+              const group = groupsByMode.exit.find(row => Number(row.id) === id);
+              const exits = new Set((group?.members || []).filter((m: any) => m.isEnabled).map((m: any) => Number(m.hostId)));
+              const last = prev.members.at(-1);
+              // A single exit already in this group becomes a parallel branch.
+              const replace = last && (prev.entryGroupId || prev.members.length > 1) && exits.has(Number(last.hostId));
+              return { ...prev, exitGroupId: id, members: replace ? prev.members.slice(0, -1) : prev.members };
+            })}>
+            <SelectTrigger><SelectValue placeholder={translateText("不使用出口组")} /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">{translateText("不使用出口组")}</SelectItem>
+              {groupsByMode.exit.filter(row => row.isEnabled || row.id === form.exitGroupId).map(row => (
+                <SelectItem key={row.id} value={String(row.id)}>{row.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {selectedExit && (
+            <div className="space-y-1 text-xs text-muted-foreground">
+              <p>{translateText("跟随出口组策略")} · {translateText(EXIT_GROUP_STRATEGY_LABELS[normalizeExitGroupStrategy(selectedExit.exitStrategy)])} · {translateText("{0} 台主机", [exitHostIds.length])}</p>
+              <p>{translateText("出口组接在链路末端。请升级直接连接出口组的 Agent。")}</p>
+            </div>
+          )}
+        </div>
+      )}
+
       {runtimeConfigMode && (
         <div className="space-y-2.5 border-t border-border/60 pt-3">
           <div className="flex items-center justify-between gap-3">
@@ -2072,7 +2095,9 @@ export function ForwardGroupsContent({
                     ? <span className="font-medium text-amber-700 dark:text-amber-300">{translateText("缺少 {0}：{1}", [form.forwardType, toolPreflight.data.filter((host) => host.status === "missing").map((host) => host.hostName || `#${host.hostId}`).join("、")])}</span>
                     : toolPreflight.data.some((host) => host.status === "unknown") ? translateText("部分入口工具未确认（离线、旧版 Agent 或上报过期），允许保存")
                       : toolPreflight.data.length ? translateText("所选入口均已检测到工具") : translateText("请先选择入口")}
-              {toolPreflight.data?.some((host) => host.status === "missing") && <p className="mt-1">{translateText("请先在入口主机安装所选工具，或更换转发工具后保存。")}</p>}
+              {toolPreflight.data?.some((host) => host.windowsAgent)
+                ? <p className="mt-1">{translateText("Windows 主机的端口转发仅支持 GOST（内置转发）")}</p>
+                : toolPreflight.data?.some((host) => host.status === "missing") && <p className="mt-1">{translateText("请先在入口主机安装所选工具，或更换转发工具后保存。")}</p>}
             </div>
           )}
         </div>
@@ -2143,9 +2168,10 @@ export function ForwardGroupsContent({
               hosts={hosts || []}
               initialHopIds={form.members.map((member) => Number(member.hostId || 0)).filter(Boolean)}
               initialHopConnectHosts={form.members.map((member) => member.connectHost || null)}
-              maxHops={MAX_FORWARD_GROUP_MEMBERS}
+              maxHops={MAX_FORWARD_GROUP_MEMBERS - (form.exitGroupId ? 1 : 0)}
               externalEntry={!!form.entryGroupId}
-              excludedHostIds={entryGroupHostIds(form.entryGroupId)}
+              externalExit={!!form.exitGroupId}
+              excludedHostIds={[...entryGroupHostIds(form.entryGroupId), ...exitHostIds]}
               onChange={updateChainMemberIds}
               onConnectHostsChange={updateChainConnectHosts}
             />
@@ -2621,7 +2647,7 @@ export function ForwardGroupsContent({
                       <TableCell className="hidden max-w-[16rem] py-3 md:table-cell">
                         <div className="line-clamp-1 text-sm">{normalizeGroupMode(group.groupMode) === "port" ? portEntryText(group) : normalizeGroupMode(group.groupMode) === "chain" ? chainEntryText(group) : normalizeGroupMode(group.groupMode) === "exit" ? translateText("{0} 台出口主机", [(group.members || []).length]) : group.domain || translateText("未配置域名")}</div>
                         {normalizeGroupMode(group.groupMode) === "port" && !!group.entryGroupId && groupRuntimeBadges(group)}
-                        <div className="mt-1 line-clamp-1 text-xs text-muted-foreground">{normalizeGroupMode(group.groupMode) === "port" ? translateText("转发规则中直接选择") : normalizeGroupMode(group.groupMode) === "chain" ? translateText("规则使用时监听入口端口") : normalizeGroupMode(group.groupMode) === "exit" ? translateText("隧道出口组") : group.lastDdnsValue || translateText("未切换")}</div>
+                        <div className="mt-1 line-clamp-1 text-xs text-muted-foreground">{normalizeGroupMode(group.groupMode) === "port" ? translateText("转发规则中直接选择") : normalizeGroupMode(group.groupMode) === "chain" ? translateText("规则使用时监听入口端口") : normalizeGroupMode(group.groupMode) === "exit" ? translateText("出口组") : group.lastDdnsValue || translateText("未切换")}</div>
                       </TableCell>
                       <TableCell className="hidden py-3 md:table-cell">{normalizeGroupMode(group.groupMode) === "chain" ? renderChainLatencySummary(group) : isCollectionMode(normalizeGroupMode(group.groupMode)) ? (normalizeGroupMode(group.groupMode) === "entry" ? translateText("固定入口") : translateText("固定出口")) : group.trafficSummary?.ruleCount ?? "—"}</TableCell>
                       <TableCell className="py-3"><ResourceTrafficSummary summary={group.trafficSummary} resettable={normalizeGroupMode(group.groupMode) === "port"} compact table showRuleCount={normalizeGroupMode(group.groupMode) === "chain" || isCollectionMode(normalizeGroupMode(group.groupMode))} /></TableCell>

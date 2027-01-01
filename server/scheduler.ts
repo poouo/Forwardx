@@ -141,6 +141,8 @@ async function runSubscriptionExpirationCheck() {
     if (expired > 0) {
       console.log(`[Scheduler] Subscription expiration check: ${expired} subscription(s) expired`);
     }
+    // Only due subscriptions need a per-minute check. The hourly job also repairs missing schedules.
+    await db.rechargeSubscriptionTrafficCycles({ dueOnly: true });
   } catch (error) {
     console.error("[Scheduler] Subscription expiration check error:", error);
   }

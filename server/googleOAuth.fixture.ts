@@ -113,13 +113,21 @@ try {
   assert.equal((await request(pending, anonymous)).headers.get("location"), "/");
   const me = (await rpc("auth.me", anonymous, undefined, true)).data;
   const id = me.id;
-  assert.equal(me.role, "user"); assert.equal(me.canAddRules, false); assert.equal(me.allowForwardXTunnel, false); assert.equal(me.emailVerified, true);
+  assert.equal(me.role, "user"); assert.equal(me.canAddRules, true); assert.equal(me.allowForwardXTunnel, true); assert.equal(me.emailVerified, true);
+  const registered = (await getUserById(id))!;
+  assert.equal(registered.manualCanAddRules, true);
+  assert.equal(registered.manualAllowForwardXTunnel, true);
   assert.ok((await rpc("google.settings", anonymous, undefined, true)).error);
   assert.ok((await rpc("google.saveSettings", anonymous, config)).error);
   assert.equal(me.password, undefined); assert.equal(me.googleSubject, undefined);
-  assert.equal((await getUserById(id))!.password, "!google-only");
+  assert.equal(registered.password, "!google-only");
   assert.match((await request(pending, anonymous)).headers.get("location")!, /invalid_state/);
+  assert.equal((await rpc("users.setForwardAccess", admin, { userId: id, enabled: false })).error, undefined);
   assert.equal((await callback(anonymous)).headers.get("location"), "/");
+  const paused = (await getUserById(id))!;
+  assert.equal(paused.canAddRules, false);
+  assert.equal(paused.manualCanAddRules, false);
+  assert.equal(paused.forwardAccessPauseReason, "manual");
   assert.equal((await runtime.queryRaw('SELECT id FROM users WHERE "googleSubject"=?', ["new-google-user"])).length, 1);
 
   // Google-only users can safely create a password using recent identity proof.

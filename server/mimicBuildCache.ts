@@ -11,10 +11,8 @@ import * as db from "./db";
  * 编译一次。这里把编译结果按「mimic 版本 + 内核 + 架构 + 变体」存在面板上，
  * 同内核的其他主机安装时直接下载，不再装头文件和编译器。
  *
- * 产物会以 root 加载进内核，因此只接受持有有效 Agent Token 的请求；Agent
- * Token 只能由管理员签发，上传方和下载方属于同一信任域。请求不携带 Token
- * 本身，只带它的 SHA-256 和对产物描述、内容摘要的 HMAC，面板走 HTTP 时
- * Token 也不会明文出现在链路上。
+ * Agent Token 只用于请求身份认证。发布必须由独立的构建密钥签名，面板仅保存
+ * 公钥。升级前没有发布签名的缓存不能被再次分发，校验失败时按未命中处理。
  */
 
 export const MIMIC_ARTIFACT_MAX_BYTES = 16 * 1024 * 1024;
@@ -120,7 +118,25 @@ export function validateMimicArtifact(descriptor: MimicArtifactDescriptor, body:
 
 export function mimicBuildCacheDir() {
   const configured = String(process.env.FORWARDX_MIMIC_CACHE_DIR || "").trim();
-  return configured || path.resolve(process.cwd(), "data", "mimic-build-cache");
+  return path.join(configured || path.resolve(process.cwd(), "data", "mimic-build-cache"), "signed-v2");
+}
+
+export function mimicPublisherMessage(descriptor: MimicArtifactDescriptor, sha256: string) {
+  return ["forwardx-mimic-publish-v2", canonical(descriptor), sha256].join("\n");
+}
+
+async function trustedArtifact(descriptor: MimicArtifactDescriptor, sha256: string, signature: unknown) {
+  const keyPath = process.env.FORWARDX_MIMIC_VERIFY_KEY_FILE?.trim();
+  if (!keyPath || typeof signature !== "string" || !/^[a-zA-Z0-9+/]{64,1500}={0,2}$/.test(signature)) return false;
+  try {
+    const pem = await fs.promises.readFile(keyPath, "utf8");
+    if (!pem.trimStart().startsWith("-----BEGIN PUBLIC KEY-----")) return false;
+    const key = crypto.createPublicKey(pem);
+    if (key.asymmetricKeyType !== "rsa" && key.asymmetricKeyType !== "ec") return false;
+    return crypto.verify("sha256", Buffer.from(mimicPublisherMessage(descriptor, sha256)), key, Buffer.from(signature, "base64"));
+  } catch {
+    return false;
+  }
 }
 
 function artifactPath(descriptor: MimicArtifactDescriptor) {
@@ -131,7 +147,10 @@ export async function readMimicArtifact(descriptor: MimicArtifactDescriptor) {
   try {
     const body = await fs.promises.readFile(artifactPath(descriptor));
     if (validateMimicArtifact(descriptor, body)) return null;
-    return { body, sha256: crypto.createHash("sha256").update(body).digest("hex") };
+    const sha256 = crypto.createHash("sha256").update(body).digest("hex");
+    const meta = JSON.parse(await fs.promises.readFile(artifactPath(descriptor).replace(/\.bin$/, ".json"), "utf8"));
+    if (!(await trustedArtifact(descriptor, sha256, meta.signature))) return null;
+    return { body, sha256 };
   } catch {
     return null;
   }
@@ -151,7 +170,7 @@ async function pruneMimicArtifacts(dir: string) {
   }
 }
 
-export async function writeMimicArtifact(descriptor: MimicArtifactDescriptor, body: Buffer) {
+async function writeMimicArtifact(descriptor: MimicArtifactDescriptor, body: Buffer, signature: string) {
   const dir = mimicBuildCacheDir();
   await fs.promises.mkdir(dir, { recursive: true });
   const target = artifactPath(descriptor);
@@ -166,7 +185,7 @@ export async function writeMimicArtifact(descriptor: MimicArtifactDescriptor, bo
   const sha256 = crypto.createHash("sha256").update(body).digest("hex");
   await fs.promises.writeFile(
     target.replace(/\.bin$/, ".json"),
-    JSON.stringify({ ...descriptor, sha256, size: body.length, uploadedAt: new Date().toISOString() }, null, 2),
+    JSON.stringify({ ...descriptor, sha256, signature, size: body.length, uploadedAt: new Date().toISOString() }, null, 2),
     { mode: 0o600 },
   );
   await pruneMimicArtifacts(dir).catch(() => undefined);
@@ -233,9 +252,11 @@ export function registerMimicBuildCacheRoutes(router: Router, options: CacheRout
       res.status(400).json({ error: "Invalid artifact description" });
       return null;
     }
-    const authorized = verifyMimicArtifactRequest({
-      tokens: await loadTokens(),
-      tokenId: header(req.headers as HeaderSource, "x-forwardx-token-id"),
+    const tokens = await loadTokens();
+    const tokenId = header(req.headers as HeaderSource, "x-forwardx-token-id").toLowerCase();
+    const token = tokens.find(candidate => candidate && mimicTokenId(candidate) === tokenId);
+    const authorized = token && verifyMimicArtifactRequest({
+      tokens: [token], tokenId,
       signature: header(req.headers as HeaderSource, "x-forwardx-signature"),
       method: req.method,
       descriptor,
@@ -245,13 +266,14 @@ export function registerMimicBuildCacheRoutes(router: Router, options: CacheRout
       res.status(401).json({ error: "Unauthorized" });
       return null;
     }
-    return descriptor;
+    return { descriptor, token };
   };
 
   router.get("/api/agent/mimic-cache", async (req: Request, res: Response) => {
     try {
-      const descriptor = await authorize(req, res);
-      if (!descriptor) return;
+      const authorization = await authorize(req, res);
+      if (!authorization) return;
+      const { descriptor, token } = authorization;
       const artifact = await readMimicArtifact(descriptor);
       if (!artifact) {
         res.status(404).json({ error: "Not cached" });
@@ -260,6 +282,7 @@ export function registerMimicBuildCacheRoutes(router: Router, options: CacheRout
       res.setHeader("Content-Type", "application/octet-stream");
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("X-Mimic-Sha256", artifact.sha256);
+      res.setHeader("X-Mimic-Response-Signature", signMimicArtifactRequest(token, "RESPONSE", descriptor, artifact.sha256));
       res.send(artifact.body);
     } catch (error) {
       console.warn(`[MimicCache] read failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -269,24 +292,31 @@ export function registerMimicBuildCacheRoutes(router: Router, options: CacheRout
 
   router.put("/api/agent/mimic-cache", async (req: Request, res: Response) => {
     try {
+      const declared = header(req.headers as HeaderSource, "x-mimic-sha256").toLowerCase();
+      const authorization = await authorize(req, res, declared);
+      if (!authorization) return;
+      const { descriptor } = authorization;
+      const signature = header(req.headers as HeaderSource, "x-mimic-publisher-signature");
+      if (!/^[a-f0-9]{64}$/.test(declared) || !(await trustedArtifact(descriptor, declared, signature))) {
+        res.status(403).json({ error: "Trusted build signature required" });
+        return;
+      }
       const body = await readBoundedBody(req, MIMIC_ARTIFACT_MAX_BYTES);
       if (!body) {
         if (!res.headersSent) res.status(413).json({ error: "Artifact too large" });
         return;
       }
       const bodySha256 = crypto.createHash("sha256").update(body).digest("hex");
-      if (header(req.headers as HeaderSource, "x-mimic-sha256").toLowerCase() !== bodySha256) {
+      if (declared !== bodySha256) {
         res.status(400).json({ error: "Checksum mismatch" });
         return;
       }
-      const descriptor = await authorize(req, res, bodySha256);
-      if (!descriptor) return;
       const invalid = validateMimicArtifact(descriptor, body);
       if (invalid) {
         res.status(422).json({ error: "Artifact rejected", reason: invalid });
         return;
       }
-      await writeMimicArtifact(descriptor, body);
+      await writeMimicArtifact(descriptor, body, signature);
       log(`[MimicCache] stored ${descriptor.kind} v${descriptor.version} ${descriptor.arch} ${descriptor.hack}`
         + (descriptor.kind === "kmod" ? ` kernel=${descriptor.kernelRelease}` : ` libc=${descriptor.libc}`)
         + ` size=${body.length}`);

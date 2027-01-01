@@ -12,6 +12,7 @@ type RuntimeGroupState = {
   isEnabled: boolean;
   groupMode: string;
   entryGroupId: number | null;
+  exitGroupId: number | null;
 };
 
 export type UserForwardRuleRecoveryResult = {
@@ -46,11 +47,13 @@ async function runtimeGroupState(groupId: number, cache: Map<number, RuntimeGrou
     isEnabled: forwardGroups.isEnabled,
     groupMode: forwardGroups.groupMode,
     entryGroupId: forwardGroups.entryGroupId,
+    exitGroupId: forwardGroups.exitGroupId,
   }).from(forwardGroups).where(eq(forwardGroups.id, groupId)).limit(1))[0] as any;
   const state = row ? {
     isEnabled: enabled(row.isEnabled),
     groupMode: String(row.groupMode || "").toLowerCase(),
     entryGroupId: Number(row.entryGroupId || 0) || null,
+    exitGroupId: Number(row.exitGroupId || 0) || null,
   } : null;
   cache.set(groupId, state);
   return state;
@@ -60,11 +63,12 @@ async function groupAllowsRuntime(
   groupId: number,
   cache: Map<number, RuntimeGroupState | null>,
   expectedMode?: "entry" | "exit",
-) {
+): Promise<boolean> {
   const group = await runtimeGroupState(groupId, cache);
   if (!group?.isEnabled || (expectedMode && group.groupMode !== expectedMode)) return false;
-  if (group.groupMode !== "chain" || !group.entryGroupId) return true;
-  return groupAllowsRuntime(group.entryGroupId, cache, "entry");
+  if (group.groupMode !== "chain") return true;
+  if (group.exitGroupId && !await groupAllowsRuntime(group.exitGroupId, cache, "exit")) return false;
+  return !group.entryGroupId || groupAllowsRuntime(group.entryGroupId, cache, "entry");
 }
 
 async function addEndpointGroupHostIds(

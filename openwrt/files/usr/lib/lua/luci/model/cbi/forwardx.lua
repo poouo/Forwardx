@@ -5,7 +5,7 @@ s.addremove = false
 local enabled = s:option(Flag, "enabled", translate("启用 Agent"))
 enabled.default = 0
 enabled.rmempty = false
-enabled.description = translate("保存有效的连接凭据后，再启用 Agent 服务。")
+enabled.description = translate("启用后立即启动，并在设备重启后自动运行。")
 
 local panel = s:option(Value, "panel_url", translate("面板地址"))
 panel.placeholder = "https://panel.example.com"
@@ -68,7 +68,14 @@ status.template = "forwardx/status"
 function m.on_after_commit(self)
 	local sys = require "luci.sys"
 	sys.call("chmod 600 /etc/config/forwardx")
-	sys.call("/etc/init.d/forwardx-agent restart >/dev/null 2>&1")
+	local value = self.uci:get("forwardx", "main", "enabled")
+	if value == "1" or value == "yes" then
+		sys.call("/etc/init.d/forwardx-agent enable >/dev/null 2>&1")
+		sys.call("/etc/init.d/forwardx-agent restart >/dev/null 2>&1")
+	else
+		sys.call("/etc/init.d/forwardx-agent disable >/dev/null 2>&1")
+		sys.call("/etc/init.d/forwardx-agent stop >/dev/null 2>&1")
+	end
 end
 
 return m

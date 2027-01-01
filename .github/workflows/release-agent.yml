@@ -64,10 +64,17 @@ jobs:
       - name: Build Linux Agent binaries
         run: bash scripts/build-agent-release.sh
 
-      - name: Package portable Linux Agent installers
+      - name: Setup .NET SDK for Windows configuration utility
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Package Linux and Windows Agent installers
         run: |
           pnpm install --frozen-lockfile
           bash scripts/package-agent-bundles.sh
+          node scripts/package-windows-agent.mjs
+          (cd dist/agent && sha256sum -c SHA256SUMS.windows)
           test_dir="$(mktemp -d)"
           trap 'rm -rf -- "$test_dir"' EXIT
           tar -xzf dist/agent/forwardx-agent-bundle-linux-amd64.tar.gz -C "$test_dir"
@@ -81,6 +88,7 @@ jobs:
 
       - name: Build OpenWrt Agent and LuCI packages
         run: |
+          bash scripts/test-openwrt-service.sh
           bash scripts/build-openwrt-packages.sh
           (cd dist/openwrt && sha256sum -c SHA256SUMS && mv SHA256SUMS SHA256SUMS.openwrt)
 
@@ -102,6 +110,9 @@ jobs:
             dist/agent/forwardx-agent-bundle-linux-amd64.tar.gz
             dist/agent/forwardx-agent-bundle-linux-arm64.tar.gz
             dist/agent/SHA256SUMS.agent-bundles
+            dist/agent/forwardx-agent-bundle-windows-amd64.zip
+            dist/agent/forwardx-agent-bundle-windows-arm64.zip
+            dist/agent/SHA256SUMS.windows
             dist/agent/SHA256SUMS
             dist/agent/THIRD_PARTY_NOTICES.md
             dist/agent/RUNTIME_LICENSE.txt

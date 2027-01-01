@@ -20,6 +20,20 @@ export function forwardGroupRouteMembers(group: any): any[] {
     });
 }
 
+/** Exit-group hosts occupy one parallel hop. Include each shared edge only once. */
+export function forwardChainSegments(members: any[], entries: any[] = [], includeTarget = false) {
+  const ordered = forwardGroupRouteMembers({ groupMode: "chain", members });
+  const exits = ordered.filter(member => member.isChainExit);
+  const layers: number[][] = [];
+  if (entries.length) layers.push(entries.map(member => Number(member.hostId)));
+  for (const member of ordered) if (!member.isChainExit) layers.push([Number(member.hostId)]);
+  if (exits.length) layers.push(exits.map(member => Number(member.hostId)));
+  if (includeTarget) layers.push([0]);
+  const hopCount = layers.length - 1;
+  return layers.slice(0, -1).flatMap((layer, hopIndex) =>
+    layer.flatMap(fromHostId => layers[hopIndex + 1].map(toHostId => ({ fromHostId, toHostId, hopIndex, hopCount }))));
+}
+
 /** A completed/pending test describes its own route, not today's active member. */
 export function forwardGroupSelfTestSource(test: { requestMessage?: unknown; hostId?: unknown; batchId?: unknown } | null | undefined) {
   if (String(test?.batchId || "").startsWith("pe-")) return null;

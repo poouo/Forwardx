@@ -48,7 +48,7 @@ import { normalizeAgentPanelUrl } from "../../shared/agentPanelUrl";
 import { enqueueStreamUnlockAgentTask, getStreamUnlockAgentTaskStatus, latestStreamUnlockAgentTask } from "../streamUnlockAgentTasks";
 import { getDevStreamUnlockResult } from "../devStreamUnlock";
 import { hostRenewalCostSchema, type HostRenewalCost } from "../../shared/hostRenewalCost";
-import { isOpenWrtAgentHost } from "../../shared/agentPlatform";
+import { isOpenWrtAgentHost, isWindowsAgentHost } from "../../shared/agentPlatform";
 
 const agentPanelUrlFields = {
   agentPanelUrlEnabled: z.boolean().optional(),
@@ -341,7 +341,7 @@ function githubRepoParts(repoUrl: string) {
   return { owner: match[1], repo: match[2].replace(/\.git$/i, "") };
 }
 
-async function releaseAssetExistsViaDownloadUrl(tag: string, assetName: string) {
+async function releaseAssetExistsViaDownloadUrl(tag: string, assetName: string, signal: AbortSignal) {
   const { owner, repo } = githubRepoParts(REPO_URL);
   const url = `https://github.com/${owner}/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(assetName)}`;
   const headers = {
@@ -352,6 +352,7 @@ async function releaseAssetExistsViaDownloadUrl(tag: string, assetName: string) 
   let res = await fetch(`${url}?_=${Date.now()}`, {
     cache: "no-store",
     method: "HEAD",
+    signal,
     redirect: "follow",
     headers,
   });
@@ -359,6 +360,7 @@ async function releaseAssetExistsViaDownloadUrl(tag: string, assetName: string) 
     res = await fetch(`${url}?_=${Date.now()}`, {
       cache: "no-store",
       method: "GET",
+      signal,
       redirect: "follow",
       headers: {
         ...headers,
@@ -366,6 +368,7 @@ async function releaseAssetExistsViaDownloadUrl(tag: string, assetName: string) 
       },
     });
   }
+  await res.body?.cancel();
   return res.ok;
 }
 
@@ -374,10 +377,22 @@ async function assertAgentReleaseAssetsReady(agentVersion: string, releaseVersio
   const missingBundledAssets = getMissingBundledAgentAssets(releaseVersion);
   if (missingBundledAssets.length === 0) return;
 
+  // One deadline covers the release API and any direct asset probes.
+  const signal = AbortSignal.timeout(15_000);
+  try {
+    await checkAgentReleaseAssets(normalizedAgentVersion, releaseVersion, missingBundledAssets, signal);
+  } catch (error) {
+    if (signal.aborted) throw new Error("面板缺少部分 Agent 文件，连接 GitHub 检查发布文件超时，请稍后重试");
+    throw error;
+  }
+}
+
+async function checkAgentReleaseAssets(normalizedAgentVersion: string, releaseVersion: string, missingBundledAssets: string[], signal: AbortSignal) {
   const tag = `v${normalizeVersion(releaseVersion)}`;
   const { owner, repo } = githubRepoParts(REPO_URL);
   const url = `https://api.github.com/repos/${owner}/${repo}/releases/tags/${encodeURIComponent(tag)}`;
   const res = await fetch(`${url}?_=${Date.now()}`, {
+    signal,
     cache: "no-store",
     headers: {
       Accept: "application/vnd.github+json",
@@ -386,15 +401,14 @@ async function assertAgentReleaseAssetsReady(agentVersion: string, releaseVersio
       "User-Agent": `ForwardX/${APP_VERSION}`,
     },
   });
+  if (!res.ok) await res.body?.cancel();
   if (res.status === 404) {
     throw new Error(`Agent v${normalizedAgentVersion} 所需的 Release ${tag} 尚未生成，可能仍在构建中，请稍后再试`);
   }
   if (!res.ok) {
     if (GITHUB_API_LIMIT_STATUSES.has(res.status)) {
-      const missingByUrl: string[] = [];
-      for (const name of missingBundledAssets) {
-        if (!await releaseAssetExistsViaDownloadUrl(tag, name)) missingByUrl.push(name);
-      }
+      const present = await Promise.all(missingBundledAssets.map(name => releaseAssetExistsViaDownloadUrl(tag, name, signal)));
+      const missingByUrl = missingBundledAssets.filter((_, index) => !present[index]);
       if (missingByUrl.length === 0) return;
       throw new Error(`GitHub API 已限流，且无法通过下载直链确认 Release ${tag} 的 Agent 资产，请稍后再试：${missingByUrl.join(", ")}`);
     }
@@ -771,7 +785,8 @@ export const hostsRouter = router({
         let latestByService = new Map<number, any>();
         if (serviceIds.length > 0) {
           const [rawSeries, latest] = await Promise.all([
-            db.getHostProbeServiceSeries({ serviceIds, hostId: host.id, hours: input.hours, limit: 20_000 }),
+            latencyHistoryQueryCache.get(`publicProbe:${host.id}:${input.hours}:${serviceIds.join(",")}`,
+              { ttlMs: 5_000 }, () => db.getHostProbeServiceSeries({ serviceIds, hostId: host.id, hours: input.hours, limit: 20_000 })),
             db.getLatestHostProbeServiceStats(serviceIds, host.id),
           ]);
           series = (rawSeries as any[])
@@ -855,7 +870,7 @@ export const hostsRouter = router({
           !!host.agentVersion && !isAgentVersionAtLeast(host.agentVersion, AGENT_VERSION)
         ));
         const candidates = outdated.filter((host: any) => {
-          if (isOpenWrtAgentHost(host.osInfo)) return false;
+          if (isOpenWrtAgentHost(host.osInfo) || isWindowsAgentHost(host.osInfo)) return false;
           if (!host.isOnline) return false;
           const requestedAt = host.agentUpgradeRequestedAt ? new Date(host.agentUpgradeRequestedAt).getTime() : 0;
           const timedOut = host.agentUpgradeState !== "waiting" && !!host.agentUpgradeRequested && requestedAt > 0 && Date.now() - requestedAt > 10 * 60 * 1000;
@@ -864,7 +879,8 @@ export const hostsRouter = router({
         return {
           ids: candidates.map((host: any) => Number(host.id)),
           totalItems: candidates.length,
-          offlineItems: outdated.filter((host: any) => !isOpenWrtAgentHost(host.osInfo) && !host.isOnline).length,
+          offlineItems: outdated.filter((host: any) => !isOpenWrtAgentHost(host.osInfo) && !isWindowsAgentHost(host.osInfo) && !host.isOnline).length,
+          windowsItems: outdated.filter((host: any) => isWindowsAgentHost(host.osInfo)).length,
           openWrtItems: outdated.filter((host: any) => isOpenWrtAgentHost(host.osInfo)).length,
         };
       }),
@@ -1565,6 +1581,9 @@ export const hostsRouter = router({
       .mutation(async ({ input }) => {
         const host = await db.getHostById(input.hostId);
         if (!host) throw new Error("主机不存在");
+        if (isWindowsAgentHost(host.osInfo)) {
+          return { success: false, pushed: false, alreadyLatest: false, skippedOffline: false, skippedWindows: true };
+        }
         if (isOpenWrtAgentHost((host as any).osInfo)) {
           return { success: false, pushed: false, alreadyLatest: false, skippedOffline: false, skippedOpenWrt: true };
         }
@@ -1592,6 +1611,7 @@ export const hostsRouter = router({
         let skippedLatest = 0;
         let skippedOffline = 0;
         let skippedOpenWrt = 0;
+        let skippedWindows = 0;
         let scheduled = 0;
         const missing: number[] = [];
         const uniqueHostIds = Array.from(new Set(input.hostIds.map((id) => Number(id)).filter((id) => id > 0)));
@@ -1600,6 +1620,10 @@ export const hostsRouter = router({
           const host = await db.getHostById(hostId);
           if (!host) {
             missing.push(hostId);
+            continue;
+          }
+          if (isWindowsAgentHost(host.osInfo)) {
+            skippedWindows += 1;
             continue;
           }
           if (!(host as any).isOnline) {
@@ -1612,9 +1636,6 @@ export const hostsRouter = router({
           }
           onlineHosts.push(host);
         }
-        if (onlineHosts.length > 0) {
-          await assertAgentReleaseAssetsReady(targetVersion);
-        }
         const upgradeHosts = onlineHosts.filter((host) => {
           const currentVersion = normalizeVersion((host as any).agentVersion);
           if (currentVersion && isAgentVersionAtLeast(currentVersion, targetVersion)) {
@@ -1623,6 +1644,7 @@ export const hostsRouter = router({
           }
           return true;
         });
+        if (upgradeHosts.length > 0) await assertAgentReleaseAssetsReady(targetVersion);
         const memberships=await db.upgradeEntryMemberships(upgradeHosts.map(host=>Number(host.id)));
         const last=new Map<number,db.UpgradeDependency>();
         for (const rollout of planAgentUpgradeWaves(upgradeHosts)) {
@@ -1652,6 +1674,6 @@ export const hostsRouter = router({
             timer.unref?.();
           }
         }
-        return { success: true, requested, pushed, scheduled, missing, skippedLatest, skippedOffline, skippedOpenWrt };
+        return { success: true, requested, pushed, scheduled, missing, skippedLatest, skippedOffline, skippedOpenWrt, skippedWindows };
       }),
   });

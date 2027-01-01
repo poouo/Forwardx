@@ -32,6 +32,17 @@ const baseRule = {
   failoverStrategy: "fallback",
 };
 
+test("chain topology fans out at the dispatch host and rejoins at the target", () => {
+  const graph = ruleSegmentsToGraph(resolveRulePath({
+    rule: { ...baseRule, forwardGroupId: 10 },
+    group: { id: 10, groupMode: "chain", members: [1,2,3].map(id => ({ id, hostId: id, priority: id, isChainExit: id > 1 })) },
+  }));
+  const targets = (id: number) => graph.edges.filter(e => e.from === "group-member-" + id).map(e => e.to);
+  assert.deepEqual(targets(1), ["group-member-2", "group-member-3"]);
+  assert.deepEqual(targets(2), ["target"]);
+  assert.deepEqual(targets(3), ["target"]);
+});
+
 test("local rule connects the target and labels its measured latency", () => {
   const segments = resolveRulePath({ rule: baseRule, entryHostName: "入口主机", targetLatencyMs: 42 });
   assert.deepEqual(segments.map((segment) => segment.kind), ["entry", "local", "target"]);

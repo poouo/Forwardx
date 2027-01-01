@@ -241,6 +241,41 @@ test("fresh setup is lite and an upgrade preserves existing features without rew
   `);
 });
 
+test("uninstalled apps can be downloaded and restored when the official market has a different build", {
+  skip: !fs.existsSync("dist/app-catalog.json"),
+}, () => {
+  runSetupFlow(String.raw`
+    await caller.createAdmin({ email: "market@example.test", password: "test-password-123" });
+    const { appRouter } = await import(url("server/routers.ts"));
+    const { marketListing } = await import(url("server/market.ts"));
+    const { officialIndex } = await import(url("server/marketIndex.ts"));
+    const admin = appRouter.createCaller({ user: { id: 1, role: "admin" }, req: { headers: {} }, res: {} });
+    const id = "commerce";
+    await admin.apps.change({ id, action: "install", local: true });
+    await admin.apps.change({ id, action: "uninstall" });
+    const [third] = await admin.market.save({ name: "Example", url: "https://example.org/market.json" });
+    const stale = officialIndex(id => ({ name: id + ".fxmod", sha256: "0".repeat(64) }));
+    await marketListing("all", true, async () => Buffer.from(JSON.stringify(stale)));
+    const [official, custom] = await admin.market.list("all");
+    assert.equal(custom.id, third.id);
+    assert.ok(custom.modules.length && custom.modules.every(m => !m.compatible && !m.localFallback));
+    await assert.rejects(admin.apps.change({ id, action: "install", market: custom.modules.find(m => m.id === id).selection }), /与当前构建不匹配/);
+    assert.equal(official.fallback, false);
+    assert.equal(official.modules.length, stale.modules.length);
+    assert.ok(official.modules.every(m => m.compatible && m.localFallback));
+    const market = official.modules.find(m => m.id === id).selection;
+    const download = await admin.market.download({ ...market, kind: "module", id });
+    const offline = await admin.apps.offline(id);
+    assert.equal(download.filename, offline.name);
+    assert.equal(download.data, offline.data);
+    await admin.apps.change({ id, action: "install", market });
+    const restored = await admin.apps.list();
+    assert.deepEqual(restored.enabled, [id]);
+    assert.equal(restored.packages.find(m => m.id === id).origin, "本机离线源");
+    assert.ok(await admin.plans.storeStatus());
+  `);
+});
+
 test("fresh setup can install selected apps and their dependencies during admin creation", () => {
   runSetupFlow(String.raw`
     await caller.createAdmin({
@@ -273,6 +308,11 @@ test("packaged services install and unload on a lite server without compatibilit
       }
       const { getActiveRouter } = await import(pathToFileURL(path.join(dist, "app-runtime.js")).href);
       const ctx = { user: { id: 1, role: "admin" }, req: { headers: {} }, res: {} };
+      const core = await getActiveRouter("auth.me");
+      assert.equal(await core.createCaller({ ...ctx, user: null }).auth.me(), null);
+      assert.equal(await getActiveRouter("auth.me,apps.list"), core);
+      assert.notEqual(await getActiveRouter("auth.me,payment.availableMethods"), core);
+      await assert.rejects(core.createCaller(ctx).system.listAiModels(), { code: "NOT_FOUND" });
       const current = async () => (await getActiveRouter()).createCaller(ctx);
       const initial = await current();
       const { installed, packages } = await initial.apps.list();
@@ -294,6 +334,8 @@ test("packaged services install and unload on a lite server without compatibilit
         const data = fs.readFileSync(path.join("dist/app-compat", pack.name)).toString("base64");
         await initial.apps.change({ id: pack.id, action: "install", data });
         await invoke(pack.id);
+        assert.equal(await getActiveRouter("auth.me,apps.list"), core);
+        assert.equal(await getActiveRouter("auth.me," + paths[pack.id]), await getActiveRouter());
       }
       await assert.rejects(initial.apps.change({ id: "commerce", action: "uninstall" }));
       const previous = await current();

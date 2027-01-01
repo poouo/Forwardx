@@ -1,24 +1,9 @@
-import { isForwardRuleProtocolTcpEnabled, isForwardRuleProtocolUdpEnabled } from "../shared/forwardTypes";
+import { accessLimitSpecs, type AccessLimitSpec } from "./ruleAccessLimits";
 
-export type IPAccessLimitSpec = { userId: number; maxIPs: number; tcpPorts: number[]; udpPorts: number[] };
+export type IPAccessLimitSpec = AccessLimitSpec<"maxIPs">;
 
-// Entry rules only, already expanded/authorized for the requesting Agent.
-// Different IP addresses share one quota across TCP, UDP and all entry ports.
 export function ipAccessLimitSpecs(rules: any[], limitsForUser: (id: number) => { maxIPs?: number }): IPAccessLimitSpec[] {
-  const users = new Map<number, IPAccessLimitSpec>();
-  for (const rule of rules) {
-    const userId = Number(rule.userId), port = Number(rule.sourcePort);
-    if (!Number.isSafeInteger(userId) || userId <= 0 || !Number.isInteger(port) || port < 1 || port > 65535) continue;
-    const maxIPs = Math.max(0, Math.floor(Number(limitsForUser(userId).maxIPs) || 0));
-    if (!maxIPs) continue;
-    const spec = users.get(userId) || { userId, maxIPs, tcpPorts: [], udpPorts: [] };
-    if (isForwardRuleProtocolTcpEnabled(rule.protocol)) spec.tcpPorts.push(port);
-    if (isForwardRuleProtocolUdpEnabled(rule.protocol)) spec.udpPorts.push(port);
-    users.set(userId, spec);
-  }
-  return [...users.values()].sort((a, b) => a.userId - b.userId).map(spec => ({
-    ...spec, tcpPorts: [...new Set(spec.tcpPorts)].sort((a, b) => a - b), udpPorts: [...new Set(spec.udpPorts)].sort((a, b) => a - b),
-  })).filter(spec => spec.tcpPorts.length || spec.udpPorts.length);
+  return accessLimitSpecs(rules, limitsForUser, "maxIPs");
 }
 
 export function ipAccessLimitAction(specs: IPAccessLimitSpec[], supported: boolean) {

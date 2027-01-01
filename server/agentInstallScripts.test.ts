@@ -280,6 +280,7 @@ test("Agent installer preserves package-managed OpenWrt procd services", () => {
   assert.match(manager, /\/etc\/openwrt_release/);
   assert.match(detection, /elif is_openwrt_host; then[\s\S]*echo "procd"/);
   assert.match(service, /elif is_openwrt_host; then[\s\S]*保留 OpenWrt procd 服务定义/);
+  assert.match(service, /uci -q get forwardx\.main\.enabled[\s\S]*1\|yes\) "\/etc\/init\.d\/\$SERVICE_NAME" enable && "\/etc\/init\.d\/\$SERVICE_NAME" enabled/);
   assert.match(uninstall, /opkg status forwardx-agent[\s\S]*opkg remove forwardx-agent/);
 });
 
@@ -337,6 +338,46 @@ test("the Agent upgrade checksum covers the exact installer and keeps existing m
   assert.equal(agentUpgradeInstaller(settings).sha256, sha256);
   assert.match(script, /PRESERVE_MIGRATION_STATE="true"/);
   assert.notEqual(agentUpgradeInstaller({ ...settings, agentPreferPanelInstall: "true" }).sha256, sha256);
+});
+
+test("unattended upgrades use the panel preference and skip package refresh on ready nodes", t => {
+  const bash = ["bash", "C:/Program Files/Git/bin/bash.exe"].find(candidate =>
+    spawnSync(candidate, ["--version"], { timeout: 5000 }).status === 0);
+  if (!bash) { t.skip("Bash unavailable"); return; }
+  const { script } = agentUpgradeInstaller({ agentPreferPanelInstall: "true" });
+  const result = spawnSync(bash, ["-s", "--", "upgrade"], {
+    encoding: "utf8", timeout: 10000,
+    input: `set -eu
+FORWARDX_AGENT_PANEL_FIRST=false
+${scriptSection(script, 'ACTION="', "MIGRATION_FALLBACK_PANEL_URL=")}
+${scriptSection(script, "is_enabled_value() {", "is_musl_system() {")}
+${scriptSection(script, "install_deps() {", "install_realm() {")}
+${scriptSection(script, "download_current_release_binary() {", "download_release_binary() {")}
+${scriptSection(script, "install_runtime() {", "install_go_agent() {")}
+PATH=""
+curl() { :; }
+jq() { :; }
+iptables() { :; }
+od() { :; }
+sha256sum() { :; }
+apt-get() { exit 21; }
+install_deps
+panel_asset_url() { echo panel; }
+download_panel_binary() { calls+=P; return "$panel_rc"; }
+download_github_binary() { calls+=G; }
+install_runtime_from_panel() { download_panel_binary; }
+install_runtime_from_github() { download_github_binary; }
+RUNTIME_BIN=""
+for panel_rc in 0 1; do
+  calls=""
+  download_current_release_binary agent dst label
+  download_current_release_binary fxp dst label
+  install_runtime
+  if [ "$panel_rc" = 0 ]; then test "$calls" = PPP; else test "$calls" = PGPGPG; fi
+done
+`,
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
 });
 
 test("iperf3 is optional and cannot abort Agent installation", () => {

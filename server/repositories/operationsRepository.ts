@@ -1,14 +1,14 @@
 import net from "node:net";
 import { executeRaw, queryRaw, getDatabaseKind } from "../dbRuntime";
 import { quoteIdentifier as q } from "../dbCompat";
-import { getAllSettings } from "./settingsRepository";
+import { getCachedSetting } from "./settingsRepository";
 import { deleteExpiredHistoryRows } from "./historyRetention";
 import { operationsDay, chinaProvince, provinceAliases, OPERATIONS_SOURCE_PAGE_SIZE, type OperationsSourceSort } from "../../shared/operations";
 import { resolveOperationsSourceGeo, SOURCE_GEO_VERSION } from "../operationsSourceGeo";
 import { writeMysqlTrafficCounters } from "../mysqlTrafficCounters";
 
 export async function sourceAnalyticsEnabled() {
-  return (await getAllSettings()).operationsSourceAnalytics === "true";
+  return (await getCachedSetting("operationsSourceAnalytics")) === "true";
 }
 
 // Called inside the traffic report's existing transaction, after report deduplication.

@@ -1,7 +1,7 @@
 package main
 
-// Distinct source-IP admission is local to one Agent/user, shared by all entry
-// ports (TCP and UDP). Conntrack is observed only while limits are configured.
+// Distinct source-IP admission is local to one Agent and shared by the entry
+// ports of an account or rule (TCP and UDP).
 // A persistent, bidirectional flow must pass probation before consuming a slot.
 import (
 	"bufio"
@@ -27,14 +27,26 @@ const ipLimitSnapshotBytes = 8 * 1024 * 1024
 
 type ipAccessLimitSpec struct {
 	UserID   int   `json:"userId"`
+	RuleID   int   `json:"ruleId,omitempty"`
 	MaxIPs   int   `json:"maxIPs"`
 	TCPPorts []int `json:"tcpPorts"`
 	UDPPorts []int `json:"udpPorts"`
 }
 
+// Positive keys preserve existing account set names. Negative keys identify
+// rule sets even when the user and rule have the same numeric ID.
+func (spec ipAccessLimitSpec) scope() int {
+	if spec.RuleID > 0 {
+		return -spec.RuleID
+	}
+	return spec.UserID
+}
+
+type ipLimitScopes struct{ account, rule int }
+
 type ipLimitFlow struct {
 	key, ip, protocol string
-	user              int
+	scopes            ipLimitScopes
 	in, out           uint64
 	business          bool
 }
@@ -52,61 +64,41 @@ type ipLimitPolicy struct {
 	Full bool
 }
 type ipLimitState struct {
-	flows map[string]ipLimitObservation
-	users map[int]*ipLimitAdmission
+	flows  map[string]ipLimitObservation
+	scopes map[int]*ipLimitAdmission
 }
 
 func normalizeIPAccessLimits(specs []ipAccessLimitSpec) ([]ipAccessLimitSpec, error) {
-	if len(specs) > 5000 {
-		return nil, fmt.Errorf("too many IP-limit users")
-	}
-	result := make([]ipAccessLimitSpec, 0, len(specs))
-	users := map[int]bool{}
-	owners := map[string]int{}
+	index := newAccessLimitIndex()
+	out := make([]ipAccessLimitSpec, 0, len(specs))
 	for _, spec := range specs {
-		if spec.UserID <= 0 || users[spec.UserID] || spec.MaxIPs < 0 || spec.MaxIPs > 100000 {
-			return nil, fmt.Errorf("invalid IP limit user=%d", spec.UserID)
+		if err := index.register(spec.UserID, spec.RuleID, spec.MaxIPs); err != nil {
+			return nil, err
 		}
-		users[spec.UserID] = true
+		if spec.MaxIPs > 100000 {
+			return nil, fmt.Errorf("invalid MaxIPs user=%d rule=%d", spec.UserID, spec.RuleID)
+		}
 		if spec.MaxIPs == 0 {
 			continue
 		}
-		normalize := func(ports []int, protocol string) ([]int, error) {
-			unique := map[int]bool{}
-			for _, port := range ports {
-				key := protocol + ":" + strconv.Itoa(port)
-				if port < 1 || port > 65535 || (owners[key] != 0 && owners[key] != spec.UserID) {
-					return nil, fmt.Errorf("invalid or overlapping IP-limit port=%s", key)
-				}
-				owners[key], unique[port] = spec.UserID, true
-			}
-			out := make([]int, 0, len(unique))
-			for port := range unique {
-				out = append(out, port)
-			}
-			sort.Ints(out)
-			return out, nil
-		}
-		var err error
-		if spec.TCPPorts, err = normalize(spec.TCPPorts, "tcp"); err != nil {
-			return nil, err
-		}
-		if spec.UDPPorts, err = normalize(spec.UDPPorts, "udp"); err != nil {
+		if err := index.normalizePorts(spec.UserID, spec.RuleID, &spec.TCPPorts, &spec.UDPPorts); err != nil {
 			return nil, err
 		}
 		if len(spec.TCPPorts)+len(spec.UDPPorts) > 0 {
-			result = append(result, spec)
+			out = append(out, spec)
 		}
 	}
-	sort.Slice(result, func(i, j int) bool { return result[i].UserID < result[j].UserID })
-	return result, nil
+	sort.Slice(out, func(i, j int) bool {
+		return accessLimitLess(out[i].UserID, out[i].RuleID, out[j].UserID, out[j].RuleID)
+	})
+	return out, nil
 }
 
 func (s *ipLimitState) configure(specs []ipAccessLimitSpec) {
-	users := map[int]*ipLimitAdmission{}
+	scopes := map[int]*ipLimitAdmission{}
 	for _, spec := range specs {
-		state := s.users[spec.UserID]
-		if state == nil {
+		state := s.scopes[spec.scope()]
+		if state == nil || state.spec.UserID != spec.UserID {
 			state = &ipLimitAdmission{ips: map[string]time.Time{}}
 		}
 		state.spec = spec
@@ -127,22 +119,53 @@ func (s *ipLimitState) configure(specs []ipAccessLimitSpec) {
 				delete(state.ips, ip)
 			}
 		}
-		users[spec.UserID] = state
+		scopes[spec.scope()] = state
 	}
-	s.users = users
+	s.scopes = scopes
+}
+
+// Check both quotas before reserving either slot. A client rejected on a
+// full rule must not consume an account slot needed by another rule.
+type ipLimitAdmissions [2]*ipLimitAdmission
+
+func (pair ipLimitAdmissions) available(ip string) (allowed, admitted bool) {
+	admitted = true
+	for _, state := range pair {
+		if state == nil {
+			continue
+		}
+		if _, exists := state.ips[ip]; !exists {
+			if len(state.ips) >= state.spec.MaxIPs {
+				return false, false
+			}
+			admitted = false
+		}
+	}
+	return true, admitted
+}
+
+func (pair ipLimitAdmissions) touch(ip string, now time.Time, admit bool) {
+	for _, state := range pair {
+		if state == nil {
+			continue
+		}
+		if _, exists := state.ips[ip]; admit || exists {
+			state.ips[ip] = now
+		}
+	}
 }
 
 func (s *ipLimitState) observe(flows []ipLimitFlow, now time.Time) []ipLimitPolicy {
 	next := make(map[string]ipLimitObservation, len(flows))
 	type candidate struct {
-		user  int
+		pair  ipLimitAdmissions
 		ip    string
 		first time.Time
 	}
 	candidates := []candidate{}
 	for _, flow := range flows {
-		user := s.users[flow.user]
-		if user == nil {
+		pair := ipLimitAdmissions{s.scopes[flow.scopes.account], s.scopes[flow.scopes.rule]}
+		if pair[0] == nil && pair[1] == nil {
 			continue
 		}
 		observation, found := s.flows[flow.key]
@@ -155,14 +178,19 @@ func (s *ipLimitState) observe(flows []ipLimitFlow, now time.Time) []ipLimitPoli
 		observation.in, observation.out = flow.in, flow.out
 		next[flow.key] = observation
 		active := flow.protocol == "tcp" || now.Sub(observation.activity) <= ipLimitUDPIdle
-		if _, admitted := user.ips[flow.ip]; admitted && active {
-			user.ips[flow.ip] = now
-		} else if active && flow.business && now.Sub(observation.first) >= ipLimitProbation && (flow.protocol == "tcp" || observation.activity.Equal(now)) {
-			candidates = append(candidates, candidate{flow.user, flow.ip, observation.first})
+		if !active {
+			continue
+		}
+		allowed, admitted := pair.available(flow.ip)
+		if allowed {
+			pair.touch(flow.ip, now, false)
+		}
+		if !admitted && flow.business && now.Sub(observation.first) >= ipLimitProbation && (flow.protocol == "tcp" || observation.activity.Equal(now)) {
+			candidates = append(candidates, candidate{pair, flow.ip, observation.first})
 		}
 	}
 	s.flows = next // Short-lived scans disappear, never accumulating over time.
-	for _, user := range s.users {
+	for _, user := range s.scopes {
 		for ip, last := range user.ips {
 			if now.Sub(last) >= ipLimitReleaseGrace {
 				delete(user.ips, ip)
@@ -176,17 +204,16 @@ func (s *ipLimitState) observe(flows []ipLimitFlow, now time.Time) []ipLimitPoli
 		return candidates[i].first.Before(candidates[j].first)
 	})
 	for _, candidate := range candidates {
-		user := s.users[candidate.user]
-		if _, exists := user.ips[candidate.ip]; !exists && len(user.ips) < user.spec.MaxIPs {
-			user.ips[candidate.ip] = now
+		if allowed, _ := candidate.pair.available(candidate.ip); allowed {
+			candidate.pair.touch(candidate.ip, now, true)
 		}
 	}
 	return s.policies()
 }
 
 func (s *ipLimitState) policies() []ipLimitPolicy {
-	out := make([]ipLimitPolicy, 0, len(s.users))
-	for _, user := range s.users {
+	out := make([]ipLimitPolicy, 0, len(s.scopes))
+	for _, user := range s.scopes {
 		policy := ipLimitPolicy{Spec: user.spec, Full: len(user.ips) >= user.spec.MaxIPs}
 		for ip := range user.ips {
 			policy.IPs = append(policy.IPs, ip)
@@ -194,18 +221,30 @@ func (s *ipLimitState) policies() []ipLimitPolicy {
 		sort.Strings(policy.IPs)
 		out = append(out, policy)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Spec.UserID < out[j].Spec.UserID })
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i].Spec, out[j].Spec
+		return accessLimitLess(a.UserID, a.RuleID, b.UserID, b.RuleID)
+	})
 	return out
 }
 
 func scanIPLimitFlows(reader io.Reader, specs []ipAccessLimitSpec, local map[string]bool) ([]ipLimitFlow, error) {
-	owners := map[string]int{}
+	owners := map[string]ipLimitScopes{}
+	add := func(key string, spec ipAccessLimitSpec) {
+		scopes := owners[key]
+		if spec.RuleID > 0 {
+			scopes.rule = spec.scope()
+		} else {
+			scopes.account = spec.scope()
+		}
+		owners[key] = scopes
+	}
 	for _, spec := range specs {
 		for _, port := range spec.TCPPorts {
-			owners["tcp:"+strconv.Itoa(port)] = spec.UserID
+			add("tcp:"+strconv.Itoa(port), spec)
 		}
 		for _, port := range spec.UDPPorts {
-			owners["udp:"+strconv.Itoa(port)] = spec.UserID
+			add("udp:"+strconv.Itoa(port), spec)
 		}
 	}
 	bounded := &io.LimitedReader{R: reader, N: ipLimitSnapshotBytes}
@@ -217,8 +256,8 @@ func scanIPLimitFlows(reader io.Reader, specs []ipAccessLimitSpec, local map[str
 		line := scanner.Text()
 		protocol, src, dst, sport, port, ok := conntrackOriginalTuple(line)
 		src, dst = normalizedSourceIP(src), normalizedSourceIP(dst)
-		user := owners[protocol+":"+port]
-		if !ok || user == 0 || src == "" || !local[dst] || strings.Contains(line, "[UNREPLIED]") {
+		scopes, tracked := owners[protocol+":"+port]
+		if !ok || !tracked || src == "" || !local[dst] || strings.Contains(line, "[UNREPLIED]") {
 			continue
 		}
 		if protocol == "tcp" && !strings.Contains(line, " ESTABLISHED ") {
@@ -235,7 +274,7 @@ func scanIPLimitFlows(reader io.Reader, specs []ipAccessLimitSpec, local map[str
 		if !counter.accounting {
 			return nil, fmt.Errorf("IP limit requires conntrack byte accounting (net.netfilter.nf_conntrack_acct=1); existing flows may need reconnecting")
 		}
-		key := strconv.Itoa(user) + "|" + protocol + "|" + src + "|" + dst + "|" + sport + "|" + port
+		key := strconv.Itoa(scopes.account) + "|" + strconv.Itoa(scopes.rule) + "|" + protocol + "|" + src + "|" + dst + "|" + sport + "|" + port
 		if seen[key] {
 			continue
 		}
@@ -246,7 +285,7 @@ func scanIPLimitFlows(reader io.Reader, specs []ipAccessLimitSpec, local map[str
 		// Require reply traffic and more than a bare TCP handshake. This is a
 		// traffic heuristic, not application authentication or scan detection.
 		business := counter.in > 0 && counter.out > 0 && counter.in+counter.out >= 512
-		flows = append(flows, ipLimitFlow{key, src, protocol, user, counter.in, counter.out, business})
+		flows = append(flows, ipLimitFlow{key, src, protocol, scopes, counter.in, counter.out, business})
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err
@@ -314,9 +353,9 @@ func ipLimitRules(policies []ipLimitPolicy, ipv6 bool) (string, map[string][][]s
 	}
 	dispatch := portLimitChain("FWX_ID_", shapes)
 	for _, policy := range policies {
-		counter := portLimitChain("FWX_IU_", []any{policy.Spec.UserID, policy.Full})
+		counter := portLimitChain("FWX_IU_", []any{policy.Spec.scope(), policy.Full})
 		if policy.Full {
-			rules[counter] = [][]string{{"-m", "set", "--match-set", ipLimitSetName(policy.Spec.UserID, ipv6), "src", "-j", "RETURN"}, {"-j", "DROP"}}
+			rules[counter] = [][]string{{"-m", "set", "--match-set", ipLimitSetName(policy.Spec.scope(), ipv6), "src", "-j", "RETURN"}, {"-j", "DROP"}}
 		} else {
 			rules[counter] = [][]string{{"-j", "RETURN"}}
 		}
@@ -383,7 +422,7 @@ func syncIPLimitFirewallWith(fw portLimitFirewall, policies []ipLimitPolicy, che
 			continue
 		}
 		for _, policy := range policies {
-			name := ipLimitSetName(policy.Spec.UserID, ipv6)
+			name := ipLimitSetName(policy.Spec.scope(), ipv6)
 			if checkOnly {
 				saved, err := runIPSet("", "save", name)
 				if err != nil {
@@ -445,8 +484,8 @@ func syncIPLimitFirewallWith(fw portLimitFirewall, policies []ipLimitPolicy, che
 		}
 		keep := map[string]bool{}
 		for _, policy := range policies {
-			keep[ipLimitSetName(policy.Spec.UserID, false)] = true
-			keep[ipLimitSetName(policy.Spec.UserID, true)] = true
+			keep[ipLimitSetName(policy.Spec.scope(), false)] = true
+			keep[ipLimitSetName(policy.Spec.scope(), true)] = true
 		}
 		for _, name := range strings.Fields(names) {
 			base := strings.TrimSuffix(name, "_T")
@@ -539,13 +578,13 @@ func configureIPAccessLimits(specs []ipAccessLimitSpec, checkOnly bool) error {
 			return err
 		}
 	}
-	state := ipLimitState{flows: c.state.flows, users: map[int]*ipLimitAdmission{}}
-	for user, admission := range c.state.users {
+	state := ipLimitState{flows: c.state.flows, scopes: map[int]*ipLimitAdmission{}}
+	for user, admission := range c.state.scopes {
 		copyAdmission := &ipLimitAdmission{spec: admission.spec, ips: map[string]time.Time{}}
 		for ip, last := range admission.ips {
 			copyAdmission.ips[ip] = last
 		}
-		state.users[user] = copyAdmission
+		state.scopes[user] = copyAdmission
 	}
 	state.configure(normalized)
 	// With no configured restriction, lack of netfilter permissions must not

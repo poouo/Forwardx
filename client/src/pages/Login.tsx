@@ -1179,7 +1179,7 @@ export default function Login() {
                   {themeCopy(themeLogin?.loginLink, translateText("已有账号？返回登录"))}
                 </button>
               </div>
-              <p className="text-xs text-muted-foreground text-center">{themeCopy(themeLogin?.registrationNote, translateText("注册后需要管理员授权才能使用转发功能"))}</p>
+              <p className="text-xs text-muted-foreground text-center">{themeCopy(themeLogin?.registrationNote, translateText("注册后默认开启转发权限，可用资源以实际授权为准。"))}</p>
             </form>
           )}
           </motion.div>

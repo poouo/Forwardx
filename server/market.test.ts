@@ -3,7 +3,7 @@ import test from "node:test";
 import { appIds } from "../shared/panelApps";
 import { APP_VERSION } from "../shared/versions";
 import { officialIndex, officialSource, parseMarketIndex } from "./marketIndex";
-import { readMarket } from "./market";
+import { modulePackageSource, readMarket } from "./market";
 
 const third = { id: "example", name: "Test", url: "https://example.org/releases/market.json" };
 const data = {
@@ -37,6 +37,18 @@ test("release catalog resolves to pinned GitHub assets for every module", () => 
   for (const entry of [...index.themes, ...index.modules]) {
     assert.ok(entry.url.startsWith("https://github.com/poouo/Forwardx/releases/download/v" + APP_VERSION + "/"));
   }
+});
+
+test("only the official market can restore packages from the current build", () => {
+  const hash = "a".repeat(64);
+  const other = "b".repeat(64);
+  assert.equal(modulePackageSource("official", other, hash, true, false), "local");
+  assert.equal(modulePackageSource("official", other, hash, false, false), "incompatible");
+  assert.equal(modulePackageSource(third.id, other, hash, true, false), "incompatible");
+  assert.equal(modulePackageSource("official", hash, hash, true, false), "market");
+  assert.equal(modulePackageSource("official", hash, hash, true, true), "local");
+  assert.equal(modulePackageSource("official", hash, hash, false, true), "market");
+  assert.equal(modulePackageSource(third.id, undefined, hash, true, false), "market");
 });
 
 test("duplicate entries, reserved IDs, unsupported module IDs and unsafe package URLs are rejected", () => {

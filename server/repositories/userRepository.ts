@@ -385,6 +385,7 @@ export async function consumeTelegramLoginCode(code: string) {
 export async function createUser(data: { username: string; password: string; name?: string; email?: string; emailVerified?: boolean; emailVerifiedAt?: Date | null; role?: "user" | "admin"; canAddRules?: boolean }) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
+  const canAddRules = data.canAddRules ?? false;
   return insertAndGetId("users", {
     username: data.username,
     password: hashPassword(data.password),
@@ -395,29 +396,17 @@ export async function createUser(data: { username: string; password: string; nam
     avatar: randomBuiltinAvatarValue(),
     role: data.role ?? "user",
     accountEnabled: true,
-    canAddRules: data.canAddRules ?? false,
+    // 权限校验会从基础授权和有效订阅重新计算，创建时需同步保存基础授权。
+    canAddRules,
+    allowForwardXTunnel: canAddRules,
+    manualCanAddRules: canAddRules,
+    manualAllowForwardXTunnel: canAddRules,
   });
 }
 
-/** 用户自行注册。新账户默认开放转发权限，管理员仍可随时手动暂停。 */
+/** 邮箱和 Google 首次注册统一创建普通用户，默认开放转发权限。 */
 export async function registerUser(data: { username: string; password: string; name?: string; email?: string; emailVerified?: boolean; emailVerifiedAt?: Date | null }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return insertAndGetId("users", {
-    username: data.username,
-    password: hashPassword(data.password),
-    name: data.name ?? data.username,
-    email: data.email ?? null,
-    emailVerified: data.emailVerified ?? false,
-    emailVerifiedAt: data.emailVerifiedAt ?? null,
-    avatar: randomBuiltinAvatarValue(),
-    role: "user",
-    accountEnabled: true,
-    canAddRules: true,
-    allowForwardXTunnel: true,
-    manualCanAddRules: true,
-    manualAllowForwardXTunnel: true,
-  });
+  return createUser({ ...data, role: "user", canAddRules: true });
 }
 
 export async function resetUserPassword(userId: number, newPassword: string) {

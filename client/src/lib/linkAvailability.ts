@@ -357,7 +357,10 @@ export function buildLinkAvailabilityIndex(input: {
       const entryGroupId = Number(group?.entryGroupId || 0);
       const entryGroup = entryGroupId > 0 ? groupById.get(entryGroupId) : null;
       const minMembers = entryGroupId > 0 ? 1 : 2;
-      const configurationValid = members.length >= minMembers
+      const exits = members.filter((m: any) => m.isChainExit);
+      const exitGroup = groupById.get(Number(group.exitGroupId || 0));
+      const configurationValid = members.length - Math.max(0, exits.length - 1) >= minMembers
+        && (!group.exitGroupId || (exits.length > 0 && !!exitGroup && exitGroup.isEnabled !== false && normalizeGroupMode(exitGroup) === "exit"))
         && memberNodes.size === members.length
         && (entryGroupId <= 0 || !!entryGroup)
         && (!entryGroup || (
@@ -366,6 +369,9 @@ export function buildLinkAvailabilityIndex(input: {
           && !!String(entryGroup.domain || "").trim()
         ));
       const alternatives: AlternativeNodeSet[] = [];
+      if (exits.length) {
+        alternatives.push({ label: translateText("出口组"), nodes: exits.map((m: any) => hostNode(Number(m.hostId))) });
+      }
       if (entryGroup) {
         alternatives.push({
           label: translateText("入口组"),
@@ -383,7 +389,7 @@ export function buildLinkAvailabilityIndex(input: {
             : translateText("转发链至少需要两个链路成员"),
         probe: group,
         hostsLoaded,
-        requiredNodes: Array.from(memberNodes.values()),
+        requiredNodes: members.filter((m: any) => !m.isChainExit).map((m: any) => memberNodes.get(Number(m.id))!),
         alternativeNodeSets: alternatives,
       }, now);
     } else if (mode === "port") {

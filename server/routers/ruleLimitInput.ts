@@ -1,8 +1,12 @@
 import { z } from "zod";
+import { lacksRuleAccessSupport } from "../ruleAccessLimits";
+import { hasRuleAccessLimits, RULE_MAX_CONNECTIONS, RULE_MAX_IPS } from "../../shared/ruleLimits";
 import * as db from "../db";
 import { supportsRuntimeSync } from "../agentRouteUtils";
 
 export const ruleLimitInputShape = {
+  maxConnections: z.number().int().min(0).max(RULE_MAX_CONNECTIONS).optional(),
+  maxIPs: z.number().int().min(0).max(RULE_MAX_IPS).optional(),
   rateLimitMbps: z.number().int().min(0).max(1_000_000).optional(),
   trafficLimit: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   trafficMode: z.enum(["outbound", "both", "max"]).optional(),
@@ -25,8 +29,10 @@ export function validateRuleLimitInput(role: string, input: Record<string, any>,
   }
 }
 
-export async function validateRuleRateLimitTargets(rule: Record<string, any>) {
-  if (!(Number(rule.rateLimitMbps) > 0)) return;
+export async function validateRuleLimitTargets(rule: Record<string, any>) {
+  const accessLimited = hasRuleAccessLimits(rule);
+  const rateLimited = Number(rule.rateLimitMbps) > 0;
+  if (!accessLimited && !rateLimited) return;
   let hostIds: number[] = [];
   if (rule.forwardGroupId) hostIds = await db.getForwardGroupRuleEntryHostIds(Number(rule.forwardGroupId));
   else if (rule.tunnelId) {
@@ -35,6 +41,10 @@ export async function validateRuleRateLimitTargets(rule: Record<string, any>) {
     else if (tunnel) hostIds = [Number(tunnel.entryHostId)];
   } else if (rule.hostId) hostIds = [Number(rule.hostId)];
   for (const id of new Set(hostIds)) {
+    if (accessLimited && lacksRuleAccessSupport(id)) {
+      throw new Error("单条规则的连接数和 IP 限制需要升级入口 Agent，请先升级 Agent");
+    }
+    if (!rateLimited) continue;
     const host = await db.getHostById(id);
     if (!supportsRuntimeSync(host?.agentVersion)) throw new Error("单条规则限速需要入口 Agent 2.2.187 或以上，请先升级 Agent");
   }

@@ -180,6 +180,8 @@ jobs:
   docker-image:
     needs: release-panel
     uses: ./.github/workflows/docker-image.yml
+    with:
+      panel_artifact: forwardx-panel-bundle
     permissions:
       contents: read
       packages: write

@@ -201,13 +201,8 @@ func managedPortCleanupCmdsWithNginx(port string, cleanupNginx bool) []string {
 	inMarker := "fwx-stat-" + port + ":in"
 	outMarker := "fwx-stat-" + port + ":out"
 	cmds := append(managedListenerCleanupCmds(port),
-		managedServiceCleanupShell("forwardx-socat-"+port),
-		managedServiceCleanupShell("forwardx-socat-tcp-"+port),
-		managedServiceCleanupShell("forwardx-socat-udp-"+port),
-		managedServiceCleanupShell("forwardx-realm-"+port),
-		managedServiceCleanupShell("forwardx-realm-tcp-"+port),
-		managedServiceCleanupShell("forwardx-realm-udp-"+port),
-		managedServiceCleanupShell("forwardx-realm-both-"+port),
+		managedServiceCleanupShell("forwardx-socat-"+port, "forwardx-socat-tcp-"+port, "forwardx-socat-udp-"+port,
+			"forwardx-realm-"+port, "forwardx-realm-tcp-"+port, "forwardx-realm-udp-"+port, "forwardx-realm-both-"+port),
 		"rm -f /etc/forwardx/realm/forwardx-realm-"+port+".toml /etc/forwardx/realm/forwardx-realm-"+port+".toml.sha256 /etc/forwardx/realm/forwardx-realm-tcp-"+port+".toml /etc/forwardx/realm/forwardx-realm-tcp-"+port+".toml.sha256 /etc/forwardx/realm/forwardx-realm-udp-"+port+".toml /etc/forwardx/realm/forwardx-realm-udp-"+port+".toml.sha256 /etc/forwardx/realm/forwardx-realm-both-"+port+".toml /etc/forwardx/realm/forwardx-realm-both-"+port+".toml.sha256 2>/dev/null || true",
 	)
 	if cleanupNginx {

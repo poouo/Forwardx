@@ -1,4 +1,7 @@
 import { t, getFormatLocale } from "@/i18n";
+import { Browser } from "@capacitor/browser";
+import { mobileAuth } from "@/lib/mobileAuth";
+import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Download, LockKeyhole } from "lucide-react";
@@ -79,7 +82,18 @@ function renderTicketText(content: string) {
     const closeParens = link.match(/\)/g)?.length ?? 0;
     if (closeParens > openParens) link = link.replace(new RegExp(`\\){1,${closeParens - openParens}}$`), "");
     const url = URL.canParse(link) ? new URL(link) : null;
-    if (!url || url.username || url.password) return part;
+    if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password) return part;
+    // Never hand untrusted destinations to the native bridge's WebView.
+    if (mobileAuth.isNative) {
+      const host = url.hostname.toLowerCase().replace(/\.$/, "");
+      if (!host || host === "localhost" || host.endsWith(".localhost") || host === "[::1]" ||
+          /^127\./.test(host) || host === "0.0.0.0" || url.origin === window.location.origin) return part;
+      return <span key={index}>
+        <button type="button" className="inline break-all text-left font-medium text-primary underline underline-offset-2"
+          onClick={() => void Browser.open({ url: url.href }).catch(() => toast.error(t("无法打开链接")))}>{link}</button>
+        {part.slice(link.length)}
+      </span>;
+    }
     return <span key={index}>
       <a className="font-medium text-primary underline underline-offset-2" href={url.href} target="_blank" rel="noopener noreferrer">{link}</a>
       {part.slice(link.length)}

@@ -8,5 +8,8 @@ export const PAYPAL_CURRENCIES = [
 export type PayPalCurrency = (typeof PAYPAL_CURRENCIES)[number];
 
 export function paymentMethodSupportsCurrency(method: { value: PaymentType; currency?: string }, currency = "CNY") {
-  return method.value !== "paypal" || currency.toUpperCase() === "CNY" || method.currency === currency.toUpperCase();
+  const source = currency.trim().toUpperCase();
+  if (method.value === "paypal") return source === "CNY" || method.currency?.toUpperCase() === source;
+  if (method.value === "stripe") return source === (method.currency || "CNY").trim().toUpperCase();
+  return source === "CNY";
 }

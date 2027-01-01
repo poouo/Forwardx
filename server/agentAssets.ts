@@ -162,12 +162,17 @@ async function downloadAgentAssetToCache(version: string, asset: string) {
   const normalized = normalizeVersion(version);
   if (!isSemver(normalized) || !AGENT_ASSET_NAME_SET.has(asset)) return null;
 
+  // All nodes requesting this asset share one download. Bound the lifetime of
+  // both the network request and its shared promise, including a stalled body.
+  const signal = AbortSignal.timeout(120_000);
   for (const releaseVersion of getAgentAssetReleaseCandidates(normalized)) {
+    if (signal.aborted) break;
     const cachePath = agentAssetCachePath(releaseVersion, asset);
     await fsp.mkdir(path.dirname(cachePath), { recursive: true });
     const tmpPath = `${cachePath}.tmp-${process.pid}-${Date.now()}`;
     try {
       const res = await fetch(githubAssetUrl(releaseVersion, asset), {
+        signal,
         cache: "no-store",
         redirect: "follow",
         headers: {
@@ -177,12 +182,14 @@ async function downloadAgentAssetToCache(version: string, asset: string) {
         },
       });
       if (!res.ok || !res.body) {
+        await res.body?.cancel();
         console.warn(`[AgentAssets] Release asset unavailable ${asset} v${releaseVersion}: ${res.status} ${res.statusText}`);
         continue;
       }
 
       const contentLength = Number(res.headers.get("content-length") || 0);
       if (contentLength > MAX_AGENT_ASSET_BYTES) {
+        await res.body.cancel();
         console.warn(`[AgentAssets] Release asset too large ${asset} v${releaseVersion}: ${contentLength}`);
         continue;
       }

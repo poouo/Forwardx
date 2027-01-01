@@ -128,7 +128,7 @@ const (
 	fxpHalfCloseLinger  = 30 * time.Second
 	fxpUDPIdleTimeout   = 5 * time.Minute
 	fxpMasterContext    = "forwardx-fxp-v2 master"
-	fxpRuntimeVersion   = "2.2.126"
+	fxpRuntimeVersion   = "2.2.127"
 	fxpFallbackRetry    = 5 * time.Second
 	fxpFallbackRetryMax = time.Minute
 	fxpFallbackDial     = 3 * time.Second
@@ -164,6 +164,8 @@ type listenerConnGates struct {
 }
 
 type exitEndpointSelector struct {
+	paths       []*udpPathHealth
+	udpCarrier  bool
 	streamPorts udpStreamPorts
 
 	endpoints  []exitEndpoint
@@ -274,7 +276,22 @@ func (s *exitEndpointSelector) pickEndpoint(excluded map[int]bool, healthyOnly b
 		return exitEndpoint{}, -1, false
 	}
 	now := time.Now()
+	usePaths := s.udpCarrier || len(selectionKeys) > 1 && selectionKeys[1] == "udp"
+	// Older peers ignore path probes. If no path answers, retain normal
+	// endpoint selection and recovery instead of disabling the tunnel.
+	hasLivePath := false
+	if usePaths {
+		for i, p := range s.paths {
+			if !excluded[i] && !p.down.Load() {
+				hasLivePath = true
+				break
+			}
+		}
+	}
 	eligible := func(index int) bool {
+		if hasLivePath && s.paths[index].down.Load() {
+			return false
+		}
 		if healthyOnly {
 			return s.healthy[index]
 		}
@@ -902,6 +919,7 @@ type entryRuntime struct {
 	cfg       config
 	servers   []entryServer
 	sessionWG sync.WaitGroup
+	stopPaths func()
 	clients   *sync.Map // TCP sessions shared across edits of this rule
 	closeOnce sync.Once
 	closed    atomic.Bool
@@ -964,6 +982,9 @@ func prepareEntryRuntimeWithReversePool(cfg config, reversePool *reversePeerPool
 			close: udpConn.Close,
 		})
 	}
+	if reversePool == nil {
+		runtime.stopPaths = selector.watchUDPPaths(cfg)
+	}
 	return runtime, nil
 }
 
@@ -973,6 +994,9 @@ func (runtime *entryRuntime) close() {
 	}
 	runtime.closeOnce.Do(func() {
 		runtime.closed.Store(true)
+		if runtime.stopPaths != nil {
+			runtime.stopPaths()
+		}
 		for _, server := range runtime.servers {
 			_ = server.close()
 		}
@@ -1134,61 +1158,94 @@ func (p *reversePeer) close() {
 	}
 }
 
+// The exit keeps a registered stream open until an actual client arrives.
+// Watch for a disconnected exit while the peer is idle. Replay the first
+// byte to the normal frame decoder when the peer has been assigned.
+type reversePendingConn struct {
+	net.Conn
+	ready chan struct{}
+	first [1]byte
+	n     int
+	err   error
+}
+
+func (c *reversePendingConn) Read(b []byte) (int, error) {
+	if c.ready != nil {
+		<-c.ready
+		if len(b) == 0 {
+			return 0, nil
+		}
+		c.ready = nil
+		return copy(b, c.first[:c.n]), c.err
+	}
+	return c.Conn.Read(b)
+}
+
 type reversePeerPool struct {
-	available chan *reversePeer
-	done      chan struct{}
-	mu        sync.Mutex
-	peers     map[*reversePeer]struct{}
+	done     chan struct{}
+	mu       sync.Mutex
+	changed  chan struct{}
+	capacity int
+	peers    map[*reversePeer]struct{}
 }
 
 func newReversePeerPool(capacity int) *reversePeerPool {
 	if capacity <= 0 {
 		capacity = 128
 	}
-	return &reversePeerPool{available: make(chan *reversePeer, capacity), done: make(chan struct{}), peers: make(map[*reversePeer]struct{})}
+	return &reversePeerPool{capacity: capacity, changed: make(chan struct{}), done: make(chan struct{}), peers: make(map[*reversePeer]struct{})}
 }
 
 func (p *reversePeerPool) add(peer *reversePeer) bool {
-	if p == nil || peer == nil {
-		return false
-	}
 	p.mu.Lock()
-	select {
-	case <-p.done:
-		p.mu.Unlock()
+	defer p.mu.Unlock()
+	if p.peers == nil || len(p.peers) >= p.capacity {
 		return false
-	default:
 	}
+	pending := &reversePendingConn{Conn: peer.sec.conn, ready: make(chan struct{})}
+	peer.sec.conn = pending
 	p.peers[peer] = struct{}{}
-	p.mu.Unlock()
-	select {
-	case p.available <- peer:
-		return true
-	default:
+	go func() {
+		pending.n, pending.err = pending.Conn.Read(pending.first[:])
+		// An exit cannot send business data before it has received a hello.
 		p.mu.Lock()
+		_, idle := p.peers[peer]
 		delete(p.peers, peer)
 		p.mu.Unlock()
-		peer.close()
-		return false
-	}
+		close(pending.ready)
+		if idle {
+			peer.close()
+		}
+	}()
+	close(p.changed)
+	p.changed = make(chan struct{})
+	return true
 }
 
 func (p *reversePeerPool) acquire(done <-chan struct{}) (*reversePeer, error) {
 	if p == nil {
 		return nil, errors.New("reverse peer pool unavailable")
 	}
-	select {
-	case peer := <-p.available:
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	for {
 		p.mu.Lock()
-		delete(p.peers, peer)
+		for peer := range p.peers {
+			delete(p.peers, peer)
+			p.mu.Unlock()
+			return peer, nil
+		}
+		changed := p.changed
 		p.mu.Unlock()
-		return peer, nil
-	case <-p.done:
-		return nil, net.ErrClosed
-	case <-done:
-		return nil, net.ErrClosed
-	case <-time.After(5 * time.Second):
-		return nil, errors.New("reverse private Agent is not connected")
+		select {
+		case <-changed:
+		case <-p.done:
+			return nil, net.ErrClosed
+		case <-done:
+			return nil, net.ErrClosed
+		case <-timeout.C:
+			return nil, errors.New("reverse private Agent is not connected")
+		}
 	}
 }
 
@@ -1196,20 +1253,14 @@ func (p *reversePeerPool) close() {
 	if p == nil {
 		return
 	}
-	select {
-	case <-p.done:
-		return
-	default:
+	p.mu.Lock()
+	peers := p.peers
+	if peers != nil {
+		p.peers = nil
 		close(p.done)
 	}
-	p.mu.Lock()
-	peers := make([]*reversePeer, 0, len(p.peers))
-	for peer := range p.peers {
-		peers = append(peers, peer)
-	}
-	p.peers = make(map[*reversePeer]struct{})
 	p.mu.Unlock()
-	for _, peer := range peers {
+	for peer := range peers {
 		peer.close()
 	}
 }
@@ -1273,6 +1324,9 @@ func runReverseEntryGroup(done <-chan struct{}, cfg config) error {
 	}
 	defer ln.Close()
 	defer pool.close()
+	if os.Getenv("FORWARDX_REVERSE_PROBE") == "1" {
+		go serveReverseProbes(pool, cfg)
+	}
 	controlErr := make(chan error, 1)
 	go func() { controlErr <- acceptReverseControl(ln, cfg, pool) }()
 	runtimes := make([]*entryRuntime, 0, len(cfg.Entries))
@@ -1505,6 +1559,7 @@ func runReverseExit(done <-chan struct{}, cfg config) error {
 	if host == "" || port <= 0 || cfg.Key == "" {
 		return errors.New("reverse exit requires reverseConnectHost, reverseConnectPort, and key")
 	}
+	active := make(chan struct{}, fxpListenerMaxConnections)
 	delay := time.Second
 	for {
 		select {
@@ -1524,53 +1579,97 @@ func runReverseExit(done <-chan struct{}, cfg config) error {
 			}
 			continue
 		}
-		delay = time.Second
 		register, _ := json.Marshal(helloFrame{Network: "reverse-register", TunnelID: cfg.TunnelID, RuleID: 0})
 		if err := writeSecureHello(sec, register); err != nil {
 			_ = conn.Close()
 			continue
 		}
-		frame, err := readSecureHello(sec)
-		if err == nil {
-			var hello helloFrame
-			if json.Unmarshal(frame, &hello) == nil && hello.TunnelID == cfg.TunnelID {
-				// Reverse business requests are authorized by the exit-side rule
-				// table. Never trust a target supplied by the public entry Agent.
-				allowed := false
-				for _, rule := range cfg.Entries {
-					if rule.RuleID != hello.RuleID || rule.TargetIP == "" || rule.TargetPort <= 0 {
-						continue
-					}
-					proto := strings.ToLower(strings.TrimSpace(rule.Protocol))
-					network := strings.ToLower(strings.TrimSpace(hello.Network))
-					if proto != "both" && proto != network {
-						continue
-					}
-					hello.TargetIP = rule.TargetIP
-					hello.TargetPort = rule.TargetPort
-					allowed = true
-					break
-				}
-				// Older single-rule reverse specs may still provide a fixed target.
-				if len(cfg.Entries) == 0 && cfg.TargetIP != "" && cfg.TargetPort > 0 {
-					hello.TargetIP, hello.TargetPort, allowed = cfg.TargetIP, cfg.TargetPort, true
-				}
-				if !allowed {
-					log.Printf("reverse exit rejected unconfigured target tunnel=%d rule=%d network=%s", cfg.TunnelID, hello.RuleID, hello.Network)
-					_ = conn.Close()
-					continue
-				}
-				if strings.EqualFold(hello.Network, "udp") {
-					err = handleExitUDP(sec, hello)
-				} else {
-					err = handleExitTCP(sec, hello)
-				}
+		// Registration completed. Idle time waiting for a client is not a
+		// handshake timeout. Closing the runtime must still unblock this read.
+		stop := make(chan struct{})
+		go func(c net.Conn) {
+			select {
+			case <-done:
+				_ = c.Close()
+			case <-stop:
 			}
+		}(conn)
+		frame, err := sec.readFrame()
+		if err != nil {
+			close(stop)
+			_ = conn.Close()
+			select {
+			case <-done:
+				return nil
+			case <-time.After(delay):
+			}
+			if delay < 30*time.Second {
+				delay *= 2
+			}
+			continue
 		}
-		_ = conn.Close()
-		if err != nil && !isClosedErr(err) {
-			log.Printf("reverse exit business error tunnel=%d: %v", cfg.TunnelID, err)
+		delay = time.Second
+		// Replenish the registration immediately, even if the current
+		// business connection or UDP session stays active for hours.
+		select {
+		case active <- struct{}{}:
+			go func() {
+				defer func() { <-active; close(stop); _ = conn.Close() }()
+				serveReverseExitSession(cfg, sec, frame)
+			}()
+		case <-done:
+			close(stop)
+			_ = conn.Close()
+			return nil
 		}
+	}
+}
+
+func serveReverseExitSession(cfg config, sec *secureConn, frame []byte) {
+	var hello helloFrame
+	var err error
+	if json.Unmarshal(frame, &hello) == nil && hello.TunnelID == cfg.TunnelID {
+		if hello.Network == "reverse-health" && hello.RuleID == 0 {
+			_ = sec.conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+			_ = sec.writeFrame([]byte("ok"))
+			return
+		}
+		if hello.Network != "tcp" && hello.Network != "udp" {
+			return
+		}
+		// Reverse business requests are authorized by the exit-side rule
+		// table. Never trust a target supplied by the public entry Agent.
+		allowed := false
+		for _, rule := range cfg.Entries {
+			if rule.RuleID != hello.RuleID || rule.TargetIP == "" || rule.TargetPort <= 0 {
+				continue
+			}
+			proto := strings.ToLower(strings.TrimSpace(rule.Protocol))
+			network := strings.ToLower(strings.TrimSpace(hello.Network))
+			if proto != "both" && proto != network {
+				continue
+			}
+			hello.TargetIP = rule.TargetIP
+			hello.TargetPort = rule.TargetPort
+			allowed = true
+			break
+		}
+		// Older single-rule reverse specs may still provide a fixed target.
+		if len(cfg.Entries) == 0 && cfg.TargetIP != "" && cfg.TargetPort > 0 {
+			hello.TargetIP, hello.TargetPort, allowed = cfg.TargetIP, cfg.TargetPort, true
+		}
+		if !allowed {
+			log.Printf("reverse exit rejected unconfigured target tunnel=%d rule=%d network=%s", cfg.TunnelID, hello.RuleID, hello.Network)
+			return
+		}
+		if strings.EqualFold(hello.Network, "udp") {
+			err = handleExitUDP(sec, hello)
+		} else {
+			err = handleExitTCP(sec, hello)
+		}
+	}
+	if err != nil && !isClosedErr(err) {
+		log.Printf("reverse exit business error tunnel=%d: %v", cfg.TunnelID, err)
 	}
 }
 
@@ -2603,6 +2702,8 @@ func runRelay(done <-chan struct{}, cfg config) error {
 		return fmt.Errorf("relay requires relayExitHost, relayExitPort, and relayKey")
 	}
 	selector := newExitEndpointSelector(cfg.Exits, exitEndpoint{Host: cfg.RelayExitHost, Port: cfg.RelayExitPort, UDPPort: cfg.UDPRelayExitPort, Key: cfg.RelayKey}, cfg.ExitStrategy)
+	stopPaths := selector.watchUDPPaths(cfg)
+	defer stopPaths()
 	var wg sync.WaitGroup
 	var sessionWG sync.WaitGroup
 	errCh := make(chan error, 2)

@@ -423,6 +423,8 @@ export const forwardRules = table("forward_rules", {
   targetIp: text("targetIp").notNull(),
   targetPort: int("targetPort").notNull(),
   rateLimitMbps: int("rateLimitMbps").notNull().default(0),
+  maxConnections: int("maxConnections").notNull().default(0),
+  maxIPs: int("maxIPs").notNull().default(0),
   trafficLimit: bigint("trafficLimit", { mode: "number" }).notNull().default(0),
   trafficMode: varchar("trafficMode", { length: 16 }).notNull().default("both"),
   expiresAt: epoch("expiresAt"),
@@ -477,6 +479,7 @@ export const forwardGroups = table("forward_groups", {
   groupMode: varchar("groupMode", { length: 32 }).notNull().default("failover"),
   exitStrategy: varchar("exitStrategy", { length: 32 }).notNull().default("round_robin"),
   entryGroupId: int("entryGroupId"),
+  exitGroupId: int("exitGroupId"),
   forwardType: varchar("forwardType", { length: 32 }).notNull().default("iptables"),
   // Failover groups created before group-level runtime inheritance was
   // introduced keep their legacy template-driven child semantics until an
@@ -535,6 +538,7 @@ export const forwardGroupMembers = table("forward_group_members", {
   connectHost: text("connectHost"),
   priority: int("priority").notNull().default(0),
   ruleId: int("ruleId"),
+  isChainExit: boolean("isChainExit").notNull().default(false),
   syncDiagnostic: text("syncDiagnostic"),
   isEnabled: boolean("isEnabled").notNull().default(true),
   healthStatus: varchar("healthStatus", { length: 32 }).notNull().default("unknown"),

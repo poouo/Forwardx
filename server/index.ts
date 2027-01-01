@@ -168,7 +168,7 @@ async function startServer() {
     "/api/trpc",
     observeHostMetricsHttp,
     (req, res, next) => {
-      getActiveRouter().then(router => {
+      getActiveRouter(req.path.slice(1)).then(router => {
         let handler = handlers.get(router);
         if (!handler) {
           handler = createExpressMiddleware({ router, createContext });

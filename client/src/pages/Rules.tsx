@@ -23,7 +23,7 @@ import type { RuleTableColumnId } from "@shared/ruleTableLayout";
 import { NyanpassImportPreview } from "@/components/rules/NyanpassImportPreview";
 import { isAdminManagedRule } from "../../../shared/ruleLimits";
 import { matchesPersonalRuleGroup } from "../../../shared/ruleGroups";
-import { forwardGroupRouteMembers } from "../../../shared/forwardGroup";
+import { forwardChainSegments, forwardGroupRouteMembers } from "../../../shared/forwardGroup";
 import AutoAnimateContainer from "@/components/AutoAnimateContainer";
 import DashboardLayout from "@/components/DashboardLayout";
 import UserSelect from "@/components/UserSelect";
@@ -3883,7 +3883,7 @@ function RulesContent() {
     const hostForRouteId = (hostId: number) => hostById.get(Number(hostId));
     const chainGroup = rule.forwardGroupId ? forwardGroupById.get(Number(rule.forwardGroupId)) : null;
     const chainEntryGroup = chainGroup && isForwardChainGroup(chainGroup) && Number(chainGroup.entryGroupId || 0) > 0
-      ? forwardGroupById.get(Number(chainGroup.entryGroupId))
+      ? forwardGroupById.get(Number(chainGroup.entryGroupId)) || chainGroup.entryGroup
       : null;
     const chainEntryMembers = chainEntryGroup && normalizeForwardGroupModeForRule(chainEntryGroup) === "entry" ? enabledHostMembers(chainEntryGroup) : [];
     const tunnelEntryGroup = tunnel && Number((tunnel as any).entryGroupId || 0) > 0
@@ -4046,6 +4046,22 @@ function RulesContent() {
       method: null,
       pending: false,
     });
+    if (isChainRule && chainGroup?.exitGroupId) {
+      const segments = forwardChainSegments(chainGroup.members, chainEntryMembers, true).map(edge => ({
+        ...edge,
+        from: labelForRouteHostId(edge.fromHostId),
+        to: edge.toHostId ? labelForRouteHostId(edge.toHostId) : ruleLabel,
+        fromMeta: nodeMetaForHostId(edge.fromHostId),
+        toMeta: edge.toHostId ? nodeMetaForHostId(edge.toHostId) : meta[ruleLabel] || meta[targetText] || meta[targetIp],
+        toHostId: edge.toHostId || Number(targetHost?.id || 0) || null,
+      }));
+      return {
+        nodeMeta: meta,
+        sourceLabel: chainEntryMembers.map((m: any) => labelForRouteHostId(Number(m.hostId))).join(" / ") || hostDisplayName(sourceHost),
+        targetLabel: ruleLabel,
+        plannedSegments: segments,
+      };
+    }
     const tunnelEntryHostIds = tunnel
       ? Array.from(new Set([
         Number(routeHostIds[0] || (tunnel as any).entryHostId || 0),
@@ -6390,7 +6406,7 @@ function RulesContent() {
             {!editingId && user?.role === "admin" && <DialogDescription>{translateText("新增规则归属：")}{ruleOperationOwnerLabel}</DialogDescription>}
           </DialogHeader>
           {renderRuleFormBody()}
-          <div className="border-t border-border/60 bg-background/95 pt-3">{renderRuleFormActions()}</div>
+          {renderRuleFormActions()}
         </DialogContent>
       </Dialog>
 

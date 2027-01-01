@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import http from "node:http";
+import { createRequire } from "node:module";
 import { once, EventEmitter } from "node:events";
 import { gzipSync } from "node:zlib";
 import test from "node:test";
 import express from "express";
 import { createBoundedBodyParser } from "./requestBodyParser";
+
+test("Express resolves a body parser with the compressed request fix", () => {
+  const fromExpress = createRequire(createRequire(import.meta.url).resolve("express"));
+  const version = fromExpress("body-parser/package.json").version as string;
+  const [major, minor, patch] = version.split(".").map(Number);
+  assert.ok((major === 1 && (minor > 20 || (minor === 20 && patch >= 9))) ||
+    (major === 2 && minor >= 4) || major > 2, "unpatched body-parser " + version);
+});
 
 async function fixture(options: Parameters<typeof createBoundedBodyParser>[0] = {}) {
   const app = express();

@@ -16,6 +16,7 @@ const connectionLimitTable = "forwardx_connection_limits"
 
 type connectionLimitSpec struct {
 	UserID         int   `json:"userId"`
+	RuleID         int   `json:"ruleId,omitempty"`
 	MaxConnections int   `json:"maxConnections"`
 	TCPPorts       []int `json:"tcpPorts"`
 	UDPPorts       []int `json:"udpPorts"`
@@ -30,51 +31,35 @@ type connectionLimitSnapshot struct {
 var connectionLimitMu sync.Mutex
 
 func normalizedConnectionLimits(specs []connectionLimitSpec) ([]connectionLimitSpec, error) {
-	if len(specs) > 5000 {
-		return nil, fmt.Errorf("too many connection-limit users")
-	}
+	index := newAccessLimitIndex()
 	out := make([]connectionLimitSpec, 0, len(specs))
-	users, owners := map[int]bool{}, map[string]int{}
 	for _, spec := range specs {
-		if spec.UserID <= 0 || users[spec.UserID] || spec.MaxConnections < 0 {
-			return nil, fmt.Errorf("invalid connection-limit user=%d", spec.UserID)
+		if err := index.register(spec.UserID, spec.RuleID, spec.MaxConnections); err != nil {
+			return nil, err
 		}
-		users[spec.UserID] = true
+		if spec.RuleID > 0 && spec.MaxConnections > 1000000 {
+			return nil, fmt.Errorf("invalid MaxConnections user=%d rule=%d", spec.UserID, spec.RuleID)
+		}
 		if spec.MaxConnections == 0 {
 			continue
 		}
-		normalize := func(ports []int, protocol string) ([]int, error) {
-			unique := map[int]bool{}
-			for _, port := range ports {
-				key := fmt.Sprintf("%s:%d", protocol, port)
-				if port < 1 || port > 65535 || (owners[key] != 0 && owners[key] != spec.UserID) {
-					return nil, fmt.Errorf("invalid or overlapping connection-limit port=%s", key)
-				}
-				owners[key], unique[port] = spec.UserID, true
-			}
-			result := make([]int, 0, len(unique))
-			for port := range unique {
-				result = append(result, port)
-			}
-			sort.Ints(result)
-			return result, nil
-		}
-		var err error
-		if spec.TCPPorts, err = normalize(spec.TCPPorts, "tcp"); err != nil {
-			return nil, err
-		}
-		if spec.UDPPorts, err = normalize(spec.UDPPorts, "udp"); err != nil {
+		if err := index.normalizePorts(spec.UserID, spec.RuleID, &spec.TCPPorts, &spec.UDPPorts); err != nil {
 			return nil, err
 		}
 		if len(spec.TCPPorts)+len(spec.UDPPorts) > 0 {
 			out = append(out, spec)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].UserID < out[j].UserID })
+	sort.Slice(out, func(i, j int) bool {
+		return accessLimitLess(out[i].UserID, out[i].RuleID, out[j].UserID, out[j].RuleID)
+	})
 	return out, nil
 }
 
 func connectionLimitChain(spec connectionLimitSpec) string {
+	if spec.RuleID > 0 {
+		return fmt.Sprintf("rule_%d_limit_%d", spec.RuleID, spec.MaxConnections)
+	}
 	return fmt.Sprintf("user_%d_limit_%d", spec.UserID, spec.MaxConnections)
 }
 

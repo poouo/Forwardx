@@ -69,6 +69,9 @@ export function applyForwardXV3Transport(fxpSpec: any, tunnel: any) {
   if (!options) return null;
   fxpSpec.transportVersion = "v3";
   Object.assign(fxpSpec, options);
+  // Reverse registrations use one physical channel per business session.
+  // The reverse listener consumes an inner stream directly on both platforms.
+  if (fxpSpec.reverse) fxpSpec.v3Multiplex = false;
   return fxpSpec;
 }
 

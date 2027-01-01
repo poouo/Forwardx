@@ -569,6 +569,7 @@ mimic_cache_request_args() {
     "$kernel_release" "$kernel_build" "$libc" "$body_sha" \
     | openssl dgst -sha256 -hmac "$MIMIC_CACHE_TOKEN" 2>/dev/null | awk '{print $NF}')"
   [ -n "$token_id" ] && [ -n "$signature" ] || return 1
+  MIMIC_CACHE_SIGNATURE="$signature"
   MIMIC_CACHE_CURL_ARGS=(
     -H "X-ForwardX-Token-Id: ${token_id}"
     -H "X-ForwardX-Signature: ${signature}"
@@ -580,10 +581,20 @@ mimic_cache_request_args() {
     -H "X-Mimic-Kernel-Build: ${kernel_build}"
     -H "X-Mimic-Libc: ${libc}"
   )
+  if [ "$method" = PUT ]; then
+    local signing_key="${FORWARDX_MIMIC_SIGNING_KEY_FILE:-}" publisher_signature
+    [ -n "$signing_key" ] && [ -r "$signing_key" ] || return 1
+    publisher_signature="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' \
+      "forwardx-mimic-publish-v2" "$kind" "$TARGET_VERSION" "$(uname -m)" "$hack" \
+      "$kernel_release" "$kernel_build" "$libc" "$body_sha" \
+      | openssl dgst -sha256 -sign "$signing_key" -passin pass: 2>/dev/null | openssl base64 -A)" || return 1
+    [ -n "$publisher_signature" ] || return 1
+    MIMIC_CACHE_CURL_ARGS+=(-H "X-Mimic-Publisher-Signature: $publisher_signature")
+  fi
 }
 
 mimic_cache_download() {
-  local kind="$1" hack="$2" dest="$3" headers expected actual
+  local kind="$1" hack="$2" dest="$3" headers expected actual response_signature
   mimic_cache_credentials || return 1
   mimic_cache_request_args "$kind" "$hack" "GET" "" || return 1
   headers="$(mktemp /tmp/forwardx-mimic-headers.XXXXXX)"
@@ -593,9 +604,12 @@ mimic_cache_download() {
     return 1
   fi
   expected="$(tr -d '\r' < "$headers" | awk -F': *' 'tolower($1) == "x-mimic-sha256" { print tolower($2) }' | tail -n 1)"
+  response_signature="$(tr -d '\r' < "$headers" | awk -F': *' 'tolower($1) == "x-mimic-response-signature" { print tolower($2) }' | tail -n 1)"
   rm -f -- "${headers:?}"
   actual="$(sha256sum "$dest" 2>/dev/null | awk '{print $1}')"
-  if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+  if [ -z "$expected" ] || [ "$expected" != "$actual" ] || [ -z "$response_signature" ] \
+    || ! mimic_cache_request_args "$kind" "$hack" RESPONSE "$actual" \
+    || [ "$response_signature" != "$MIMIC_CACHE_SIGNATURE" ]; then
     rm -f -- "${dest:?}"
     return 1
   fi
@@ -813,7 +827,7 @@ install_mimic_from_panel_cache() {
 
 # After a local build, hand the results to the panel for the next host.
 upload_mimic_build_artifacts() {
-  [ -n "${MIMIC_BUILT_VARIANT}" ] || return 0
+  [ -n "${MIMIC_BUILT_VARIANT}" ] && [ -n "${FORWARDX_MIMIC_SIGNING_KEY_FILE:-}" ] || return 0
   mimic_cache_credentials || return 0
   local ko work plain
   ko="$(modinfo -n mimic 2>/dev/null || true)"
@@ -840,6 +854,23 @@ upload_mimic_build_artifacts() {
 # Without headers for the next kernel the module disappears after a kernel
 # upgrade. This unit re-runs the installer at boot when that happens; the
 # panel cache usually makes that a download rather than a build.
+mimic_reload_needed=0
+commit_mimic_unit() {
+  local staged="$1" unit="$2"
+  if [ -f "$unit" ] && cmp -s "$staged" "$unit"; then
+    rm -f "$staged"
+    return 0
+  fi
+  chmod 0644 "$staged" && mv -f "$staged" "$unit" || { rm -f "$staged"; return 1; }
+  mimic_reload_needed=1
+}
+
+flush_mimic_units() {
+  [ "$mimic_reload_needed" = 1 ] || return 0
+  systemctl daemon-reload || return 1
+  mimic_reload_needed=0
+}
+
 install_mimic_boot_repair() {
   command -v systemctl >/dev/null 2>&1 || return 0
   local self="${BASH_SOURCE[0]:-}" lib="/usr/local/lib/forwardx" unit="/etc/systemd/system/forwardx-mimic-repair.service"
@@ -848,7 +879,9 @@ install_mimic_boot_repair() {
   if ! [ "$self" -ef "$lib/install-mimic.sh" ]; then
     install -m 0755 "$self" "$lib/install-mimic.sh" || return 0
   fi
-  cat > "$unit" <<EOF
+  local staged
+  staged=$(mktemp "$unit.XXXXXX") || return 1
+  cat > "$staged" <<EOF
 [Unit]
 Description=ForwardX Mimic kernel module repair after kernel upgrades
 After=network-online.target
@@ -867,9 +900,8 @@ TimeoutStartSec=1200
 [Install]
 WantedBy=multi-user.target
 EOF
-  chmod 644 "$unit"
-  systemctl daemon-reload >/dev/null 2>&1 || true
-  systemctl enable forwardx-mimic-repair.service >/dev/null 2>&1 || true
+  commit_mimic_unit "$staged" "$unit" || return 1
+  systemctl enable --no-reload forwardx-mimic-repair.service >/dev/null 2>&1 || true
 }
 
 # Install via pre-built .deb packages (Debian / Ubuntu family)
@@ -1035,7 +1067,9 @@ _install_mimic_service_from_src() {
   unit_path="/etc/systemd/system/mimic@.service"
 
   mkdir -p "$(dirname "${unit_path}")"
-  cat > "${unit_path}" <<EOF
+  local staged
+  staged=$(mktemp "$unit_path.XXXXXX") || return 1
+  cat > "$staged" <<EOF
 [Unit]
 Description=Mimic eBPF UDP obfuscator on %i
 Documentation=https://github.com/hack3ric/mimic
@@ -1067,8 +1101,7 @@ NoNewPrivileges=no
 [Install]
 WantedBy=multi-user.target
 EOF
-  chmod 644 "${unit_path}"
-  systemctl daemon-reload >/dev/null 2>&1 || true
+  commit_mimic_unit "$staged" "$unit_path" || return 1
   log "installed source-built Mimic systemd template ${unit_path}"
 }
 
@@ -1087,12 +1120,7 @@ CapabilityBoundingSet = CAP_SYS_ADMIN CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET
 AmbientCapabilities = CAP_SYS_ADMIN CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW CAP_BPF
 NoNewPrivileges = no
 EOF
-  if [ -f "${dropin_path}" ] && cmp -s "${tmp_path}" "${dropin_path}"; then
-    rm -f "${tmp_path}"
-  else
-    install -m 0644 "${tmp_path}" "${dropin_path}"
-    systemctl daemon-reload >/dev/null 2>&1 || true
-  fi
+  commit_mimic_unit "$tmp_path" "$dropin_path" || return 1
   log "installed Mimic CAP_BPF systemd drop-in ${dropin_path}"
 }
 
@@ -1386,7 +1414,7 @@ restore_mimic_units() {
     enabled="${state%%|*}"
     active="${state#*|}"
     if [ "${enabled}" = "enabled" ]; then
-      systemctl enable "${unit}" >/dev/null 2>&1 \
+      systemctl enable --no-reload "${unit}" >/dev/null 2>&1 \
         || log "failed to re-enable ${unit}; Agent reconciliation will retry"
     fi
     if [ "${active}" = "active" ]; then
@@ -1416,6 +1444,7 @@ main() {
     0)
       if [ "${current_version}" = "${TARGET_VERSION}" ]; then
         install_mimic_bpf_dropin || die "failed to install Mimic systemd capability drop-in"
+        flush_mimic_units || die "failed to reload Mimic units"
         log "mimic ${TARGET_VERSION} command and kernel module are already available"
         exit 0
       fi
@@ -1480,6 +1509,7 @@ main() {
           || { install_mimic_dkms_source && install_ok=1 || true; }
       else
         log "mimic installation skipped by user"
+        flush_mimic_units || die "failed to reload Mimic units"
         restore_mimic_units "${saved_units[@]}"
         exit 0
       fi
@@ -1494,6 +1524,7 @@ main() {
     install_mimic_boot_repair || true
   fi
 
+  flush_mimic_units || install_ok=0
   restore_mimic_units "${saved_units[@]}"
 
   [ "$install_ok" = "1" ] \

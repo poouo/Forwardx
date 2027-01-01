@@ -54,6 +54,26 @@ test("support conversations escape content and filenames and expose real downloa
   assert.match(internal, /border-amber-500/);
 });
 
+test("native ticket views isolate external URLs and leave loopback links as text", () => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "window");
+  try {
+    Object.defineProperty(globalThis, "window", { configurable: true, value: {
+      Capacitor: { isNativePlatform: () => true }, location: { origin: "http://localhost" },
+    } });
+    const html = renderToStaticMarkup(<SupportTicketMessage
+      message={{ ...message, attachments: [], content: "https://example.org/proof.png http://localhost/a https://127.0.0.1/b" }}
+      onDownload={() => {}}
+    />);
+    assert.doesNotMatch(html, /href=|<a /);
+    assert.equal((html.match(/<button /g) || []).length, 1);
+    assert.match(html, />https:\/\/example\.org\/proof\.png<\/button>/);
+    assert.match(html, /http:\/\/localhost\/a/);
+  } finally {
+    if (prior) Object.defineProperty(globalThis, "window", prior);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
 test("ticket image links support query strings and surrounding punctuation without loading external images", () => {
   const html = renderToStaticMarkup(<SupportTicketMessage
     message={{ ...message, content: "截图（https://images.example.test/x(1).png?size=2&v=3）。 [图片](https://images.example.test/asset) data:image/png;base64,z javascript:alert(1) https://user:pass@hidden.example.test/img.png" }}

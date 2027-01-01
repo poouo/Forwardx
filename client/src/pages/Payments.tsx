@@ -794,8 +794,8 @@ export default function Payments() {
                 <Field label="Webhook Secret" hint={config?.stripe?.hasWebhookSecret ? translateText("已保存签名密钥，留空表示不修改") : translateText("尚未保存签名密钥")}>
                   <Input type="password" placeholder="whsec_..." value={form.stripe.webhookSecret} onChange={(e) => setForm((prev) => ({ ...prev, stripe: { ...prev.stripe, webhookSecret: e.target.value } }))} />
                 </Field>
-                <Field label={translateText("币种")}>
-                  <Input value={form.stripe.currency} onChange={(e) => setForm((prev) => ({ ...prev, stripe: { ...prev.stripe, currency: e.target.value.toLowerCase() } }))} />
+                <Field label={translateText("币种")} hint={translateText("仅接受同币种订单。余额充值请使用 CNY，日元等零小数币种的金额和手续费须为整数。")}>
+                  <Input maxLength={3} value={form.stripe.currency} onChange={(e) => setForm((prev) => ({ ...prev, stripe: { ...prev.stripe, currency: e.target.value.toLowerCase() } }))} />
                 </Field>
                 <div className="md:col-span-2">
                   <CallbackItem label={translateText("Stripe Webhook 地址")} value={`${panelUrl}/api/payment/webhook/stripe`} />
@@ -958,7 +958,7 @@ export default function Payments() {
                 <CardDescription>{translateText("创建测试订单。")}</CardDescription>
               </CardHeader>
               <CardContent className="grid gap-4 md:grid-cols-[1fr_1fr_auto]">
-                <Field label={paymentType === "paypal" ? translateText("金额（CNY）") : translateText("金额")}>
+                <Field label={paymentType === "stripe" ? `${translateText("金额")} (${(config?.stripe?.currency || "cny").toUpperCase()})` : paymentType === "paypal" ? translateText("金额（CNY）") : translateText("金额")}>
                   <Input type="number" min={0.01} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} />
                 </Field>
                 <Field label={translateText("支付方式")}>

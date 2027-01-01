@@ -1,3 +1,5 @@
+import { windowsTunnelError } from "../windowsAgent";
+import { isWindowsAgentHost } from "../../shared/agentPlatform";
 import { supportsTunnelProxyProtocol } from "../../shared/proxyProtocol";
 import { dbBool } from "../dbBoolean";
 import { adminProcedure, protectedProcedure, router } from "../_core/trpc";
@@ -436,6 +438,16 @@ function validateTunnelExitStrategyRuntime(mode: string, strategy: unknown) {
   if (normalizeExitGroupStrategy(strategy) === "latency" && normalizeTunnelMode(mode) !== "forwardx") {
     throw new Error("低延迟优先策略仅支持 ForwardX Runtime，请切换隧道类型或改用其他出口策略");
   }
+}
+
+async function validateWindowsTopology(tunnel: any, hopIds: number[], extra: any[], entryGroup: any, exitGroup: any) {
+  const ids = new Set<number>([tunnel.entryHostId, tunnel.exitHostId, ...hopIds]);
+  for (const member of [...extra, ...(entryGroup?.members || []), ...(exitGroup?.members || [])]) {
+    if (dbBool(member.isEnabled, true) && Number(member.hostId) > 0) ids.add(Number(member.hostId));
+  }
+  if (!(await db.getHostsByIds([...ids])).some(host => isWindowsAgentHost(host.osInfo))) return;
+  const error = windowsTunnelError(tunnel, hopIds.length >= 3);
+  if (error) throw new Error(error);
 }
 
 async function requireEntryGroupAccess(ctx: any, entryGroupId: number | null | undefined, requireEnabled = false) {
@@ -1072,13 +1084,14 @@ export const tunnelsRouter = router({
           const entry = await requireHostAccess(ctx, input.entryHostId);
           const exit = await requireHostAccess(ctx, input.exitHostId);
           if (!entry || !exit) throw new Error("主机不存在");
+
         }
         if (relayMode === "failover") {
           if (!hopHostIds || hopHostIds.length < 4) throw new Error("故障转移至少需要配置两个中转主机");
           if (!tunnelRelayFailoverSupported(normalizedMode)) throw new Error("当前隧道工具不支持中转故障转移");
         }
         await requireTunnelProtocolEnabled({ ...input, mode: normalizedMode });
-        await requireEntryGroupAccess(ctx, input.entryGroupId, true);
+        const entryGroup = await requireEntryGroupAccess(ctx, input.entryGroupId, true);
         const exitGroup = await requireExitGroupAccess(ctx, input.exitGroupId, true);
 
         // Determine entry/exit host IDs
@@ -1167,6 +1180,8 @@ export const tunnelsRouter = router({
           await requireForwardXRelayFailoverAgentVersions(entryHostIds);
         }
         const runtimeOptions = normalizeTunnelRuntimeOptions(input, normalizedMode);
+        await validateWindowsTopology({ ...input, ...runtimeOptions, entryHostId, exitHostId, mode: normalizedMode },
+          hopHostIds || [], extraExitNodes, entryGroup, exitGroup);
         if (runtimeOptions.udpOverTcp) {
           const entryHostIds = await getTunnelEntryTestHostIds({
             entryGroupId: input.entryGroupId ?? null,
@@ -1656,7 +1671,11 @@ export const tunnelsRouter = router({
         const nextExitGroupId = (data as any).exitGroupId !== undefined ? (data as any).exitGroupId : (tunnel as any).exitGroupId;
         const nextExitGroup = await requireExitGroupAccess(ctx, nextExitGroupId, nextTunnelEnabled);
         if (nextTunnelEnabled) {
-          await requireEntryGroupAccess(ctx, nextEntryGroupId, true);
+          const nextEntryGroup = await requireEntryGroupAccess(ctx, nextEntryGroupId, true);
+          await validateWindowsTopology({
+            ...tunnel, ...data, ...reverseOptions, entryHostId, exitHostId,
+            mode: nextModeForRuntime, udpOverTcp: nextMimicEnabled,
+          }, normalizedRequestedHopIds, extraExitNodes, nextEntryGroup, nextExitGroup);
         }
         if ((data as any).loadBalanceEnabled && nextExitGroup) {
           (data as any).loadBalanceStrategy = inheritedExitGroupStrategy(nextExitGroup, (data as any).loadBalanceStrategy);

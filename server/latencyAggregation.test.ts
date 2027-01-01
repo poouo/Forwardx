@@ -352,6 +352,18 @@ test("forward-chain aggregation retains partial packet loss", () => {
   });
 });
 
+test("a slow or timed out parallel exit cannot mask another reachable exit", () => {
+  const report = (branch: string, latencyMs: number | null) => recordForwardGroupAutoHopLatency({
+    groupId: 9876, generation: "pool", hopCount: 2, hopIndex: branch === "entry" ? 0 : 1,
+    branch, latencyMs, isTimeout: latencyMs === null,
+  });
+  assert.equal(report("entry", 10), null);
+  assert.equal(report("a", 20)?.latencyMs, 30);
+  assert.equal(report("b", null)?.latencyMs, 30);
+  assert.equal(report("a", null)?.success, false);
+  assert.equal(report("b", 5)?.latencyMs, 15);
+});
+
 test("forward-chain traffic counts only the first internal listener", () => {
   const group = {
     groupMode: "chain",

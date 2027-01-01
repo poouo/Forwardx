@@ -158,6 +158,12 @@ func buildSharedFXPEntryGroup(entries []fxpSpec, tunnelID int, transportVersion 
 		TunnelID:         tunnelID,
 		Entries:          compatible,
 	}
+	if reverse {
+		group.Key = compatible[0].Key
+		group.ReverseListenPort = compatible[0].ReverseListenPort
+		group.ReverseConnectHost = compatible[0].ReverseConnectHost
+		group.ReverseConnectPort = compatible[0].ReverseConnectPort
+	}
 	if transportVersion == "v3" && len(compatible) > 0 {
 		copyFXPV3Options(&group, compatible[0])
 	}
@@ -729,6 +735,12 @@ func fxpServerSignature(spec fxpSpec) string {
 	}
 	for _, target := range spec.UDPTargets {
 		parts = append(parts, strconv.Itoa(target.RuleID), strings.TrimSpace(target.TargetIP), strconv.Itoa(target.TargetPort))
+	}
+	if spec.Reverse {
+		parts = append(parts, "reverse", spec.ReverseConnectHost, strconv.Itoa(spec.ReverseConnectPort), strconv.Itoa(spec.ReverseListenPort))
+		for _, entry := range spec.Entries {
+			parts = append(parts, strconv.Itoa(entry.RuleID), entry.Protocol, entry.TargetIP, strconv.Itoa(entry.TargetPort))
+		}
 	}
 	// Preserve byte-identical V1/V2 signatures to avoid restarting legacy
 	// runtimes just because support for a new transport was installed.
@@ -1590,7 +1602,12 @@ func launchFXPProcessLocked(cfg Config, spec fxpSpec, actionMessage *actionMessa
 	cmd := exec.Command(runtimePath, "-config", configPath)
 	cmd.Stdout = fxpLogWriter{message: actionMessage, spec: originalSpec}
 	cmd.Stderr = fxpLogWriter{message: actionMessage, spec: originalSpec}
+	detachProbe := func() {}
+	if spec.Role == "reverse-entry-group" {
+		detachProbe = attachReverseProbe(cmd, spec.TunnelID, spec.ReverseListenPort)
+	}
 	if err := cmd.Start(); err != nil {
+		detachProbe()
 		releaseWireGuardRef()
 		_ = os.Remove(configPath)
 		actionMessage.set("fxp runtime start failed: %v", err)
@@ -1599,6 +1616,7 @@ func launchFXPProcessLocked(cfg Config, spec fxpSpec, actionMessage *actionMessa
 
 	exited := make(chan error, 1)
 	go func() {
+		defer detachProbe()
 		exited <- cmd.Wait()
 	}()
 	select {

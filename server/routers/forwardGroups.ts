@@ -50,6 +50,7 @@ const baseSchema = z.object({
   groupMode: z.enum(["port", "failover", "chain", "entry", "exit"]).default("failover"),
   exitStrategy: exitGroupStrategySchema.optional().default("round_robin"),
   entryGroupId: z.number().nullable().optional(),
+  exitGroupId: z.number().int().positive().nullable().optional(),
   groupType: z.enum(["host", "tunnel"]),
   protocol: z.enum(["tcp", "udp", "both"]).optional().default("both"),
   forwardType: z.enum(["iptables", "nftables", "realm", "socat", "gost", "nginx"]).optional(),
@@ -148,7 +149,7 @@ export const forwardGroupsRouter = router({
     const groups = await db.getForwardGroupOptions(allowedGroupIds);
     const itemIds = new Set((groups as any[]).map((group) => Number(group.id)));
     const relatedIds = Array.from(new Set((groups as any[])
-      .map((group) => Number(group.entryGroupId || 0))
+      .flatMap((group) => [Number(group.entryGroupId || 0), Number(group.exitGroupId || 0)])
       .filter((id) => id > 0 && !itemIds.has(id))));
     const supportingGroups = relatedIds.length > 0
       ? await db.getForwardGroups(undefined, { includeRuntime: false, ids: relatedIds }) as any[]
@@ -193,7 +194,7 @@ export const forwardGroupsRouter = router({
       });
       const itemIds = new Set((result.items as any[]).map((group: any) => Number(group.id)));
       const relatedGroupIds = Array.from(new Set((result.items as any[])
-        .map((group: any) => Number(group.entryGroupId || 0))
+        .flatMap((group: any) => [Number(group.entryGroupId || 0), Number(group.exitGroupId || 0)])
         .filter((id: number) => id > 0
           && !itemIds.has(id))));
       const relatedRows = relatedGroupIds.length > 0
@@ -310,6 +311,7 @@ export const forwardGroupsRouter = router({
       const existing = await db.getForwardGroupById(input.id) as any;
       if (!existing) throw new Error("转发资源不存在");
       const current = Object.fromEntries(Object.keys(baseSchema.shape).filter(key => existing[key] !== undefined && existing[key] !== null).map(key => [key, existing[key]]));
+      if (existing.exitGroupId) current.members = existing.members.filter((m: any) => !m.isChainExit);
       if (typeof current.failoverTargets === "string") current.failoverTargets = JSON.parse(current.failoverTargets);
       const merged = baseSchema.parse({ ...current, ...input });
       const group = await updateForwardGroupFromInput(input.id, merged);

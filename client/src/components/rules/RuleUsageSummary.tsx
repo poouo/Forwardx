@@ -46,6 +46,8 @@ export function RuleUsageSummary({ rule, totals, compact = false, iconOnly = fal
       <span>{mode}</span>
     </div>
     <div className="break-words tabular-nums">{t("已用 {0} / 额度 {1}", [known ? bytes(used) : "—", limit ? bytes(limit) : t("不限")])}</div>
+    {Number(rule.maxConnections) > 0 && <div>{t("最大连接数")} · {rule.maxConnections}</div>}
+    {Number(rule.maxIPs) > 0 && <div>{t("IP 限制")} · {rule.maxIPs}</div>}
     {limit > 0 && known && <>
       <div role="progressbar" aria-label={t("流量用量")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)} className="h-1 overflow-hidden rounded bg-muted">
         <div className={used >= limit ? "h-full bg-destructive" : "h-full bg-primary"} style={{ width: `${percent}%` }} />

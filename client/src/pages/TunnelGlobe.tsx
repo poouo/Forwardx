@@ -1,3 +1,4 @@
+import { forwardChainSegments } from "@shared/forwardGroup";
 import { t as translateText } from "@/i18n";
 import { getLinkTestTotalLatency, parseLinkTestMessage } from "@/components/LinkTestLatencySummary";
 import { Card, CardContent } from "@/components/ui/card";
@@ -27,6 +28,7 @@ export type TunnelGlobeLink = {
   name: string;
   routeText: string;
   routeHosts: TunnelGlobeHostPoint[];
+  branches?: { start: TunnelGlobeHostPoint; end: TunnelGlobeHostPoint }[];
   statusText: string;
   latencyText: string;
   color: string;
@@ -273,9 +275,10 @@ function buildTunnelGlobeDataKey(
       group?.name || "",
       groupAvailabilityById.get(Number(group?.id || 0))?.status || "",
       Number(!!group?.isEnabled),
-      [...(group?.members || [])]
+      Number(group?.exitGroupId || 0),
+      [...(group?.entryGroup?.members || []), ...(group?.members || [])]
         .sort((a: any, b: any) => Number(a?.priority || 0) - Number(b?.priority || 0))
-        .map((member: any) => `${Number(member?.hostId || 0)}:${Number(member?.priority || 0)}`)
+        .map((member: any) => `${Number(member?.hostId || 0)}:${Number(member?.priority || 0)}:${Number(!!member.isChainExit)}:${Number(!!member.isEnabled)}`)
         .join(">"),
     ].join(":"))
     .sort();
@@ -364,7 +367,13 @@ export function TunnelWorldGlobe({
 
     (chainGroups || []).forEach((group: any) => {
       const members = [...(group.members || [])].sort((a: any, b: any) => Number(a.priority) - Number(b.priority));
-      const routeHosts = members
+      const entries = (group.entryGroup?.members || []).filter((m: any) => m.isEnabled !== false);
+      const branches = group.exitGroupId ? forwardChainSegments(members, entries).flatMap(edge => {
+        const start = pointForHostId(edge.fromHostId);
+        const end = pointForHostId(edge.toHostId);
+        return start && end ? [{ start, end }] : [];
+      }) : undefined;
+      const routeHosts = [...entries, ...members]
         .map((member: any) => pointForHostId(Number(member.hostId || 0)))
         .filter(Boolean) as TunnelGlobeHostPoint[];
       if (routeHosts.length < 2) {
@@ -378,7 +387,8 @@ export function TunnelWorldGlobe({
         kind: "chain",
         item: group,
         name: String(group.name || translateText("转发链 #{0}", [group.id])),
-        routeText: routeHosts.map((host) => host.name).join(" -> "),
+        branches,
+        routeText: branches ? branches.map(edge => edge.start.name + " → " + edge.end.name).join(" / ") : routeHosts.map((host) => host.name).join(" -> "),
         routeHosts,
         statusText: style.statusText,
         latencyText: formatGlobeLatency(group.latestLatencyMs, group.latestLatencyIsTimeout),
@@ -387,13 +397,12 @@ export function TunnelWorldGlobe({
       });
     });
 
-    const rawSegments = links.flatMap((link) => link.routeHosts.slice(0, -1).map((start, index) => ({
-      link,
-      segmentIndex: index,
-      start,
-      end: link.routeHosts[index + 1],
-      layerKey: tunnelGlobeArcLayerKey(start, link.routeHosts[index + 1]),
-    })));
+    const rawSegments = links.flatMap(link => {
+      const edges = link.branches ?? link.routeHosts.slice(0, -1).map((start, index) => ({ start, end: link.routeHosts[index + 1] }));
+      return edges.map(({ start, end }, segmentIndex) => ({
+        link, segmentIndex, start, end, layerKey: tunnelGlobeArcLayerKey(start, end),
+      }));
+    });
     const totalLayersByKey = rawSegments.reduce((acc, segment) => {
       acc.set(segment.layerKey, (acc.get(segment.layerKey) || 0) + 1);
       return acc;

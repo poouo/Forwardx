@@ -1,7 +1,6 @@
-﻿import { eq, notLike } from "drizzle-orm";
+﻿import { and, eq, inArray, notLike } from "drizzle-orm";
 import { systemSettings } from "../../drizzle/schema";
-import { inArray } from "drizzle-orm";
-import { executeRaw, getDatabaseKind, getDb } from "../dbRuntime";
+import { afterDatabaseCommit, executeRaw, getDatabaseKind, getDb, isDatabaseTransactionActive } from "../dbRuntime";
 
 // ==================== System Settings (key-value) ====================
 
@@ -45,8 +44,23 @@ export async function getSettings(keys: string[]): Promise<Record<string, string
   return values;
 }
 
+async function readSettings(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, key?: string) {
+  // Parked theme uploads are only needed by the theme editor and switcher.
+  const rows = await db.select().from(systemSettings).where(and(
+    notLike(systemSettings.key, "themeWallpaper:%"),
+    key === undefined ? undefined : eq(systemSettings.key, key),
+  ));
+  const values: Record<string, string | null> = {};
+  for (const row of rows) values[row.key] = row.value ?? null;
+  return values;
+}
+
 /** Read a single cached field without cloning the full settings object on every request. */
 export async function getCachedSetting(key: string) {
+  if (isDatabaseTransactionActive()) {
+    const db = await getDb();
+    return db ? (await readSettings(db, key))[key] : undefined;
+  }
   const cached = allSettingsCache;
   if (cached && cached.expiresAt > Date.now() && cached.db === await getDb() && cached === allSettingsCache) {
     return cached.values[key];
@@ -58,6 +72,9 @@ export async function getCachedSetting(key: string) {
 export async function getAllSettings(): Promise<Record<string, string | null>> {
   const db = await getDb();
   if (!db) return {};
+  // SQLite reuses the same db object inside a transaction. A shared load may
+  // be queued behind us, and our own reads may include uncommitted writes.
+  if (isDatabaseTransactionActive()) return readSettings(db);
   const now = Date.now();
   const cached = allSettingsCache;
   if (cached && cached.db === db && cached.expiresAt > now) {
@@ -67,10 +84,7 @@ export async function getAllSettings(): Promise<Record<string, string | null>> {
   if (activeLoad && activeLoad.db === db) return { ...await activeLoad.promise };
 
   const generation = allSettingsGeneration;
-  // Parked theme uploads are only needed by the theme editor and switcher.
-  const promise = db.select().from(systemSettings).where(notLike(systemSettings.key, "themeWallpaper:%")).then((rows: Array<{ key: string; value: string | null }>) => {
-    const values: Record<string, string | null> = {};
-    for (const row of rows) values[row.key] = row.value ?? null;
+  const promise = readSettings(db).then(values => {
     if (generation === allSettingsGeneration) {
       allSettingsCache = { db, expiresAt: Date.now() + ALL_SETTINGS_CACHE_TTL_MS, values };
     }
@@ -107,7 +121,9 @@ export async function setSetting(key: string, value: string | null): Promise<voi
 export async function setSettings(map: Record<string, string | null>): Promise<void> {
   const entries = Object.entries(map);
   if (!entries.length || !await getDb()) return;
-  invalidateAllSettingsCache();
+  const transactional = isDatabaseTransactionActive();
+  if (transactional) await afterDatabaseCommit(invalidateAllSettingsCache);
+  else invalidateAllSettingsCache();
   try {
     const kind = getDatabaseKind();
     const keyColumn = kind === "mysql" ? "`key`" : '"key"';
@@ -124,7 +140,7 @@ export async function setSettings(map: Record<string, string | null>): Promise<v
         batch.flatMap(([key, value]) => [key, value, nowSec]));
     }
   } finally {
-    invalidateAllSettingsCache();
+    if (!transactional) invalidateAllSettingsCache();
   }
 }
 

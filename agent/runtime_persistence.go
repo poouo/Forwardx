@@ -88,11 +88,9 @@ func readPersistentJSONFiles(directory, prefix, suffix string, decode func([]byt
 
 func scrubFXPSpec(spec fxpSpec) fxpSpec {
 	spec = normalizeFXPSpec(spec)
-	if isFXPEntryGroup(spec) {
-		for index := range spec.Entries {
-			spec.Entries[index] = scrubFXPSpec(spec.Entries[index])
-		}
-		return spec
+	for index := range spec.Entries {
+		spec.Entries[index].PanelURL = ""
+		spec.Entries[index].Token = ""
 	}
 	// Entry credentials are injected from the current Agent config at launch.
 	spec.PanelURL = ""
@@ -116,12 +114,24 @@ func persistentFXPEntryGroupPath(spec fxpSpec) string {
 	)
 }
 
+// An outbound reverse exit has no listening port. Require a usable remote
+// endpoint and its authorized rule table instead of accepting arbitrary port 0.
+func validPersistedFXPIdentity(spec fxpSpec) bool {
+	if spec.Role == "" || spec.TunnelID <= 0 || spec.Key == "" {
+		return false
+	}
+	if spec.Role == "reverse-exit" {
+		return spec.Reverse && strings.TrimSpace(spec.ReverseConnectHost) != "" && spec.ReverseConnectPort > 0 && spec.ReverseConnectPort <= 65535 && len(spec.Entries) > 0
+	}
+	return spec.ListenPort > 0
+}
+
 func persistFXPSpec(spec fxpSpec) error {
 	spec = scrubFXPSpec(spec)
 	if isFXPEntryGroup(spec) {
 		return replacePersistedSharedFXPEntryGroup(spec)
 	}
-	if spec.Role == "" || spec.TunnelID <= 0 || spec.ListenPort <= 0 || spec.Key == "" {
+	if !validPersistedFXPIdentity(spec) {
 		return fmt.Errorf("invalid FXP persistence identity role=%s tunnel=%d rule=%d port=%d", spec.Role, spec.TunnelID, spec.RuleID, spec.ListenPort)
 	}
 	persistentRuntimeMu.Lock()
@@ -323,7 +333,7 @@ func loadPersistedFXPSpecs() []fxpSpec {
 			}
 			continue
 		}
-		if stored.Spec.Role == "" || stored.Spec.TunnelID <= 0 || stored.Spec.ListenPort <= 0 || stored.Spec.Key == "" {
+		if !validPersistedFXPIdentity(stored.Spec) {
 			logf("persistent runtime snapshot invalid path=%s", path)
 			continue
 		}
@@ -767,13 +777,13 @@ func planPersistedFXPRestoreSpecs(specs []fxpSpec) []fxpSpec {
 	for _, spec := range specs {
 		spec = normalizeFXPSpec(spec)
 		if isFXPEntryGroup(spec) {
-			key := fxpEntryGroupKey(spec.TransportVersion, spec.TunnelID)
+			key := fxpEntryGroupKeyForSpec(spec)
 			entriesByGroup[key] = append(entriesByGroup[key], spec.Entries...)
 			groupSeeds[key] = spec
 			continue
 		}
 		if isSharedFXPEntry(spec) {
-			key := fxpEntryGroupKey(spec.TransportVersion, spec.TunnelID)
+			key := fxpEntryGroupKeyForSpec(spec)
 			entriesByGroup[key] = append(entriesByGroup[key], spec)
 			groupSeeds[key] = spec
 			continue

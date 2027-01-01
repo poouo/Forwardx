@@ -18,6 +18,7 @@ type managedServiceStartRequest struct {
 	changed          bool
 	signatureMatches bool
 	policyOnly       bool
+	reloadOnly       bool
 	result           chan bool
 }
 
@@ -34,7 +35,7 @@ type managedServiceBatcher struct {
 var systemdManagedServiceBatcher = newManagedServiceBatcher(
 	managedServiceBatchWindow,
 	managedServiceBatchSize,
-	executeSystemdManagedServiceBatch,
+	(&systemdBatchRunner{run: runManagedServiceCommand, active: systemdServicesActive}).execute,
 )
 
 func newManagedServiceBatcher(window time.Duration, maxBatch int, execute managedServiceBatchExecutor) *managedServiceBatcher {
@@ -52,6 +53,13 @@ func newManagedServiceBatcher(window time.Duration, maxBatch int, execute manage
 }
 
 func (b *managedServiceBatcher) submit(name string, changed bool, signatureMatches bool, policyOnly ...bool) bool {
+	return b.enqueue(managedServiceStartRequest{
+		name: name, changed: changed, signatureMatches: signatureMatches,
+		policyOnly: len(policyOnly) > 0 && policyOnly[0],
+	})
+}
+
+func (b *managedServiceBatcher) enqueue(request managedServiceStartRequest) bool {
 	if b == nil || b.execute == nil {
 		return false
 	}
@@ -59,15 +67,9 @@ func (b *managedServiceBatcher) submit(name string, changed bool, signatureMatch
 		b.queue = make(chan managedServiceStartRequest, actionQueueCapacity)
 		go b.loop()
 	})
-	result := make(chan bool, 1)
-	b.queue <- managedServiceStartRequest{
-		name:             name,
-		changed:          changed,
-		signatureMatches: signatureMatches,
-		policyOnly:       len(policyOnly) > 0 && policyOnly[0],
-		result:           result,
-	}
-	return <-result
+	request.result = make(chan bool, 1)
+	b.queue <- request
+	return <-request.result
 }
 
 func (b *managedServiceBatcher) loop() {
@@ -104,14 +106,27 @@ type systemdManagedServiceItem struct {
 	requestIDs []int
 }
 
-func executeSystemdManagedServiceBatch(requests []managedServiceStartRequest) []bool {
+// The batcher invokes execute serially. Remember a failed reload even when
+// the next write sees the same bytes on disk.
+type systemdBatchRunner struct {
+	run           func(string, ...string) bool
+	active        func([]string) map[string]bool
+	reloadPending bool
+}
+
+func (b *systemdBatchRunner) execute(requests []managedServiceStartRequest) []bool {
 	results := make([]bool, len(requests))
 	if len(requests) == 0 {
 		return results
 	}
 	itemsByName := map[string]*systemdManagedServiceItem{}
 	items := make([]*systemdManagedServiceItem, 0, len(requests))
+	var removals []int
 	for index, request := range requests {
+		if request.reloadOnly {
+			removals = append(removals, index)
+			continue
+		}
 		name := sanitizeServiceName(request.name)
 		if name == "" {
 			continue
@@ -126,31 +141,32 @@ func executeSystemdManagedServiceBatch(requests []managedServiceStartRequest) []
 		item.canSkip = item.canSkip && (request.policyOnly || (!request.changed && request.signatureMatches))
 		item.requestIDs = append(item.requestIDs, index)
 	}
-	if len(items) == 0 {
-		return results
-	}
-
-	reloadNeeded := false
+	reloadNeeded := b.reloadPending || len(removals) > 0
 	for _, item := range items {
 		reloadNeeded = reloadNeeded || item.changed
 	}
-	reloadOK := true
 	if reloadNeeded {
-		reloadOK = runManagedServiceCommand("systemctl", "daemon-reload")
+		b.reloadPending = !b.run("systemctl", "daemon-reload")
+		if b.reloadPending {
+			return results
+		}
 	}
 
+	for _, index := range removals {
+		results[index] = true
+	}
+	if len(items) == 0 {
+		return results
+	}
 	checkNames := make([]string, 0, len(items))
 	for _, item := range items {
 		if item.canSkip {
 			checkNames = append(checkNames, item.name)
 		}
 	}
-	active := systemdServicesActive(checkNames)
+	active := b.active(checkNames)
 	restartItems := make([]*systemdManagedServiceItem, 0, len(items))
 	for _, item := range items {
-		if item.changed && !reloadOK {
-			continue
-		}
 		if item.canSkip && active[item.name] {
 			for _, index := range item.requestIDs {
 				results[index] = true
@@ -167,9 +183,9 @@ func executeSystemdManagedServiceBatch(requests []managedServiceStartRequest) []
 	for _, item := range restartItems {
 		unitNames = append(unitNames, item.name+".service")
 	}
-	_ = runManagedServiceCommand("systemctl", append([]string{"reset-failed"}, unitNames...)...)
-	enableOK := runManagedServiceCommand("systemctl", append([]string{"enable"}, unitNames...)...)
-	restartOK := enableOK && runManagedServiceCommand("systemctl", append([]string{"restart"}, unitNames...)...)
+	_ = b.run("systemctl", append([]string{"reset-failed"}, unitNames...)...)
+	enableOK := b.run("systemctl", append([]string{"enable", "--no-reload"}, unitNames...)...)
+	restartOK := enableOK && b.run("systemctl", append([]string{"restart"}, unitNames...)...)
 	if restartOK {
 		for _, item := range restartItems {
 			for _, index := range item.requestIDs {
@@ -184,10 +200,18 @@ func executeSystemdManagedServiceBatch(requests []managedServiceStartRequest) []
 
 	// A single malformed unit must not hide which other services started. The
 	// slower per-service fallback is used only after the normal batch path fails.
+	var started map[string]bool
+	if enableOK && len(restartItems) > 1 {
+		names := make([]string, 0, len(restartItems))
+		for _, item := range restartItems {
+			names = append(names, item.name)
+		}
+		started = b.active(names)
+	}
 	for _, item := range restartItems {
 		unit := item.name + ".service"
-		ok := runManagedServiceCommand("systemctl", "enable", unit) &&
-			runManagedServiceCommand("systemctl", "restart", unit)
+		ok := started[item.name] || ((enableOK || b.run("systemctl", "enable", "--no-reload", unit)) &&
+			b.run("systemctl", "restart", unit))
 		for _, index := range item.requestIDs {
 			results[index] = ok
 		}
@@ -278,6 +302,12 @@ func parseSystemdActivity(names []string, out []byte) map[string]bool {
 
 func runManagedServiceCommand(name string, args ...string) bool {
 	started := time.Now()
+	// No SysV compatibility helper should re-enable a legacy script when
+	// starting a native ForwardX unit.
+	if name == "systemctl" && len(args) > 0 && args[0] == "enable" && commandExists("env") {
+		args = append([]string{"SYSTEMCTL_SKIP_SYSV=1", name}, args...)
+		name = "env"
+	}
 	out, err := commandCombinedOutputWithTimeout(managedServiceCommandTimeout, name, args...)
 	elapsed := time.Since(started)
 	if err != nil {

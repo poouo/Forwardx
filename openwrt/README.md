@@ -25,6 +25,24 @@ OpenWrt 插件不会通过面板一键升级。发现新版本时请下载匹配
 在面板的 Agent 管理中复制对应主机的 Token。管理代理留空时直连面板。
 切换面板域名时也要更新插件的面板地址，服务启动时会从 `/etc/config/forwardx` 重新生成 Agent 配置。
 
+## 开机自启与重连
+
+勾选「启用 Agent」并保存应用后，LuCI 会立即启动服务并设置开机自启。取消勾选并保存会停止服务、取消自启。
+升级 Agent IPK 时会为已启用的设备补齐启动链接。请同时更新 LuCI IPK，在「服务状态」确认开机自启已生效。
+
+密钥模式首次注册遇到网络未就绪时会在后台自动重试，间隔从 5 秒逐步增加到 60 秒。
+注册成功后会保存专属 Token，面板地址和密钥未改变时，后续启动无需再次用密钥注册。
+已绑定的设备无需重复执行发现安装命令。恢复原主机请使用原主机的 Agent Token。
+
+旧版设备若已启用 Agent 但重启后未上线，可在 SSH 中补齐启动链接并检查状态。
+
+```sh
+/etc/init.d/forwardx-agent enable
+/etc/init.d/forwardx-agent enabled && echo '开机自启正常'
+/etc/init.d/forwardx-agent restart
+/etc/init.d/forwardx-agent status
+```
+
 顶部的 **日志** 标签可查看启动错误、当前日志和最近的按日归档日志，也可以刷新或清空日志。
 每个文件最多展示末尾 128 KiB。清空日志不会消除仍然存在的启动错误。
 日志路径为 `/var/log/forwardx-agent/agent-go.log`，保留周期、单文件大小和目录大小

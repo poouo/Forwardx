@@ -2052,12 +2052,12 @@ async function getResourceTrafficSummaries(kind: "group" | "tunnel", resourceIds
   // attribute only their own counters to a tunnel, never the entire template's
   // traffic across other tunnel members. Ownership always comes from the parent.
   const rules = await queryRaw<{
-    id: number; logicalRuleId: number; groupId: number | null; groupEntryId: number | null; tunnelId: number | null;
+    id: number; logicalRuleId: number; groupId: number | null; groupEntryId: number | null; groupExitId: number | null; tunnelId: number | null;
     tunnelEntryId: number | null; tunnelExitId: number | null;
   }>(
     `SELECT r.${q("id")}, COALESCE(p.${q("id")}, r.${q("id")}) AS ${q("logicalRuleId")},
             r.${q("forwardGroupId")} AS ${q("groupId")}, r.${q("tunnelId")} AS ${q("tunnelId")},
-            g.${q("entryGroupId")} AS ${q("groupEntryId")},
+            g.${q("entryGroupId")} AS ${q("groupEntryId")}, g.${q("exitGroupId")} AS ${q("groupExitId")},
             t.${q("entryGroupId")} AS ${q("tunnelEntryId")},
             t.${q("exitGroupId")} AS ${q("tunnelExitId")}
        FROM ${q("forward_rules")} r
@@ -2075,15 +2075,15 @@ async function getResourceTrafficSummaries(kind: "group" | "tunnel", resourceIds
         ${userId !== undefined ? `AND COALESCE(p.${q("userId")}, r.${q("userId")}) = ?` : ""}
         AND ${kind === "tunnel" ? `r.${q("tunnelId")} IN (${placeholders})` : `(
           (r.${q("forwardGroupRuleId")} IS NULL AND (
-            r.${q("forwardGroupId")} IN (${placeholders}) OR g.${q("entryGroupId")} IN (${placeholders})))
+            r.${q("forwardGroupId")} IN (${placeholders}) OR g.${q("entryGroupId")} IN (${placeholders}) OR g.${q("exitGroupId")} IN (${placeholders})))
           OR t.${q("entryGroupId")} IN (${placeholders}) OR t.${q("exitGroupId")} IN (${placeholders}))`}`,
-    [...(userId !== undefined ? [userId] : []), ...ids, ...(kind === "group" ? [...ids, ...ids, ...ids] : [])],
+    [...(userId !== undefined ? [userId] : []), ...ids, ...(kind === "group" ? [...ids, ...ids, ...ids, ...ids] : [])],
   );
   const resourcesByRule = new Map<number, { logicalRuleId: number; resourceIds: number[] }>();
   for (const rule of rules) {
     const isRoot = Number(rule.id) === Number(rule.logicalRuleId);
     const linkedIds = kind === "tunnel" ? [rule.tunnelId] : [
-      ...(isRoot ? [rule.groupId, rule.groupEntryId] : []), rule.tunnelEntryId, rule.tunnelExitId,
+      ...(isRoot ? [rule.groupId, rule.groupEntryId, rule.groupExitId] : []), rule.tunnelEntryId, rule.tunnelExitId,
     ];
     resourcesByRule.set(Number(rule.id), {
       logicalRuleId: Number(rule.logicalRuleId),

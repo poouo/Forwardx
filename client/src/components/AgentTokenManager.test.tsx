@@ -27,7 +27,8 @@ test("unified enrollment reuses command rows without restoring general token cre
   assert.match(source, /api\/agent\/discovery\.sh/);
   assert.doesNotMatch(source, /agentTokens\.create|EnrollmentCard|DEV_ENROLLMENT|registrationMode/);
   const dialog = source.slice(source.indexOf('<Dialog open={showCreate'), source.indexOf('<Dialog open={!!editingToken}'));
-  for (const label of ["安装命令", "卸载命令", "升级命令"]) assert.ok(dialog.includes(`label={translateText("${label}")}`));
+  for (const label of ["安装命令", "卸载命令", "升级命令"]) assert.ok(dialog.includes(`label={"Linux " + translateText("${label}")}`));
+  assert.match(dialog, /<WindowsAgentInstall\s+panelUrl=\{defaultCommandPanelUrl\} ready=\{enrollmentReady\}/);
   assert.doesNotMatch(dialog, /<details|<summary/);
   assert.match(dialog, /max-w-\[42rem\]/);
 });

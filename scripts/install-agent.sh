@@ -149,27 +149,101 @@ is_systemd_host() {
   command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]
 }
 
-remove_service_by_name() {
-  local name="$1"
-  if is_systemd_host; then
-    systemctl stop "$name" 2>/dev/null || true
-    systemctl disable "$name" 2>/dev/null || true
-    rm -f "/etc/systemd/system/$name.service"
-    systemctl daemon-reload 2>/dev/null || true
-  fi
-  if command -v rc-service >/dev/null 2>&1; then
-    rc-service "$name" stop 2>/dev/null || true
-  fi
-  if command -v rc-update >/dev/null 2>&1; then
-    rc-update del "$name" default 2>/dev/null || true
-  fi
-  if [ -x "/etc/init.d/$name" ]; then
-    "/etc/init.d/$name" stop 2>/dev/null || true
-  fi
-  command -v update-rc.d >/dev/null 2>&1 && update-rc.d -f "$name" remove >/dev/null 2>&1 || true
-  command -v chkconfig >/dev/null 2>&1 && chkconfig "$name" off >/dev/null 2>&1 || true
-  rm -f "/etc/init.d/$name"
+# BEGIN ForwardX service cleanup (agent/service_cleanup.sh)
+# POSIX sh. Keep changes pending across calls, then reload once per batch.
+fx_reload=0
+fwx_cleanup_services() {
+  fx_mode=$1
+  shift
+  fx_systemd=0
+  if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then fx_systemd=1; fi
+  for fx_name do
+    case "$fx_name" in ''|-*|.|..|*[!a-zA-Z0-9_.@-]*) return 1 ;; esac
+    fx_unit=$fx_name.service
+    fx_script=/etc/init.d/$fx_name
+    if [ ! -e "$fx_script" ] && [ ! -L "$fx_script" ]; then fx_script=/etc/rc.d/init.d/$fx_name; fi
+    fx_native=0
+    fx_template=$fx_unit
+    case "$fx_name" in *@*) fx_template=${fx_name%%@*}@.service ;; esac
+    for fx_dir in /etc/systemd/system /run/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
+      if [ -f "$fx_dir/$fx_unit" ] || [ -f "$fx_dir/$fx_template" ]; then fx_native=1; break; fi
+    done
+    if [ "$fx_systemd" = 1 ] && { [ "$fx_native" = 1 ] || [ -d "/sys/fs/cgroup/system.slice/$fx_unit" ] || [ -L "/run/systemd/units/invocation:$fx_unit" ] || [ -f "/run/systemd/generator.late/$fx_unit" ]; }; then
+      if ! systemctl stop "$fx_unit" 2>/dev/null && systemctl is-active --quiet "$fx_unit" 2>/dev/null; then return 1; fi
+      if [ "$fx_mode" = remove ]; then systemctl reset-failed "$fx_unit" 2>/dev/null || true; fi
+    elif [ -x "$fx_script" ]; then
+      if command -v rc-service >/dev/null 2>&1; then rc-service "$fx_name" stop 2>/dev/null || true
+      else "$fx_script" stop 2>/dev/null || true; fi
+    fi
+
+    # Disable once, including instances. Old systemctl may leave dangling links.
+    fx_disabled=0
+    for fx_dir in /etc/systemd/system /run/systemd/system; do
+      for fx_link in "$fx_dir"/*.wants/"$fx_unit" "$fx_dir"/*.requires/"$fx_unit" "$fx_dir"/*.upholds/"$fx_unit"; do
+        [ -L "$fx_link" ] || continue
+        if [ "$fx_systemd" = 1 ] && [ "$fx_native" = 1 ] && [ ! -e "$fx_script" ] && [ ! -L "$fx_script" ] && [ "$fx_disabled" = 0 ]; then
+          SYSTEMCTL_SKIP_SYSV=1 systemctl disable --no-reload "$fx_unit" 2>/dev/null || true
+          fx_disabled=1
+        fi
+        if [ -L "$fx_link" ]; then rm -f "$fx_link" || return 1; fi
+        fx_reload=1
+      done
+    done
+    for fx_link in /etc/runlevels/*/"$fx_name"; do
+      [ -L "$fx_link" ] || continue
+      fx_level=${fx_link%/*}
+      if [ "$fx_mode" = stop ] && [ "${fx_level##*/}" != default ]; then continue; fi
+      if command -v rc-update >/dev/null 2>&1; then rc-update del "$fx_name" "${fx_level##*/}" >/dev/null 2>&1 || true; fi
+      if [ -L "$fx_link" ]; then rm -f "$fx_link" || return 1; fi
+    done
+    [ "$fx_mode" = remove ] || continue
+
+    # Remove only this service's S/K symlinks. update-rc.d and chkconfig can
+    # invoke systemctl even on empty removals or recreate disabled K links.
+    for fx_link in /etc/rc?.d/[SK][0-9][0-9]"$fx_name" /etc/rc.d/rc?.d/[SK][0-9][0-9]"$fx_name" /etc/rc.d/[SK][0-9][0-9]"$fx_name"; do
+      [ -L "$fx_link" ] || continue
+      rm -f "$fx_link" || return 1
+      fx_reload=1
+    done
+    for fx_file in "/etc/systemd/system/$fx_unit" "$fx_script"; do
+      if [ -f "$fx_file" ] || [ -L "$fx_file" ]; then rm -f "$fx_file" || return 1; fx_reload=1; fi
+    done
+    for fx_file in "/var/lib/forwardx-agent/service_$fx_name.signature" "/var/log/forwardx-agent/$fx_name.log"; do
+      if [ -f "$fx_file" ] || [ -L "$fx_file" ]; then rm -f "$fx_file" || return 1; fi
+    done
+  done
+  return 0
 }
+
+fwx_flush_services() {
+  if [ "${fx_reload:-0}" = 1 ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || return 1
+  fi
+  fx_reload=0
+}
+# END ForwardX service cleanup
+
+remove_service_by_name() {
+  fwx_cleanup_services remove "$1"
+}
+
+# Include boot entries whose script or unit has already disappeared.
+remove_forwardx_services() {
+  for fx_path in /etc/systemd/system/forwardx-*.service /etc/init.d/forwardx-* /etc/rc.d/init.d/forwardx-* \
+    /etc/systemd/system/*.{wants,requires,upholds}/forwardx-*.service /run/systemd/system/*.{wants,requires,upholds}/forwardx-*.service \
+    /etc/runlevels/*/forwardx-* /etc/rc?.d/[SK][0-9][0-9]forwardx-* /etc/rc.d/rc?.d/[SK][0-9][0-9]forwardx-* /etc/rc.d/[SK][0-9][0-9]forwardx-*; do
+    [ -f "$fx_path" ] || [ -L "$fx_path" ] || continue
+    fx_svc=${fx_path##*/}
+    fx_svc=${fx_svc%.service}
+    fx_svc=${fx_svc#[SK][0-9][0-9]}
+    case "$fx_svc" in
+      forwardx-socat-*|forwardx-realm-*|forwardx-gost-*|forwardx-nginx|forwardx-udp2raw-*|forwardx-runtime|forwardx-tunnel-runtime|forwardx-gost|forwardx-tunnels)
+        remove_service_by_name "$fx_svc" || return 1 ;;
+    esac
+  done
+  fwx_flush_services
+}
+# END ForwardX uninstall helpers
 
 read_existing_config() {
   EXISTING_PANEL_URL=""
@@ -338,6 +412,7 @@ do_uninstall() {
   echo "======================================"
 
   remove_service_by_name "$SERVICE_NAME"
+  remove_forwardx_services
 
   if command -v nft >/dev/null 2>&1; then
     nft delete table inet forwardx_connection_limits 2>/dev/null || true
@@ -383,19 +458,6 @@ do_uninstall() {
   for pid in $(pgrep -f "[s]ocat.*LISTEN" 2>/dev/null || true); do
     if [ "$pid" = "$$" ] || [ "$pid" = "$PPID" ]; then continue; fi
     kill "$pid" 2>/dev/null || true
-  done
-
-  for SVC in /etc/systemd/system/forwardx-socat-*.service /etc/systemd/system/forwardx-realm-*.service /etc/systemd/system/forwardx-gost-*.service /etc/systemd/system/forwardx-nginx.service /etc/systemd/system/forwardx-udp2raw-*.service /etc/systemd/system/forwardx-runtime.service /etc/systemd/system/forwardx-tunnel-runtime.service /etc/systemd/system/forwardx-gost.service /etc/systemd/system/forwardx-tunnels.service; do
-    if [ -f "$SVC" ]; then
-      SVCNAME="$(basename "$SVC" .service)"
-      remove_service_by_name "$SVCNAME"
-    fi
-  done
-  for SVC in /etc/init.d/forwardx-socat-* /etc/init.d/forwardx-realm-* /etc/init.d/forwardx-gost-* /etc/init.d/forwardx-nginx /etc/init.d/forwardx-udp2raw-* /etc/init.d/forwardx-runtime /etc/init.d/forwardx-tunnel-runtime /etc/init.d/forwardx-gost /etc/init.d/forwardx-tunnels; do
-    if [ -f "$SVC" ]; then
-      SVCNAME="$(basename "$SVC")"
-      remove_service_by_name "$SVCNAME"
-    fi
   done
 
   rm -f "$GO_AGENT_BIN" "$FXP_BIN" "$RUNTIME_BIN" "$NGINX_BIN" /usr/local/bin/forwardx-udp2raw

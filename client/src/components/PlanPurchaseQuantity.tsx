@@ -1,4 +1,5 @@
 import { t } from "@/i18n";
+import { planDurationText } from "@/lib/planDisplay";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -38,7 +39,7 @@ export function PlanPurchaseQuantity({ value, onChange, durationDays, disabled, 
         </Button>
       </div>
       {showHelp && <p id="plan-purchase-help" className={`text-xs ${valid ? "text-muted-foreground" : "text-destructive"}`}>
-        {valid ? t("共 {0} 天", [durationDays * Number(value)])
+        {valid ? t("共 {0}", [planDurationText(durationDays * Number(value), Number(value))])
           : t("请选择有效数量")}
       </p>}
     </div>

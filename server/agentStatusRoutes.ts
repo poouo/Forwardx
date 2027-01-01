@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import * as db from "./db";
+import { isReverseTunnel } from "../shared/tunnelDirection";
 import { appendPanelLog } from "./_core/panelLogger";
 import { pushAgentRefresh, requestHostTcping } from "./agentEvents";
 import * as hopRepo from "./repositories/tunnelRepository";
@@ -238,6 +239,12 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
       }
       return { status: 200, body: { success: true } };
     }
+    if (isForwardXTunnel(tunnel) && isReverseTunnel(tunnel) && isEntryHost && reportedPort === Number(tunnel.reverseListenPort)) {
+      // The entry owns the reverse listener. Keep its readiness separate
+      // from the exit's running status so the last rule can stop the group.
+      recordTunnelRuntimeHostStatus(tunnelId, host.id, !!isRunning);
+      return { status: 200, body: { success: true } };
+    }
     if (isForwardXTunnel(tunnel) && Number(tunnel.exitHostId) !== Number(host.id) && !isExtraExit) {
       if (shouldLogStatus(`tunnel:${tunnelId}:ignored:${host.id}`, `running=${!!isRunning}`, !!message)) {
         appendPanelLog("info", `[Tunnel] status ignored non-exit ForwardX tunnel=${tunnelId} name=${safeStatusLogText((tunnel as any)?.name)} ${hostLogText} running=${!!isRunning}${logMessage !== "-" ? ` message=${logMessage}` : ""}`);
@@ -340,7 +347,9 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
     const confirmed = isRunning === false && reportedRulePort === currentRulePort &&
       entryHosts.includes(Number(host.id)) &&
       ((payload.op === "remove" && payload.success === true) || legacyStop);
-    if (!confirmed || (rule.isEnabled && !rule.pendingDelete)) {
+    // A disabled parent keeps its child rules enabled for reactivation.
+    // Acknowledge a confirmed stop without altering the rule's saved switch.
+    if (!confirmed || (rule.isEnabled && !rule.pendingDelete && (!ruleTunnel || ruleTunnel.isEnabled))) {
       if (shouldLogStatus(`remove:${ruleId}:${host.id}`, "unconfirmed", true)) {
         appendPanelLog("warn", `[Rule] removal unconfirmed rule=${ruleId} ${hostLogText} port=${currentRulePort} message=${logMessage}`);
       }
@@ -373,6 +382,7 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
     && !isRunning
     && !!(rule as any).isEnabled
     && !(rule as any).pendingDelete
+    && (!ruleTunnel || ruleTunnel.isEnabled)
     && !!(rule as any).telegramErrorNotifyEnabled
   ) {
     void (async () => {

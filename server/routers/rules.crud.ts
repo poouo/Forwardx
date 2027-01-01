@@ -1,3 +1,5 @@
+import { isWindowsAgentHost } from "../../shared/agentPlatform";
+import { windowsRuleError } from "../windowsAgent";
 import { isValidTargetHost } from "../../shared/ruleTarget";
 import { proxyOverrideDisabledReason, proxyOverrideValue, type ProxyProtocolOverride } from "../../shared/proxyProtocol";
 import { resolveRuleProxyProtocolOptions } from "../gostProxyProtocol";
@@ -8,7 +10,7 @@ import { protectedProcedure, router } from "../_core/trpc";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { assertNoDirectSelfForwardLoop } from "../directForwardLoop";
-import { ruleLimitInputShape, ruleLimitPatch, hasRuleLimitInput, validateRuleLimitInput, validateRuleRateLimitTargets } from "./ruleLimitInput";
+import { ruleLimitInputShape, ruleLimitPatch, hasRuleLimitInput, validateRuleLimitInput, validateRuleLimitTargets } from "./ruleLimitInput";
 import { assertRuleWritable, isAdminManagedRule } from "../../shared/ruleLimits";
 import { reconcileRuleLimits } from "../ruleLimits";
 import * as db from "../db";
@@ -773,9 +775,13 @@ async function notifyCommittedTunnel(...args: Parameters<typeof pushTunnelEndpoi
 async function validateFamilies(input:any,tool:string,group:any,previous:any,hostId?:number,tunnel=false){
   const selected=await ruleFamilies(input,group,previous,tunnel);
   const effective=effectiveFamilies(group||{},selected);
-  if(!effective.listenFamily && !effective.targetFamily) return selected;
   const ids=group?await db.getForwardGroupRuleEntryHostIds(group.id):[Number(hostId)];
-  checkFamilyBackend(effective,tool,await Promise.all(ids.map(id=>db.getHostById(id))));
+  const hosts=await db.getHostsByIds(ids);
+  if (hosts.some(host => isWindowsAgentHost(host.osInfo))) {
+    const error=windowsRuleError({...previous,...input,forwardType:tool,tunnelId:tunnel || group?.groupType === "tunnel"}, group?.groupMode === "chain");
+    if (error) throw new TRPCError({code:"BAD_REQUEST",message:error});
+  }
+  if (effective.listenFamily || effective.targetFamily) checkFamilyBackend(effective,tool,hosts);
   return selected;
 }
 
@@ -1004,7 +1010,7 @@ export const crudRulesRouter = router({
     })
     .mutation(async ({ input, ctx }) => {
       validateRuleLimitInput(ctx.user.role, input);
-      await validateRuleRateLimitTargets(input);
+      await validateRuleLimitTargets(input);
       if (ctx.user.role === "admin" && (hasRuleLimitInput(input) || (input.userId && input.userId !== ctx.user.id))) {
         Object.assign(input, { adminManaged: true });
       }
@@ -1282,7 +1288,7 @@ export const crudRulesRouter = router({
       if (ctx.user.role === "admin" && (isAdminManagedRule(rule) || hasRuleLimitInput(input))) {
         Object.assign(input, { adminManaged: true });
       }
-      await validateRuleRateLimitTargets({ ...rule, ...input });
+      await validateRuleLimitTargets({ ...rule, ...input });
       if ((rule as any).forwardGroupRuleId) throw new Error("转发组成员规则由系统维护，不能直接修改");
       await requireRuleTelegramNotifyReady(input.telegramErrorNotifyEnabled);
 

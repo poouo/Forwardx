@@ -138,7 +138,11 @@ test("latency series resolve direct rules, active forward-group children, tunnel
     assert.equal((await probes.getLatestHostProbeServiceStats([45]))?.get(45)?.latencyMs, 90);
     assert.equal((await probes.getLatestHostProbeServiceStats([45], 1))?.get(45)?.latencyMs, 70);
 
+    let yielded = false;
+    setImmediate(() => { yielded = true; });
     const denseServiceSeries = await probes.getHostProbeServiceSeries({ serviceIds: [50, 51, 52], hostId: 1, hours: 24 });
+    assert.ok(yielded, "a large SQLite history query must yield to other requests");
+    assert.equal(denseServiceSeries.reduce((total, item) => total + item.probeCount, 0), denseRows.length);
     assert.ok(denseServiceSeries.length > 600 && denseServiceSeries.length < 1_200);
     assert.deepEqual(new Set(denseServiceSeries.map((item) => item.serviceId)), new Set([50, 51, 52]));
     for (const serviceId of [50, 51, 52]) {
@@ -148,6 +152,7 @@ test("latency series resolve direct rules, active forward-group children, tunnel
       assert.ok(ageSeconds <= 24 * 60 * 60 + 10 * 60, "dense series starts too early: " + ageSeconds + "s old");
     }
     const denseUnscopedSeries = await probes.getHostProbeServiceSeries({ serviceIds: [50, 51, 52], hours: 24 });
+    assert.deepEqual(denseUnscopedSeries, denseServiceSeries, "window boundaries must preserve every probe on a shared timestamp");
     assert.ok(denseUnscopedSeries.length > 600 && denseUnscopedSeries.length < 1_200);
     assert.deepEqual(new Set(denseUnscopedSeries.map((item) => item.hostId)), new Set([1]));
 

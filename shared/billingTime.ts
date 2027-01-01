@@ -105,13 +105,35 @@ export function billingStartOfCalendarDay(value: Date | number | string) {
   return billingStartOfDay(year, month, day);
 }
 
-export function billingAddMonthsClamped(value: Date | number | string, months: number) {
+/**
+ * anchorDay keeps the original monthly billing day across short months
+ * (1/31 -> 2/28 -> 3/31). It is ignored when value no longer falls on that day,
+ * e.g. after an administrator manually changed the date.
+ */
+export function billingAnchorDayFor(value: Date | number | string, anchorDay?: number | null) {
+  const { year, month, day } = billingCalendarParts(value);
+  return anchorDay && Number.isInteger(anchorDay) && anchorDay >= 1 && anchorDay <= 31
+    && Math.min(anchorDay, billingDaysInMonth(year, month)) === day ? anchorDay : day;
+}
+
+/** Calendar months for a plan duration; null means it is counted in plain days. */
+export function billingPlanMonths(durationDays: number, quantity = 1) {
+  // Use the purchased unit: 73 monthly terms and 6 annual terms both encode
+  // as 2190 days but represent different numbers of calendar months.
+  if (!Number.isSafeInteger(quantity) || quantity < 1) return null;
+  const unit = durationDays / quantity;
+  if (!Number.isSafeInteger(unit) || unit <= 0) return null;
+  if (unit % 365 === 0) return (unit / 365) * 12 * quantity;
+  return unit % 30 === 0 ? (unit / 30) * quantity : null;
+}
+
+export function billingAddMonthsClamped(value: Date | number | string, months: number, anchorDay?: number | null) {
   const date = validDate(value);
   const current = billingCalendarParts(date);
   const monthIndex = current.year * 12 + current.month - 1 + Math.trunc(months);
   const year = Math.floor(monthIndex / 12);
   const month = monthIndex - year * 12 + 1;
-  const day = Math.min(current.day, billingDaysInMonth(year, month));
+  const day = Math.min(anchorDay ? billingAnchorDayFor(date, anchorDay) : current.day, billingDaysInMonth(year, month));
   return billingDateTime(
     year,
     month,

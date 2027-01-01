@@ -39,6 +39,21 @@ after(async () => {
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
+test("admin-created users keep their chosen forwarding access after permission checks without a plan", async () => {
+  const admin = (await import("./routers/users")).usersRouter.createCaller(context("admin"));
+  const { ensureUserForwardAccessReady } = await import("./repositories/billingRepository");
+  const { getUserById } = await import("./repositories/userRepository");
+  for (const enabled of [true, false]) {
+    const { id } = await admin.create({ username: "created-" + enabled, password: "fixture-password", canAddRules: enabled });
+    assert.equal((await ensureUserForwardAccessReady(id)).allowed, enabled);
+    const user = (await getUserById(id))!;
+    assert.equal(user.canAddRules, enabled);
+    assert.equal(user.manualCanAddRules, enabled);
+    assert.equal(user.allowForwardXTunnel, enabled);
+    assert.equal(user.manualAllowForwardXTunnel, enabled);
+  }
+});
+
 test("ordinary users cannot mint infrastructure or recover tokens, even when they own legacy resources", async () => {
   await runtime.insertAndGetId("hosts", { id: 10, name: "legacy-user-host", ip: "192.0.2.10", userId: 2, agentToken: "legacy-host-secret" });
   await runtime.insertAndGetId("agent_tokens", { id: 10, token: "legacy-user-secret", userId: 2 });

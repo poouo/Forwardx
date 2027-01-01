@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -8,6 +9,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 import express from "express";
 import {
+  mimicPublisherMessage,
   mimicTokenId,
   parseMimicArtifactDescriptor,
   registerMimicBuildCacheRoutes,
@@ -18,6 +20,7 @@ import {
 } from "./mimicBuildCache";
 
 const run = promisify(execFile);
+const publisher = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
 const TOKEN = "agent-token-for-mimic-cache-tests";
 const KERNEL_BUILD = "a".repeat(64);
 
@@ -46,6 +49,10 @@ async function withCacheServer<T>(work: (baseUrl: string, cacheDir: string) => P
   const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-mimic-cache-test-"));
   const previous = process.env.FORWARDX_MIMIC_CACHE_DIR;
   process.env.FORWARDX_MIMIC_CACHE_DIR = cacheDir;
+  const previousKey = process.env.FORWARDX_MIMIC_VERIFY_KEY_FILE;
+  const verifyKey = path.join(cacheDir, "publisher.pub");
+  fs.writeFileSync(verifyKey, publisher.publicKey.export({ type: "spki", format: "pem" }));
+  process.env.FORWARDX_MIMIC_VERIFY_KEY_FILE = verifyKey;
   const app = express();
   const router = express.Router();
   registerMimicBuildCacheRoutes(router, { loadTokens: async () => [TOKEN], log: () => undefined });
@@ -57,6 +64,8 @@ async function withCacheServer<T>(work: (baseUrl: string, cacheDir: string) => P
     return await work(`http://127.0.0.1:${address.port}`, cacheDir);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+    if (previousKey === undefined) delete process.env.FORWARDX_MIMIC_VERIFY_KEY_FILE;
+    else process.env.FORWARDX_MIMIC_VERIFY_KEY_FILE = previousKey;
     if (previous === undefined) delete process.env.FORWARDX_MIMIC_CACHE_DIR;
     else process.env.FORWARDX_MIMIC_CACHE_DIR = previous;
     fs.rmSync(cacheDir, { recursive: true, force: true });
@@ -113,28 +122,48 @@ test("the cache rejects unsigned and tampered requests over HTTP", async () => {
     assert.equal((await fetch(url, { headers: signed("GET") })).status, 404);
     // A GET signature cannot be replayed as an upload.
     assert.equal((await fetch(url, { method: "PUT", body, headers: { ...signed("GET"), "x-mimic-sha256": sha, "content-type": "application/octet-stream" } })).status, 401);
+    const publish = (digest: string) => crypto.sign("sha256", Buffer.from(mimicPublisherMessage(descriptor, digest)), publisher.privateKey).toString("base64");
+    const upload = (signature = "") => fetch(url, { method: "PUT", body, headers: {
+      ...signed("PUT", sha), "x-mimic-sha256": sha, "x-mimic-publisher-signature": signature, "content-type": "application/octet-stream",
+    } });
+    assert.equal((await upload()).status, 403, "valid Agent credentials do not grant publishing");
+    assert.equal((await upload(publish("0".repeat(64)))).status, 403);
     // A module for another kernel is refused even with a valid signature.
     const wrong = fakeModule("6.1.0-18-amd64");
     const wrongSha = (await import("node:crypto")).createHash("sha256").update(wrong).digest("hex");
-    assert.equal((await fetch(url, { method: "PUT", body: wrong, headers: { ...signed("PUT", wrongSha), "x-mimic-sha256": wrongSha, "content-type": "application/octet-stream" } })).status, 422);
-    assert.equal((await fetch(url, { method: "PUT", body, headers: { ...signed("PUT", sha), "x-mimic-sha256": sha, "content-type": "application/octet-stream" } })).status, 200);
+    assert.equal((await fetch(url, { method: "PUT", body: wrong, headers: { ...signed("PUT", wrongSha), "x-mimic-sha256": wrongSha, "x-mimic-publisher-signature": publish(wrongSha), "content-type": "application/octet-stream" } })).status, 422);
+    assert.equal((await upload(publish(sha))).status, 200);
     const hit = await fetch(url, { headers: signed("GET") });
     assert.equal(hit.status, 200);
     assert.equal(hit.headers.get("x-mimic-sha256"), sha);
+    assert.equal(hit.headers.get("x-mimic-response-signature"), signMimicArtifactRequest(TOKEN, "RESPONSE", descriptor, sha));
     assert.deepEqual(Buffer.from(await hit.arrayBuffer()), body);
+    const key = process.env.FORWARDX_MIMIC_VERIFY_KEY_FILE!;
+    delete process.env.FORWARDX_MIMIC_VERIFY_KEY_FILE;
+    assert.equal((await upload(publish(sha))).status, 403);
+    assert.equal((await fetch(url, { headers: signed("GET") })).status, 404);
+    process.env.FORWARDX_MIMIC_VERIFY_KEY_FILE = key;
+    const directory = path.join(process.env.FORWARDX_MIMIC_CACHE_DIR!, "signed-v2");
+    const stored = path.join(directory, fs.readdirSync(directory).find(f => f.endsWith(".bin"))!);
+    fs.appendFileSync(stored, "changed");
+    assert.equal((await fetch(url, { headers: signed("GET") })).status, 404);
   });
 });
 
-test("the installer script uploads and downloads through the panel cache", { skip: process.platform === "win32" }, async () => {
+const shell = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash";
+test("the installer script uploads and downloads through the panel cache", { skip: process.platform === "win32" && !fs.existsSync(shell) }, async () => {
   await withCacheServer(async (baseUrl) => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-mimic-script-test-"));
     try {
       const script = path.join(process.cwd(), "scripts/install-mimic.sh");
-      const bash = (body: string, token = TOKEN) => run("bash", ["-c", `
+      const signingKey = path.join(work, "builder.pem");
+      fs.writeFileSync(signingKey, publisher.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+      const bash = (body: string, token = TOKEN) => run(shell, ["-c", `
         set -Eeuo pipefail
-        FORWARDX_MIMIC_SOURCE_ONLY=1 . "${script}"
+        FORWARDX_MIMIC_SOURCE_ONLY=1 . "${script.replaceAll("\\", "/")}"
+        ${process.platform === "win32" ? `uname() { case "$1" in -r) echo 6.12.9-test ;; -m) echo x86_64 ;; -v) echo test-build ;; *) command uname "$@" ;; esac; }` : ""}
         ${body}
-      `], { env: { ...process.env, FORWARDX_PANEL_URL: `${baseUrl}/`, FORWARDX_AGENT_TOKEN: token, WORK: work } });
+      `], { env: { ...process.env, FORWARDX_PANEL_URL: `${baseUrl}/`, FORWARDX_AGENT_TOKEN: token, FORWARDX_MIMIC_SIGNING_KEY_FILE: signingKey.replaceAll("\\", "/"), WORK: work.replaceAll("\\", "/") } });
 
       // First host: nothing cached yet, so it builds and shares the result.
       await assert.rejects(bash(`mimic_cache_download kmod kfunc "$WORK/miss.ko"`));

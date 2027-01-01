@@ -184,7 +184,10 @@ func handleSelfTest(cfg Config, t selfTest) {
 				attemptTimeout = remaining
 			}
 		}
-		if t.ReverseGost != nil {
+		if t.ReverseFXP {
+			measurement := probeReverseFXP(t.TunnelID, t.TargetPort, attemptTimeout)
+			latency, reachable = measurement.LatencyMs, measurement.Reachable
+		} else if t.ReverseGost != nil {
 			measurement := probeReverseGost(t.TargetPort, *t.ReverseGost, attemptTimeout)
 			latency, reachable = measurement.LatencyMs, measurement.Reachable
 		} else if t.WireGuardPeerID != "" && t.TunnelID > 0 {

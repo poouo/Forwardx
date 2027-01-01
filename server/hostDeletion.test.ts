@@ -53,7 +53,26 @@ test("member removal synchronizes templates, preserves healthy siblings and safe
       assert.equal(impact.pendingCleanupCount, 1);
       await assert.rejects(() => deletion.deleteHostWithImpact(1, true), /清理/);
       await rules.finalizeForwardRuleDelete(removed.id);
-      await deletion.deleteHostWithImpact(1);
+      // A pending upgrade on another host must survive multi-batch history cleanup.
+      const hosts = await mod("server/repositories/hostRepository.ts");
+      const taskId = await hosts.requestHostAgentUpgrade(2, "2.3.314");
+      await runtime.executeRaw('WITH RECURSIVE samples(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM samples WHERE n<2001) INSERT INTO host_probe_service_stats (serviceId,hostId,recordedAt) SELECT 1,1,? FROM samples', [now]);
+      await insert("host_probe_service_stats", { serviceId: 1, hostId: 2, recordedAt: now });
+      const sqlite = runtime.requireSqlite();
+      const prepare = sqlite.prepare;
+      const batches = [];
+      sqlite.prepare = function(sql, ...args) {
+        if (/^DELETE FROM "host_probe_service_stats".* IN \(SELECT/i.test(sql)) batches.push(sql);
+        return prepare.call(this, sql, ...args);
+      };
+      try {
+        await deletion.deleteHostWithImpact(1);
+      } finally { sqlite.prepare = prepare; }
+      assert.equal(batches.length, 3);
+      const plan = sqlite.prepare("EXPLAIN QUERY PLAN " + batches[0]).all(1).map(row => row.detail).join(" | ");
+      assert.doesNotMatch(plan, /USE TEMP B-TREE|SCAN host_probe_service_stats/i, plan);
+      assert.deepEqual(await runtime.queryRaw("SELECT hostId FROM host_probe_service_stats"), [{ hostId: 2 }]);
+      assert.deepEqual(await runtime.queryRaw("SELECT agentUpgradeId,agentUpgradeState FROM hosts WHERE id=2"), [{ agentUpgradeId: taskId, agentUpgradeState: "requested" }]);
       assert.deepEqual(await runtime.queryRaw('SELECT "id" FROM "hosts" WHERE "id" = 1'), []);
       assert.deepEqual(await runtime.queryRaw('SELECT "hostId" FROM "forward_rules" WHERE "id" = 100'), [{ hostId: 2 }]);
       assert.deepEqual(await runtime.queryRaw('SELECT "isRunning" FROM "forward_rules" WHERE "id" = ?', [kept.id]), [{ isRunning: 1 }]);

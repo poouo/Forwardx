@@ -57,6 +57,7 @@ before(async () => {
   });
   (await import("./agentHeartbeatRoute")).registerAgentHeartbeatRoute(app);
   (await import("./agentReportRoutes")).registerAgentReportRoutes(app);
+  (await import("./agentStatusRoutes")).registerAgentStatusRoutes(app);
   server = app.listen(0, "127.0.0.1");
   await new Promise<void>((done) => server.once("listening", done));
 });
@@ -278,6 +279,8 @@ test("reverse ForwardX V1, V3, and UDP-optimized V2 deliver entry and exit rule 
   for (const [version, variant, port] of [["v1", "standard", 23020], ["v3", "standard", 23030], ["v2", "forwardxudp", 23040]] as const) {
     const created = await admin.create({
       ...reverseV2, name: `reverse ${version} ${variant}`, forwardxVersion: version,
+      // Reserve a separate control port so random allocation cannot take this or the next rule port.
+      reverseListenPort: port + 1,
       wireguardVariant: variant,
       ...(version === "v3" ? { v3Transport: "tls" } : {}),
     });
@@ -286,7 +289,8 @@ test("reverse ForwardX V1, V3, and UDP-optimized V2 deliver entry and exit rule 
       forwardType: "gost", protocol: "both", sourcePort: port,
       targetIp: "192.0.2.80", targetPort: 8080,
     });
-    const entryPlan = collect(await heartbeat(11)).find((action: any) => action.fxp?.tunnelId === created.id)?.fxp;
+    const entryHeartbeat = await heartbeat(11);
+    const entryPlan = collect(entryHeartbeat).find((action: any) => action.fxp?.tunnelId === created.id)?.fxp;
     const exitActions = collect(await heartbeat(22)).filter((action: any) => action.fxp?.tunnelId === created.id);
     assert.ok(!exitActions.some(action => action.fxp.role === "exit"), "reverse control must not start a regular FXP exit");
     const exitPlan = exitActions[0]?.fxp;
@@ -299,6 +303,22 @@ test("reverse ForwardX V1, V3, and UDP-optimized V2 deliver entry and exit rule 
     assert.equal(exitPlan.role, "reverse-exit");
     assert.equal(exitPlan.entries[0].targetIp, "192.0.2.80");
     assert.equal(exitPlan.entries[0].targetPort, 8080);
+    const probe = entryHeartbeat.tunnelProbes.find((item: any) => item.tunnelId === created.id);
+    assert.equal(probe.reverseFxp, true);
+    assert.equal(probe.reverseGost, undefined);
+    assert.equal(probe.targetPort, entryPlan.reverseListenPort);
+    const { isTunnelRuntimeHostReady } = await import("./tunnelRuntimeStatus");
+    await agentPost(11, "rule-status", {
+      tunnelId: created.id, statusType: "tunnel", forwardType: "forwardx",
+      sourcePort: entryPlan.reverseListenPort, isRunning: true,
+    });
+    assert.equal(isTunnelRuntimeHostReady(created.id, 11), true);
+    assert.equal(isTunnelRuntimeHostReady(created.id, 22), false);
+    // With no business rules left, remove the correct transport's control listener.
+    await runtime.executeRaw('UPDATE "forward_rules" SET "isEnabled" = 0 WHERE "tunnelId" = ?', [created.id]);
+    const stop = collect(await heartbeat(11)).find((a: any) => a.fxp?.tunnelId === created.id && a.fxp.role === "reverse-entry-group");
+    assert.equal(stop?.op, "remove");
+    assert.equal(stop?.fxp.transportVersion, entryPlan.transportVersion);
   }
 });
 

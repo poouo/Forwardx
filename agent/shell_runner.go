@@ -19,6 +19,23 @@ func runShell(cmd string) bool {
 }
 
 func runShellWithOutput(cmd string) (bool, string) {
+	deferReload := false
+	if strings.HasPrefix(cmd, cleanupPrefix) {
+		if names := standaloneCleanupNames(cmd); len(names) > 0 {
+			found := false
+			for _, name := range names {
+				if strings.Contains(name, "@") || hasManagedServiceResidue(name) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return true, ""
+			}
+			deferReload = true
+			cmd = deferredCleanupShell(cmd)
+		}
+	}
 	if len(cmd) > shellInlineMaxBytes {
 		logVerbosef("exec: long shell command bytes=%d via temp script", len(cmd))
 	} else {
@@ -61,6 +78,11 @@ func runShellWithOutput(cmd string) (bool, string) {
 	}
 	if elapsed >= actionShellSlowThreshold {
 		logf("exec slow duration=%s temp=%v retriedTemp=%v outputBytes=%d %s", elapsed.Round(time.Millisecond), viaTemp, retriedViaTemp, len(out), shellCommandLogSummary(cmd))
+	}
+	if deferReload && strings.HasSuffix(strings.TrimSpace(string(out)), reloadSignal) {
+		if !systemdManagedServiceBatcher.enqueue(managedServiceStartRequest{reloadOnly: true}) {
+			return false, "systemd daemon-reload failed after service cleanup"
+		}
 	}
 	return true, ""
 }
@@ -113,12 +135,7 @@ func runShellBatch(commands []string) bool {
 }
 
 func runShellBatchWithOutput(commands []string) (bool, string) {
-	filtered := make([]string, 0, len(commands))
-	for _, cmd := range commands {
-		if strings.TrimSpace(cmd) != "" && !obsoleteServiceAbsent(cmd) {
-			filtered = append(filtered, cmd)
-		}
-	}
+	filtered := groupManagedCleanupCommands(commands)
 	if len(filtered) == 0 {
 		return true, ""
 	}

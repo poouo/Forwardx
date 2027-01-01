@@ -1,4 +1,3 @@
-import crypto from "crypto";
 import { isSelfTestMeta, type SelfTestMeta } from "../shared/agentDtos";
 import { linkProbeMethodForRule, normalizeLinkProbeMethod } from "../shared/latencyProbe";
 
@@ -61,11 +60,12 @@ export function hasAgentVersionChanged(
 }
 
 export function tunnelSecretSeed(tunnel: any) {
-  if (tunnel?.secret) return String(tunnel.secret);
-  return crypto
-    .createHash("sha256")
-    .update(`forwardx-tunnel:${tunnel?.id}:${tunnel?.entryHostId}:${tunnel?.exitHostId}`)
-    .digest("hex");
+  // Only the database may provision a seed. Per-heartbeat generation would
+  // give peers different credentials, and missing data must never be guessed.
+  if (typeof tunnel?.secret !== "string" || !tunnel.secret.trim()) {
+    throw new Error("Tunnel credentials unavailable; retry after synchronization");
+  }
+  return tunnel.secret;
 }
 
 export function parseSelfTestMeta(message: unknown): SelfTestMeta | null {

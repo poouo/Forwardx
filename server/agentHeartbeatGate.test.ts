@@ -105,8 +105,8 @@ test("retires stale ForwardX Nginx state without requiring or reinstalling Nginx
   assert.deepEqual(plan.preCommands, []);
   assert.deepEqual(plan.managedConfigs, []);
   assert.equal(plan.commands.length, 3);
-  assert.match(commands, /systemctl disable 'forwardx-nginx'\.service/);
-  assert.match(commands, /rm -f "\$systemd_unit"/);
+  assert.match(commands, /fwx_cleanup_services remove 'forwardx-nginx'/);
+  assert.match(commands, /systemctl disable --no-reload/);
   assert.match(commands, /\[\/]usr\/local\/bin\/forwardx-nginx\.\*\[\/]etc\/forwardx\/nginx\/nginx\[\.\]conf/);
   assert.match(commands, /kill -KILL/);
   assert.match(commands, /'\/etc\/forwardx\/nginx\/nginx\.conf\.forwardx-last-good'/);
@@ -705,7 +705,12 @@ test("stable heartbeat plans yield to work and periodic full audits", () => {
   ]) {
     assert.equal(cache.match(8, { ...input, ...blocker }), null);
   }
-  now += 10_000;
+  const plan = cache.match(8, input)!;
+  cache.remember(9, { ...plan, auditIntervalMs: 2_000 });
+  now += 2_000;
+  assert.equal(cache.match(9, input), null, "a dispatch node must refresh remote exit readiness promptly");
+  assert.ok(cache.match(8, input));
+  now += 8_000;
   assert.equal(cache.match(8, input), null, "periodic audit must rebuild even when SSE invalidation was missed");
 });
 

@@ -15,7 +15,7 @@ test("purchase period control shows total validity and accessible input in both 
       await initializeLanguage();
       const html = renderToStaticMarkup(<PlanPurchaseQuantity value="5" onChange={() => {}} durationDays={30} disabled={false} valid />);
       assert.match(html, language === "en" ? /Quantity/ : /购买数量/);
-      assert.match(html, language === "en" ? /150 days total/ : /共 150 天/);
+      assert.match(html, language === "en" ? /5 months total/ : /共 5 个月/);
       assert.doesNotMatch(html, /每期|期数|>期<|[Pp]eriods?|流量及其他额度/);
       assert.match(html, /value="5"/);
       assert.match(html, /max="100"/);
@@ -62,16 +62,18 @@ test("checkout benefits follow the selected cycle and quantity without multiplyi
       renderToStaticMarkup(<PlanCheckoutBenefits plan={plan} durationDays={planPurchaseQuote(plan, quantity, cycle)?.durationDays} />);
     const monthly = render("1", 30);
     const twoQuarters = render("2", 90);
-    assert.match(monthly, /30 days/);
+    assert.match(monthly, /1 month/);
+    assert.match(renderToStaticMarkup(<PlanCheckoutBenefits plan={plan} durationDays={7} />), /7 days/);
+    assert.match(renderToStaticMarkup(<PlanCheckoutBenefits plan={plan} durationDays={2190} quantity={73} />), /73 months/);
     assert.doesNotMatch(monthly, /resets monthly/);
-    assert.match(twoQuarters, /180 days/);
+    assert.match(twoQuarters, /6 months/);
     assert.match(twoQuarters, /resets monthly/);
     for (const html of [monthly, twoQuarters]) {
       assert.match(html, /100 GB/);
       assert.match(html, /3 ports/);
       assert.match(html, /50 Mbps/);
     }
-    assert.doesNotMatch(render("", 90), /180 days|resets monthly/);
+    assert.doesNotMatch(render("", 90), /6 months|resets monthly/);
     assert.match(renderToStaticMarkup(<PlanCheckoutBenefits plan={{ ...plan, trafficLimit: 0 }} durationDays={0} />), /Never Expires/);
     const custom = { ...plan, description: "**Custom plan description**" };
     const customMonthly = renderToStaticMarkup(<PlanCheckoutBenefits plan={custom} durationDays={30} />);
@@ -80,8 +82,8 @@ test("checkout benefits follow the selected cycle and quantity without multiplyi
       assert.match(html, /<strong>Custom plan description<\/strong>/);
       assert.doesNotMatch(html, /Plan Benefits|100 GB|3 ports/);
     }
-    assert.match(customMonthly, /30 days/);
-    assert.match(customQuarterly, /90 days.*resets monthly/s);
+    assert.match(customMonthly, /1 month/);
+    assert.match(customQuarterly, /3 months.*resets monthly/s);
   } finally {
     setLanguagePreference(previous);
     await initializeLanguage();

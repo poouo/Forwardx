@@ -528,6 +528,7 @@ type tcpingTask struct {
 	SeriesKey       string
 	SeriesLabel     string
 	WireGuardPeerID string
+	ReverseFXP      bool
 	ReverseGost     *reverseGostProbe
 	SourcePort      int
 	ProbeKey        string
@@ -609,6 +610,10 @@ func compactTrafficStat(stat map[string]any) []any {
 }
 
 func hostTrafficSnapshot() map[string]any {
+	if platformNetworkBytes != nil {
+		in, out := platformNetworkBytes()
+		return map[string]any{"bytesIn": in, "bytesOut": out}
+	}
 	return map[string]any{
 		"bytesIn":  netBytes(0),
 		"bytesOut": netBytes(1),
@@ -1066,6 +1071,12 @@ func completePendingTrafficReport(report pendingTrafficReport) error {
 	updates := pendingTrafficBaselineUpdates(report.Baselines)
 	currentUpdates := updates[:0]
 	for _, update := range updates {
+		// Native Windows listeners have no Linux port_*.rule files. A unique
+		// listener epoch keeps a delayed ACK separate from a new port owner.
+		if platformLocalStates != nil && update.state.byteSource == trafficSourceGuardNative {
+			currentUpdates = append(currentUpdates, update)
+			continue
+		}
 		rawRuleID, err := os.ReadFile(trafficStateDir + "/port_" + update.port + ".rule")
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -1179,9 +1190,17 @@ func prioritizeTrafficCollectionForRules(ruleCount int) {
 	trafficCollectMu.Unlock()
 }
 
+var platformTrafficSnapshot func() ([]localRuleState, map[string]nativeTrafficSample)
+
 func collectTraffic(cfg Config) time.Duration {
 	started := time.Now()
-	discoveredStates := readLocalRuleStates()
+	var discoveredStates []localRuleState
+	var platformSamples map[string]nativeTrafficSample
+	if platformTrafficSnapshot != nil {
+		discoveredStates, platformSamples = platformTrafficSnapshot()
+	} else {
+		discoveredStates = readLocalRuleStates()
+	}
 	states := collectableRuleTrafficStates(discoveredStates)
 	nextInterval := trafficCollectionIntervalForRuleCount(len(states))
 	defer func() {
@@ -1268,12 +1287,15 @@ func collectTraffic(cfg Config) time.Duration {
 		// listener's payload statistics even when kernel packet counters exist;
 		// otherwise TCP/IP overhead and local tunnel traffic change the billable
 		// amount depending on the host's nftables/iptables environment.
-		nativeSamples := gostNativeTrafficSnapshot(states)
+		nativeSamples := platformSamples
 		if nativeSamples == nil {
-			nativeSamples = map[string]nativeTrafficSample{}
-		}
-		for port, sample := range guardNativeTrafficSnapshot(fallbackStates) {
-			nativeSamples[port] = sample
+			nativeSamples = gostNativeTrafficSnapshot(states)
+			if nativeSamples == nil {
+				nativeSamples = map[string]nativeTrafficSample{}
+			}
+			for port, sample := range guardNativeTrafficSnapshot(fallbackStates) {
+				nativeSamples[port] = sample
+			}
 		}
 		kernelStates := make([]localRuleState, 0, len(states))
 		for _, state := range states {
@@ -1328,6 +1350,11 @@ func collectTraffic(cfg Config) time.Duration {
 			countFreshInitialConnections := shouldCountFreshInitialConnections(initialBaseline, state, connectionSource)
 			if initialBaseline && !countFreshInitialConnections {
 				dconns = 0
+			}
+			// The Windows listener is owned by this process and starts each new
+			// epoch at zero. Include traffic sent before its very first sample.
+			if platformLocalStates != nil && native && newByteBaseline && byteSource == trafficSourceGuardNative {
+				din, dout, dconns = counters.In, counters.Out, counters.Connections
 			}
 			nextBaseline := trafficPrevState{
 				ruleID: state.RuleID, in: counters.In, out: counters.Out,
@@ -1673,6 +1700,7 @@ func buildTunnelProbeTasks(probes []tunnelProbe) []tcpingTask {
 			SeriesKey:       probe.SeriesKey,
 			SeriesLabel:     probe.SeriesLabel,
 			WireGuardPeerID: probe.WireGuardPeerID,
+			ReverseFXP:      probe.ReverseFXP,
 			ReverseGost:     probe.ReverseGost,
 			ProbeKey:        probe.ProbeKey,
 			TopologyKey:     probe.TopologyKey,
@@ -1860,6 +1888,9 @@ func summarizeTCPingReport(results, tunnels, forwardGroups, services []map[strin
 }
 
 func readLocalRuleStates() []localRuleState {
+	if platformLocalStates != nil {
+		return platformLocalStates()
+	}
 	files, err := os.ReadDir(agentStateDir)
 	if err != nil {
 		return nil
@@ -2023,6 +2054,9 @@ func executeTCPingTaskWithProbes(
 		if !measurement.Reachable && shouldLogAgentReport("icmp-probe-failed", time.Minute) {
 			logf("latency probe failed kind=%s rule=%d method=icmp target=%s replies=%d/%d detail=%q", task.Kind, task.RuleID, task.TargetIP, measurement.ProbeSuccesses, measurement.ProbeCount, measurement.Detail)
 		}
+	} else if task.Kind == "tunnel" && task.ReverseFXP {
+		task.Method = "fxp-reverse"
+		measurement = probeReverseFXP(task.TunnelID, task.TargetPort, 5*time.Second)
 	} else if task.Kind == "tunnel" && task.ReverseGost != nil {
 		task.Method = "gost-reverse"
 		measurement = probeReverseGost(task.TargetPort, *task.ReverseGost, 5*time.Second)

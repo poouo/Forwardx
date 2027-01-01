@@ -112,8 +112,39 @@ test("heartbeats preserve host panel URL overrides and upgrade delivery matches 
     }
   }
 
-  await hosts.requestHostAgentUpgrade(1, "2.2.218", "2.3.308");
+  const settings = await import("./repositories/settingsRepository");
+  const previous = await settings.getSetting("agentPreferPanelInstall");
+  const admin = router.createCaller(context("admin"));
+  const { getMissingBundledAgentAssets } = await import("./agentAssets");
+  const frames: string[] = [];
+  const { registerAgentEventClient } = await import("./agentEvents");
+  const stream = registerAgentEventClient(1, "host-install-token", Object.assign(new EventEmitter(), {
+    write(frame: string) { frames.push(frame); return true; },
+    end() {},
+  }) as any);
   try {
+    await settings.setSetting("agentPreferPanelInstall", "true");
+    await hosts.updateHost(1, { isOnline: true, lastHeartbeat: new Date(), agentVersion: "2.2.207" });
+    const originalFetch = globalThis.fetch;
+    const probes: string[] = [];
+    try {
+      globalThis.fetch = async (url, init) => {
+        assert.ok(init?.signal, "release checks should have a deadline");
+        probes.push(String(url));
+        if (String(url).startsWith("https://api.github.com/")) return new Response(null, { status: 429 });
+        assert.equal(init.method, "HEAD");
+        return new Response(null, { status: 200 });
+      };
+      const latest = await admin.requestAgentUpgradeMany({ hostIds: [1], targetVersion: "2.2.207" });
+      assert.equal(latest.skippedLatest, 1);
+      assert.equal(probes.length, 0);
+      const batch = await admin.requestAgentUpgradeMany({ hostIds: [1], targetVersion: "2.2.218" });
+      assert.equal(batch.pushed, 1);
+      const missing = getMissingBundledAgentAssets();
+      assert.equal(probes.length, missing.length ? missing.length + 1 : 0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
     const response = await fetch(`${base}/api/agent/heartbeat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -127,27 +158,19 @@ test("heartbeats preserve host panel URL overrides and upgrade delivery matches 
     const installer = await fetch(`${base}/api/agent/install.sh?mode=upgrade`);
     assert.equal(installer.status, 200);
     assert.equal(installer.headers.get("cache-control"), "no-store");
-    const sha256 = createHash("sha256").update(Buffer.from(await installer.arrayBuffer())).digest("hex");
+    const script = await installer.text();
+    assert.match(script, /FORWARDX_AGENT_PANEL_FIRST_DEFAULT="true"/);
+    const sha256 = createHash("sha256").update(script).digest("hex");
     assert.equal(agentUpgrade.installerSha256, sha256);
 
-    const frames: string[] = [];
-    const eventResponse = Object.assign(new EventEmitter(), {
-      write(frame: string) { frames.push(frame); return true; },
-      end() {},
-    });
-    const { pushAgentUpgrade, registerAgentEventClient } = await import("./agentEvents");
-    const stream = registerAgentEventClient(1, "host-install-token", eventResponse as any);
-    try {
-      assert.equal(await pushAgentUpgrade(1, "2.2.218", agentUpgrade.panelUrl, "2.3.308"), true);
-      const envelope = JSON.parse(frames[0].split("data: ")[1]);
-      const { decryptPayload } = await import("./agentCrypto");
-      const event = decryptPayload(envelope, "host-install-token") as { type: string; data: { installerSha256: string } };
-      assert.equal(event.type, "agent-upgrade");
-      assert.equal(event.data.installerSha256, sha256);
-    } finally {
-      stream.close();
-    }
+    const envelope = JSON.parse(frames[0].split("data: ")[1]);
+    const { decryptPayload } = await import("./agentCrypto");
+    const event = decryptPayload(envelope, "host-install-token") as { type: string; data: { installerSha256: string } };
+    assert.equal(event.type, "agent-upgrade");
+    assert.equal(event.data.installerSha256, sha256);
   } finally {
+    stream.close();
+    await settings.setSetting("agentPreferPanelInstall", previous);
     await hosts.clearHostAgentUpgradeRequest(1);
   }
 });

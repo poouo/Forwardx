@@ -1,9 +1,16 @@
 export type RuleTrafficMode = "outbound" | "both" | "max";
 
+export const RULE_MAX_CONNECTIONS = 1_000_000;
+export const RULE_MAX_IPS = 100_000;
+
+export function hasRuleAccessLimits(rule: any): boolean {
+  return Number(rule?.maxConnections) > 0 || Number(rule?.maxIPs) > 0;
+}
+
 /** Legacy per-rule policies were admin-only before the explicit ownership flag. */
 export function isAdminManagedRule(rule: any): boolean {
   return rule?.adminManaged === true || rule?.adminManaged === 1
-    || Number(rule?.rateLimitMbps) > 0 || Number(rule?.trafficLimit) > 0 || !!rule?.expiresAt;
+    || hasRuleAccessLimits(rule) || Number(rule?.rateLimitMbps) > 0 || Number(rule?.trafficLimit) > 0 || !!rule?.expiresAt;
 }
 
 export function assertRuleWritable(actor: { id: number; role: string }, rule: any) {

@@ -24,7 +24,7 @@ import { trpc } from "@/lib/trpc";
 import { CheckCircle2, CreditCard, Gift, Package, ReceiptText, RefreshCw, WalletCards } from "lucide-react";
 import { useState } from "react";
 import { toast } from "@/lib/localizedToast";
-import type { PaymentType } from "@shared/paymentMethods";
+import { paymentMethodSupportsCurrency, type PaymentType } from "@shared/paymentMethods";
 import type { GmPayNetwork } from "@shared/paymentNetworks";
 
 function money(cents?: number | null, currency = "CNY") {
@@ -90,7 +90,8 @@ export default function Wallet() {
   const paymentPagination = useServerPagination(paymentPage.data?.items || [], paymentPage.data?.totalItems || 0, paymentPageRequest, {
     pageSize: 20, isReady: !!paymentPage.data,
   });
-  const { data: paymentMethods = [] } = trpc.payment.availableMethods.useQuery(undefined, { placeholderData: (previousData) => previousData });
+  const { data: availablePaymentMethods = [] } = trpc.payment.availableMethods.useQuery(undefined, { placeholderData: (previousData) => previousData });
+  const paymentMethods = availablePaymentMethods.filter(method => paymentMethodSupportsCurrency(method, "CNY"));
   const paymentChoices = buildPaymentChoices(paymentMethods as Array<{ value: string; label: string; networks?: GmPayNetwork[] }>);
   const [rechargeOpen, setRechargeOpen] = useState(false);
   const [checkoutOrder, setCheckoutOrder] = useState<CheckoutOrder | null>(null);

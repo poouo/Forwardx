@@ -5,6 +5,7 @@
 XHR.poll(5, '<%=url("admin", "services", "forwardx", "status")%>', null, function(xhr, data) {
 	var label = document.getElementById('forwardx-state');
 	label.textContent = !data ? '状态读取失败' : data.running ? '运行中' : data.enabled ? '未运行' : '已停用';
+	if (data && data.enabled) label.textContent += data.autostart ? ' · 已开启开机自启' : ' · 开机自启未生效';
 	label.style.color = data && data.running ? '#16a34a' : '#d97706';
 	document.getElementById('forwardx-detail').textContent = data && data.message || '';
 });

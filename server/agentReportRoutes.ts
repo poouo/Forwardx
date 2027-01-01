@@ -48,6 +48,7 @@ import { observeReverseTunnelConnection, reverseTunnelProbeKey } from "./reverse
 import { trafficBillingUserLockKey, withKeyedTaskLock } from "./keyedTaskLock";
 import { isTunnelRelayFailover, tunnelRelayCandidates } from "../shared/tunnelRelay";
 import { tunnelRuntimeFamily } from "./tunnelRuntimePlan";
+import { isForwardXWireGuardV2 } from "./forwardXWireGuard";
 import { exitGroupUsesMultipleExits, orderedTunnelProbeExtraExits } from "../shared/exitStrategy";
 import { chainTunnelExitProbeBranches } from "./tunnelExitStrategy";
 import { isRuleLatencyReportMethodCompatible } from "../shared/latencyProbe";
@@ -148,6 +149,12 @@ export function shouldAccountForwardRuleTraffic(rule: any, group: any | null, tu
     .filter((member: any) => !!member.isEnabled)
     .sort((a: any, b: any) => Number(a.priority) - Number(b.priority) || Number(a.id) - Number(b.id));
   const firstMember = members[0] as any;
+  // With no relay between two groups the first internal hop consists of
+  // parallel exits. Count each once, excluding the external entry listeners
+  // which reuse the first member id but run on different hosts.
+  if (firstMember?.isChainExit) {
+    return members.some((m: any) => m.isChainExit && Number(m.id) === memberId && Number(m.hostId) === Number(rule.hostId));
+  }
   if (Number(firstMember?.id || 0) !== memberId) return false;
   const firstHostId = Number(firstMember.memberType === "tunnel" ? tunnel?.entryHostId : firstMember.hostId);
   return firstHostId > 0 && Number(rule?.hostId || 0) === firstHostId;
@@ -374,12 +381,12 @@ export async function validateTunnelProbeSource(
   const expectedTopologyKey = context?.topologyKey || tunnelProbeTopologyKey(tunnel, hops, exitNodes);
   if (topologyKey && topologyKey !== expectedTopologyKey) return false;
   if (isReverseTunnel(tunnel)) {
-    const gost = tunnel.mode === "tls";
+    const wireGuard = isForwardXWireGuardV2(tunnel);
     return Number(hostId) === Number(tunnel.entryHostId)
       && topologyKey === expectedTopologyKey
       && report.probeKey === reverseTunnelProbeKey(tunnel)
-      && Number(report.targetPort) === Number(gost ? tunnel.reverseListenPort : tunnel.listenPort)
-      && (!gost || report.method === "gost-reverse");
+      && Number(report.targetPort) === Number(wireGuard ? tunnel.listenPort : tunnel.reverseListenPort)
+      && (wireGuard || report.method === (isForwardXTunnel(tunnel) ? "fxp-reverse" : "gost-reverse"));
   }
   const hopIndex = Number(report.hopIndex);
   const hopCount = Number(report.hopCount);
@@ -1586,6 +1593,7 @@ agentRouter.post("/api/agent/tcping", async (req: Request, res: Response) => {
           probeCount: report.probeCount,
           probeSuccesses: report.probeSuccesses,
           generation: topologyKey,
+          branch: group.exitGroupId ? expected.hopLabel : undefined,
         });
         if (!aggregate) continue;
         await db.insertForwardGroupLatencyStat({

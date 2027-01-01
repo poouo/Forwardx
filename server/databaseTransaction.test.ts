@@ -146,6 +146,37 @@ test("SQLite billing transactions roll back and serialize concurrent updates", (
       await runtime.executeRaw('CREATE TABLE "transaction_isolation_writes" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "value" TEXT NOT NULL)');
       await runtime.executeRaw('INSERT INTO "users" ("id", "username", "password", "name", "role", "balanceCents") VALUES (?, ?, ?, ?, ?, ?)', [1, "alice", "x", "Alice", "user", 1000]);
 
+      // An Agent report holds SQLite while another request refreshes the app registry.
+      // The report must never join a settings read queued behind its own transaction.
+      const settings = await import(url("server/repositories/settingsRepository.ts"));
+      const operations = await import(url("server/repositories/operationsRepository.ts"));
+      await settings.setSetting("operationsSourceAnalytics", "true");
+      const started = Promise.withResolvers();
+      const report = runtime.withDatabaseTransaction(async () => {
+        started.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+        await operations.recordOperationsSources({ id: 1 }, [], new Map(), new Map(), "no_rules", Math.floor(Date.now() / 1000));
+        assert.equal((await settings.getAllSettings()).operationsSourceAnalytics, "true");
+      });
+      await started.promise;
+      const registry = settings.getCachedSetting("panelAppsV1");
+      const watchdog = setTimeout(() => assert.fail("SQLite settings refresh deadlocked"), 3000);
+      try {
+        await Promise.all([report, registry, runtime.queryRaw("SELECT 1")]);
+      } finally {
+        clearTimeout(watchdog);
+      }
+      assert.deepEqual(await runtime.queryRaw("SELECT status FROM operations_source_status"), [{ status: "no_rules" }]);
+      await assert.rejects(runtime.withDatabaseTransaction(async () => {
+        await settings.setSetting("operationsSourceAnalytics", "false");
+        assert.equal(await settings.getCachedSetting("operationsSourceAnalytics"), "false");
+        assert.equal((await settings.getAllSettings()).operationsSourceAnalytics, "false");
+        throw new Error("rollback-settings");
+      }), /rollback-settings/);
+      assert.equal(await settings.getCachedSetting("operationsSourceAnalytics"), "true");
+      await runtime.withDatabaseTransaction(() => settings.setSetting("operationsSourceAnalytics", "false"));
+      assert.equal(await settings.getCachedSetting("operationsSourceAnalytics"), "false");
+
       await assert.rejects(() => runtime.withDatabaseTransaction(async () => {
         await runtime.executeRaw('UPDATE "users" SET "balanceCents" = ? WHERE "id" = ?', [1, 1]);
         await runtime.withDatabaseTransaction(async () => {

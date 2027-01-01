@@ -106,7 +106,7 @@ const paymentConfigInput = z.object({
     secretKey: z.string().max(256).optional(),
     publishableKey: z.string().trim().max(256),
     webhookSecret: z.string().max(256).optional(),
-    currency: z.string().trim().min(3).max(8),
+    currency: z.string().trim().regex(/^[a-z]{3}$/i),
   }),
   paypal: z.object({
     enabled: z.boolean(),
@@ -157,6 +157,9 @@ function paymentFeeQuote(config: PaymentConfig, paymentType: PaymentType, amount
   const provider = resolvePaymentProvider(config, paymentType);
   let currency = sourceCurrency.toUpperCase();
   let baseAmountCents = Math.max(0, Math.round(amountCents));
+  if (provider !== "paypal" && !paymentMethodSupportsCurrency(
+    { value: paymentType, currency: provider === "stripe" ? config.stripe.currency : "CNY" }, currency,
+  )) throw new PaymentConfigurationError("当前支付渠道与订单币种不一致，请选择相同币种的支付渠道");
   if (provider === "stripe") {
     baseAmountCents = normalizedStripeOrderAmountCents(baseAmountCents, config.stripe.currency);
   } else if (provider === "paypal") {
@@ -175,11 +178,12 @@ function paymentFeeQuote(config: PaymentConfig, paymentType: PaymentType, amount
   const feeCents = config.enabled && feeConfig.enabled
     ? Math.ceil(baseAmountCents * feeConfig.rateBps / 10000) + feeConfig.fixedCents
     : 0;
+  if (provider === "stripe") normalizedStripeOrderAmountCents(baseAmountCents + feeCents, config.stripe.currency);
   return {
     enabled: config.enabled && feeConfig.enabled,
     rateBps: feeConfig.rateBps,
     fixedCents: feeConfig.fixedCents,
-    ...(provider === "paypal" ? { currency } : {}),
+    ...(["stripe", "paypal"].includes(provider) ? { currency } : {}),
     baseAmountCents,
     feeCents,
     totalAmountCents: baseAmountCents + feeCents,
@@ -483,7 +487,7 @@ export const paymentRouter = router({
       addMethod("wxpay", "微信支付");
     }
     if (usable("stripe")) {
-      addMethod("stripe", "Stripe");
+      addMethod("stripe", "Stripe", config.stripe.currency.toUpperCase());
     }
     if (config.paypal.environment === "live" && usable("paypal")) {
       addMethod("paypal", "PayPal", config.paypal.currency);
@@ -604,7 +608,9 @@ export const paymentRouter = router({
       const config = await getPaymentConfig();
       if (!config.enabled) throw new Error("支付功能未启用");
       let amount = input.amount;
-      let sourceCurrency = "CNY";
+      // An administrator's standalone test has no wallet or product to credit.
+      let sourceCurrency = input.orderType === "test" && ctx.user.role === "admin" && !input.planId && input.paymentType === "stripe"
+        ? config.stripe.currency : "CNY";
       let subjectSuffix = ctx.user.username;
       let discountCodeId: number | null = null;
       let discountAmountCents = 0;

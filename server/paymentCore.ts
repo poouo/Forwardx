@@ -399,17 +399,19 @@ export async function callAlipayGateway(
 }
 
 const zeroDecimalCurrencies = new Set([
-  "bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "ugx", "vnd", "vuv", "xaf", "xof", "xpf",
+  "bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "vnd", "vuv", "xaf", "xof", "xpf",
 ]);
 
 export function stripeAmountForCurrency(amountCents: number, currency: string) {
-  const normalized = currency.toLowerCase();
-  return zeroDecimalCurrencies.has(normalized) ? Math.round(amountCents / 100) : amountCents;
+  const normalized = currency.trim().toLowerCase();
+  normalizedStripeOrderAmountCents(amountCents, currency);
+  return zeroDecimalCurrencies.has(normalized) ? amountCents / 100 : amountCents;
 }
 
 function stripeAmountToCents(amount: number, currency: string) {
-  const normalized = currency.toLowerCase();
-  return zeroDecimalCurrencies.has(normalized) ? Math.round(amount * 100) : Math.round(amount);
+  const normalized = currency.trim().toLowerCase();
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("Invalid Stripe charge amount");
+  return normalizedStripeOrderAmountCents(zeroDecimalCurrencies.has(normalized) ? amount * 100 : amount, normalized);
 }
 
 function wxpayNonce() {
@@ -521,9 +523,14 @@ export async function expireStalePendingOrders(userId?: number) {
 }
 
 export function normalizedStripeOrderAmountCents(amountCents: number, currency: string) {
-  return zeroDecimalCurrencies.has(currency.trim().toLowerCase())
-    ? Math.max(100, stripeAmountForCurrency(amountCents, currency) * 100)
-    : amountCents;
+  const code = currency.trim().toLowerCase();
+  // Stripe keeps two minor digits for ISK/UGX, but all charges must be whole units.
+  if (!/^[a-z]{3}$/.test(code) || !Number.isSafeInteger(amountCents) || amountCents < 0 ||
+      (new Intl.NumberFormat("en", { style: "currency", currency: code }).resolvedOptions().maximumFractionDigits ?? 2) > 2 ||
+      ((zeroDecimalCurrencies.has(code) || code === "isk" || code === "ugx") && amountCents % 100 !== 0)) {
+    throw new PaymentConfigurationError("Stripe 收款币种与金额精度不匹配，请检查商品金额和手续费");
+  }
+  return amountCents;
 }
 
 export async function closePaymentOrderAndReleaseDiscount(outTradeNo: string, status: "expired" | "failed" | "cancelled", rawNotify?: string) {
@@ -610,6 +617,13 @@ async function finalizePaidOrder(outTradeNo: string) {
           await accrueAffiliateCommission(outTradeNo);
           return;
         }
+        // A legacy notification can match an incorrectly denominated order.
+        // Reconcile the product as well, before granting new entitlements.
+        const paidPlan = await db.getSubscriptionPlanById(order.planId);
+        if (!paidPlan || (!sameCurrency(paidPlan.currency || "CNY", order.currency) &&
+            !(order.provider === "paypal" && sameCurrency(paidPlan.currency || "CNY", "CNY")))) {
+          throw new Error("Paid plan currency requires administrator reconciliation");
+        }
         if ((order as any).discountCodeId && !(order as any).discountConsumed) {
           await db.consumeDiscountCode(Number((order as any).discountCodeId));
           await db.updatePaymentOrder(outTradeNo, { discountConsumed: true } as any);
@@ -634,6 +648,9 @@ async function finalizePaidOrder(outTradeNo: string) {
         if (existingTransaction) {
           await db.updatePaymentOrder(outTradeNo, { status: "completed", failureReason: null } as any);
           return;
+        }
+        if (!sameCurrency(order.currency, "CNY") && !(order.provider === "paypal" && Number(order.balanceCreditCents) > 0)) {
+          throw new Error("Paid wallet currency requires administrator reconciliation");
         }
         const creditedAmountCents = Number(order.balanceCreditCents ?? (order.baseAmountCents || order.amountCents || 0));
         await db.addUserBalance(order.userId, creditedAmountCents, {
@@ -1151,7 +1168,13 @@ paymentCallbackRouter.post("/api/payment/webhook/stripe", express.raw({ type: "*
     const object = event?.data?.object || {};
     const outTradeNo = object?.metadata?.outTradeNo || object?.metadata?.orderId;
     if (event.type === "checkout.session.completed" && outTradeNo && object.payment_status === "paid") {
-      const currency = String(object.currency || config.stripe.currency).toUpperCase();
+      // A merchant can change the configured currency after checkout.
+      // Only the signed session and the stored order determine settlement.
+      const currency = String(object.currency || "").toUpperCase();
+      if (!/^[A-Z]{3}$/.test(currency)) {
+        res.status(400).json({ error: "invalid currency" });
+        return;
+      }
       await processPaidNotification(outTradeNo, {
         provider: "stripe",
         tradeNo: object.payment_intent || object.id,

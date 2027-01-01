@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"golang.org/x/time/rate"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -246,6 +247,7 @@ func stopProtocolGuardRateTimer(timer *time.Timer) {
 }
 
 type protocolGuardServer struct {
+	exits        *chainExitSelector
 	rule         guardRule
 	tcpLn        net.Listener
 	udpConn      net.PacketConn
@@ -275,6 +277,10 @@ func newProtocolGuardServer(rule guardRule) *protocolGuardServer {
 	}
 	epoch := sha256.Sum256([]byte(newTrafficReportID()))
 	server.trafficEpoch = hex.EncodeToString(epoch[:])
+	if rule.ChainExitPool != nil {
+		server.exits = &chainExitSelector{}
+		server.exits.update(rule)
+	}
 	server.updateRateLimits(rule)
 	return server
 }
@@ -393,7 +399,16 @@ func guardID(rule guardRule) string {
 }
 
 func guardRoutingSignature(rule guardRule) string {
-	return strings.Join([]string{
+	prefix := ""
+	if rule.hashLoopback {
+		prefix = "hash:"
+	}
+	if rule.ChainExitPool != nil {
+		prefix += "chain:"
+		rule.TargetIP = ""
+		rule.TargetPort = 0
+	}
+	return prefix + strings.Join([]string{
 		strconv.Itoa(rule.RuleID),
 		strconv.Itoa(rule.TunnelID),
 		strconv.Itoa(rule.ListenPort),
@@ -612,7 +627,8 @@ func syncProtocolGuardsLocked(cfg Config, rules []guardRule) {
 		if rule.RuleID <= 0 || rule.ListenPort <= 0 || rule.TargetIP == "" || rule.TargetPort <= 0 {
 			continue
 		}
-		if protocolGuardTargetsOwnListener(rule) {
+		// Pool members are validated independently by the selector.
+		if rule.ChainExitPool == nil && protocolGuardTargetsOwnListener(rule) {
 			if shouldLogAgentReport(fmt.Sprintf("protocol-guard-self-target:%d:%d", rule.RuleID, rule.ListenPort), agentReportLogInterval) {
 				logf("protocol guard rejected self target rule=%d listen=:%d target=%s:%d", rule.RuleID, rule.ListenPort, rule.TargetIP, rule.TargetPort)
 			}
@@ -628,6 +644,9 @@ func syncProtocolGuardsLocked(cfg Config, rules []guardRule) {
 			// Rate values and scope are deliberately outside the routing
 			// signature. Update the token buckets in place so active listeners
 			// and connections do not flap when a user changes a limit.
+			if existing.exits != nil {
+				existing.exits.update(rule)
+			}
 			existing.updateRateLimits(rule)
 			continue
 		}
@@ -659,14 +678,20 @@ func syncProtocolGuardsLocked(cfg Config, rules []guardRule) {
 
 func startProtocolGuard(cfg Config, rule guardRule) {
 	prepareProtocolGuardPort(rule)
+	if err := openProtocolGuard(cfg, rule); err != nil {
+		logf("protocol guard start failed rule=%d port=%d: %v", rule.RuleID, rule.ListenPort, err)
+	}
+}
+
+// Open only the listeners. Native platforms do not need Linux port cleanup.
+func openProtocolGuard(cfg Config, rule guardRule) error {
 	server := newProtocolGuardServer(rule)
 	listenAddress := protocolGuardListenAddress(rule)
 	if guardTCPEnabled(rule) {
 		ln, err := net.Listen(protocolGuardNetwork(rule, "tcp"), listenAddress)
 		if err != nil {
 			server.close()
-			logf("protocol guard tcp listen failed rule=%d port=%d: %v", rule.RuleID, rule.ListenPort, err)
-			return
+			return fmt.Errorf("tcp listen: %w", err)
 		}
 		server.tcpLn = ln
 	}
@@ -674,15 +699,13 @@ func startProtocolGuard(cfg Config, rule guardRule) {
 		conn, err := listenUDPReplyConn(protocolGuardNetwork(rule, "udp"), listenAddress)
 		if err != nil {
 			server.close()
-			logf("protocol guard udp listen failed rule=%d port=%d: %v", rule.RuleID, rule.ListenPort, err)
-			return
+			return fmt.Errorf("udp listen: %w", err)
 		}
 		server.udpConn = conn
 	}
 	if server.tcpLn == nil && server.udpConn == nil {
 		server.close()
-		logf("protocol guard no protocol enabled rule=%d port=%d protocol=%s", rule.RuleID, rule.ListenPort, rule.Protocol)
-		return
+		return fmt.Errorf("no protocol enabled: %s", rule.Protocol)
 	}
 	protocolGuardMu.Lock()
 	protocolGuards[guardID(rule)] = server
@@ -694,6 +717,7 @@ func startProtocolGuard(cfg Config, rule guardRule) {
 		go server.serveUDP()
 	}
 	logf("protocol guard started rule=%d tunnel=%d listen=%s protocol=%s target=%s:%d proxyReceive=%v proxySend=%v proxyVersion=%d", rule.RuleID, rule.TunnelID, listenAddress, normalizeRuntimeProtocol(rule.Protocol), rule.TargetIP, rule.TargetPort, rule.ProxyProtocolReceive, rule.ProxyProtocolSend, normalizeProxyProtocolVersion(rule.ProxyProtocolVersion))
+	return nil
 }
 
 func prepareProtocolGuardPort(rule guardRule) {
@@ -714,17 +738,7 @@ func prepareProtocolGuardPort(rule guardRule) {
 	}
 	backendType := strings.TrimSpace(rule.BackendForwardType)
 	if backendType == "" || backendPort == rule.ListenPort {
-		for _, name := range []string{
-			"forwardx-socat-" + port,
-			"forwardx-socat-tcp-" + port,
-			"forwardx-socat-udp-" + port,
-			"forwardx-realm-" + port,
-			"forwardx-realm-tcp-" + port,
-			"forwardx-realm-udp-" + port,
-			"forwardx-realm-both-" + port,
-		} {
-			_ = runShell(managedServiceCleanupShell(name))
-		}
+		cleanupManagedService(managedListenerServiceNamesForProtocol(rule.ListenPort, "both")...)
 		_ = runShell("rm -f /etc/forwardx/realm/forwardx-realm-" + port + ".toml /etc/forwardx/realm/forwardx-realm-" + port + ".toml.sha256 /etc/forwardx/realm/forwardx-realm-tcp-" + port + ".toml /etc/forwardx/realm/forwardx-realm-tcp-" + port + ".toml.sha256 /etc/forwardx/realm/forwardx-realm-udp-" + port + ".toml /etc/forwardx/realm/forwardx-realm-udp-" + port + ".toml.sha256 /etc/forwardx/realm/forwardx-realm-both-" + port + ".toml /etc/forwardx/realm/forwardx-realm-both-" + port + ".toml.sha256 2>/dev/null || true")
 	}
 	if backendType != "nginx" || backendPort == rule.ListenPort {
@@ -779,6 +793,14 @@ func (s *protocolGuardServer) close() {
 	})
 }
 
+// The native runtime reconciles failed sockets on the next heartbeat.
+func (s *protocolGuardServer) listenerFailed() {
+	if platformLocalStates != nil {
+		s.close()
+		wakeHeartbeat()
+	}
+}
+
 func (s *protocolGuardServer) serveTCP(cfg Config) {
 	for {
 		conn, err := s.tcpLn.Accept()
@@ -788,6 +810,7 @@ func (s *protocolGuardServer) serveTCP(cfg Config) {
 				return
 			default:
 				logf("protocol guard accept rule=%d: %v", s.rule.RuleID, err)
+				s.listenerFailed()
 				return
 			}
 		}
@@ -795,7 +818,38 @@ func (s *protocolGuardServer) serveTCP(cfg Config) {
 	}
 }
 
+// Give internal TCP and UDP selectors a stable loopback source per client.
+// The original address is used for accounting and access control.
+func guardBackendDialer(rule guardRule, client net.Addr, udp bool) net.Dialer {
+	d := net.Dialer{Timeout: 10 * time.Second}
+	if !rule.hashLoopback || rule.TargetIP != "127.0.0.1" || rule.TunnelID <= 0 {
+		return d
+	}
+	host, _, err := net.SplitHostPort(client.String())
+	if err != nil {
+		return d
+	}
+	sum := sha256.Sum256([]byte(host))
+	ip := net.IPv4(127, sum[0], sum[1], 1+sum[2]%254)
+	if udp {
+		d.LocalAddr = &net.UDPAddr{IP: ip}
+	} else {
+		d.LocalAddr = &net.TCPAddr{IP: ip}
+	}
+	return d
+}
+
+var platformAdmit func(guardRule, net.Addr) (func(), bool)
+
 func (s *protocolGuardServer) handleConn(cfg Config, client net.Conn) {
+	if platformAdmit != nil {
+		release, ok := platformAdmit(s.rule, client.RemoteAddr())
+		if !ok {
+			_ = client.Close()
+			return
+		}
+		defer release()
+	}
 	s.trafficConns.Add(1)
 	baseCtx := s.ctx
 	if baseCtx == nil {
@@ -829,10 +883,9 @@ func (s *protocolGuardServer) handleConn(cfg Config, client net.Conn) {
 			first = remaining
 		}
 	}
-	dialer := net.Dialer{Timeout: 10 * time.Second}
-	target, err := dialer.DialContext(connCtx, "tcp", net.JoinHostPort(s.rule.TargetIP, strconv.Itoa(s.rule.TargetPort)))
+	target, _, err := s.dialGuard(connCtx, client.RemoteAddr(), proxyInfo.SourceIP, false)
 	if err != nil {
-		if connCtx.Err() == nil {
+		if connCtx.Err() == nil && (s.exits == nil || shouldLogAgentReport(fmt.Sprintf("chain-exit-dial:%d", s.rule.RuleID), agentReportLogInterval)) {
 			logf("protocol guard dial target rule=%d: %v", s.rule.RuleID, err)
 		}
 		return
@@ -923,8 +976,10 @@ func (s *protocolGuardServer) copyTCPToClientWithGuard(ctx context.Context, cfg 
 }
 
 type protocolGuardUDPSession struct {
-	target net.Conn
-	last   time.Time
+	exit    chainExitTarget
+	started time.Time
+	target  net.Conn
+	last    time.Time
 }
 
 func (s *protocolGuardServer) serveUDP() {
@@ -977,6 +1032,7 @@ func (s *protocolGuardServer) serveUDP() {
 				return
 			default:
 				logf("protocol guard udp read rule=%d: %v", s.rule.RuleID, err)
+				s.listenerFailed()
 				return
 			}
 		}
@@ -998,6 +1054,11 @@ func (s *protocolGuardServer) serveUDP() {
 		key := udpReplySessionKey(clientAddr)
 		sessionMu.Lock()
 		session := sessions[key]
+		if session != nil && s.exits != nil && !s.exits.available(session.exit) {
+			delete(sessions, key)
+			_ = session.target.Close()
+			session = nil
+		}
 		if session == nil {
 			if len(sessions) >= protocolGuardUDPMaxSessions {
 				sessionMu.Unlock()
@@ -1006,18 +1067,35 @@ func (s *protocolGuardServer) serveUDP() {
 				}
 				continue
 			}
-			target, err := net.DialTimeout("udp", net.JoinHostPort(s.rule.TargetIP, strconv.Itoa(s.rule.TargetPort)), 10*time.Second)
+			var release func()
+			if platformAdmit != nil {
+				var ok bool
+				release, ok = platformAdmit(s.rule, clientAddr)
+				if !ok {
+					sessionMu.Unlock()
+					continue
+				}
+			}
+			target, exit, err := s.dialGuard(s.ctx, clientAddr, "", true)
 			if err != nil {
+				if release != nil {
+					release()
+				}
 				sessionMu.Unlock()
 				if shouldLogAgentReport(fmt.Sprintf("protocol-guard-udp-dial:%d", s.rule.RuleID), agentReportLogInterval) {
 					logf("protocol guard udp dial target rule=%d: %v", s.rule.RuleID, err)
 				}
 				continue
 			}
-			session = &protocolGuardUDPSession{target: target, last: time.Now()}
+			session = &protocolGuardUDPSession{target: target, last: time.Now(), exit: exit, started: time.Now()}
 			s.trafficConns.Add(1)
 			sessions[key] = session
-			go s.copyUDPToClient(key, clientAddr, target, sessions, &sessionMu)
+			go func(addr net.Addr) {
+				if release != nil {
+					defer release()
+				}
+				s.copyUDPToClient(key, addr, target, sessions, &sessionMu)
+			}(clientAddr)
 		}
 		session.last = time.Now()
 		target := session.target
@@ -1027,6 +1105,9 @@ func (s *protocolGuardServer) serveUDP() {
 		if err != nil {
 			sessionMu.Lock()
 			if sessions[key] == session {
+				if s.exits != nil {
+					s.exits.report(session.exit, 1, 0, true)
+				}
 				delete(sessions, key)
 			}
 			sessionMu.Unlock()
@@ -1045,6 +1126,13 @@ func (s *protocolGuardServer) copyUDPToClient(key string, clientAddr net.Addr, t
 		_ = target.SetReadDeadline(time.Now().Add(protocolGuardUDPIdleTimeout))
 		n, err := target.Read(buf)
 		if err != nil {
+			if s.exits != nil {
+				sessionMu.Lock()
+				if session := sessions[key]; session != nil && session.target == target && !errors.Is(err, os.ErrDeadlineExceeded) {
+					s.exits.report(session.exit, 1, 0, true)
+				}
+				sessionMu.Unlock()
+			}
 			break
 		}
 		if n > 0 {
@@ -1062,6 +1150,10 @@ func (s *protocolGuardServer) copyUDPToClient(key string, clientAddr net.Addr, t
 		}
 		sessionMu.Lock()
 		if session := sessions[key]; session != nil && session.target == target {
+			if s.exits != nil && !session.started.IsZero() {
+				s.exits.report(session.exit, 1, time.Since(session.started), false)
+				session.started = time.Time{}
+			}
 			session.last = time.Now()
 		}
 		sessionMu.Unlock()

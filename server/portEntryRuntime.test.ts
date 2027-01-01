@@ -64,6 +64,9 @@ test("fresh typed tool discovery blocks known missing tools but leaves older or 
   assert.equal(getAgentToolAvailability(901,"nftables",now).status,"unknown");
   assert.equal(getAgentToolAvailability(901,"gost",now+180001).status,"unknown");
   updateAgentToolInventory(901,{realm:false},now,now);
+  const windows = [{id:990, name:"native", osInfo:"Windows Server 2022", isOnline:false}];
+  assert.match(missingPortForwardToolMessage(portForwardToolPreflight(windows, "realm"), "realm")!, /Windows.*GOST/);
+  assert.equal(missingPortForwardToolMessage(portForwardToolPreflight(windows, "gost"), "gost"), null);
   const offline=portForwardToolPreflight([{id:901,name:"offline",isOnline:false}],"realm");
   assert.equal(offline[0].status,"unknown");
   assert.equal(portForwardToolPreflight([{id:901,name:"offline",isOnline:"0"}],"realm")[0].status,"unknown");

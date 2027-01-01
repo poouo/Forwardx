@@ -61,7 +61,10 @@ test("both GOST systemd services prepare their own socket before every start and
     assert.deepEqual(unit.match(/\/run\/forwardx-agent\/gost-api\/[^'\s]+\.sock/g), [socket]);
     assert.match(unit, /^StartLimitIntervalSec=0$/m);
     assert.match(unit, /^Restart=always\nRestartSec=15s$/m);
-    assert.ok(command.includes(`systemctl reset-failed '${service}'.service`));
+    const restart = syncGostServiceIfConfigChangedCmd(service, configPath);
+    assert.ok(restart.includes(`systemctl reset-failed '${service}'.service`));
+    assert.ok(restart.includes(`systemctl enable --no-reload '${service}'.service`));
+    assert.doesNotMatch(command, /systemctl reset-failed/);
   }
 });
 

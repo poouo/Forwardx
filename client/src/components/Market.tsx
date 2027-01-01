@@ -161,7 +161,7 @@ export default function Market({ icons }: { icons: Record<AppId, LucideIcon> }) 
       void list.refetch(); if (kind === "module") void modules.refetch(); else void themes.refetch();
     }}>{t("重试")}</Button></p> : !list.data ? <Loader2 className="mx-auto my-12 animate-spin" /> :
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {kind === "module" ? filteredModules.map(({ id, version, compatible, origin, selection }) => {
+        {kind === "module" ? filteredModules.map(({ id, version, compatible, localFallback, origin, selection }) => {
           const item = apps[id];
           const Icon = icons[id];
           const pack = modules.data?.packages.find(p => p.id === id);
@@ -177,7 +177,8 @@ export default function Market({ icons }: { icons: Record<AppId, LucideIcon> }) 
             {!compatible ? <p className="text-xs text-muted-foreground">{t("与当前构建不匹配")}</p> : needs && !installed && <p className="text-xs text-muted-foreground">{t("请先安装并启用") + t(apps[needs].name)}</p>}
             <div className="flex items-center gap-2">
               <Button size="sm" disabled={busy || !modules.data || installed || !!needs || !compatible} onClick={() => install.mutate({ id, action: "install", market: selection })}>
-                {install.isPending && workingId === id && install.variables?.market?.source === selection.source ? <Loader2 className="animate-spin" /> : installed ? <Check /> : <Download />}{installed ? t("已安装") : t("下载并安装")}
+                {install.isPending && workingId === id && install.variables?.market?.source === selection.source ? <Loader2 className="animate-spin" /> : installed ? <Check /> : <Download />}
+                {installed ? t("已安装") : localFallback ? t("从本机安装") : t("下载并安装")}
               </Button>
               <Button className="ml-auto" size="icon" variant="ghost" title={t("下载离线包")} aria-label={t("下载离线包") + " " + t(item.name)} disabled={busy || !compatible} onClick={() => download.mutate({ ...selection, kind: "module", id })}><ArrowDownToLine /></Button>
             </div>

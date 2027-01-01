@@ -2,7 +2,41 @@
 
 [简体中文](CHANGELOG.md) | [English](CHANGELOG.en.md)
 
-## [Unreleased]
+## [2.3.315] - 2027-01-01
+
+### Upgrade notes
+
+- Panel `2.3.315`, Android / iOS `2.4.29`, Agent `2.2.223`, ForwardX FXP runtime `2.2.127`. Back up the database before upgrading. Update the nodes and mobile apps as well.
+- Existing tunnel credentials, ports and enabled states are preserved. Only tunnels missing credentials receive a new random secret. Keep entries, relays and exits online together where possible. Older nodes may briefly reconnect during the switch. Offline nodes sync when they return.
+- The Mimic cache distributes only artifacts signed by a trusted builder. Previously installed modules keep running. Unsigned cache entries are ignored. Without signing, the installer falls back to distribution packages or a local build. See the [configuration guide](https://github.com/poouo/Forwardx/blob/main/docs/guide/rules.md).
+
+### Windows Agent and forwarding
+
+- Windows x64 and ARM64 bundles include service installation and a graphical configuration utility for enrollment, service management, update checks and opening the download page.
+- Windows supports TCP and UDP forwarding, monitoring and probes. Mixed Windows and Linux tunnels support GOST and ForwardX V1/V2/V3, reverse connections, multiple hops and load balancing across exits. Windows does not yet support Mimic, Nginx Stream, standalone forwarding chains or Linux kernel tools. See the [Agent guide](https://github.com/poouo/Forwardx/blob/main/docs/guide/agent.md).
+- Administrators can cap connections and concurrent source IPs per rule alongside account limits. Upgrade the entry Agent before using these settings.
+
+### Security and billing
+
+- Updated native mobile dependencies and isolated external ticket links. Updated server request parsing while preserving normal gzip support.
+- Checkout and settlement validate currencies and precision. Wallet payments for paid plans require CNY. Configured PayPal conversion remains available. Completed orders are unchanged. Confirmed payments with mismatched currencies require administrator reconciliation.
+- Calendar billing preserves the original day and time in Beijing time. Short months use the last day, then billing returns to the original day. Existing expiry dates, custom reset days and one-time quotas are preserved.
+
+### Reliability and installation
+
+- Batched SQLite probe history reads and improved host deletion and upgrade scheduling to reduce stalls. Core requests can bypass the app registry.
+- Improved OpenWrt startup and recovery. Service cleanup skips empty operations and batches systemd reloads while still removing stale files and dangling links. The China region whitelist plugin `0.7.2` fixes a service shutdown hang.
+- Docker images reuse panel and app packages from the same release. The official marketplace can fall back to verified local packages on download failure or a build mismatch.
+
+### Forwarding chains
+
+- Chains can reuse existing exit groups. TCP connections and UDP sessions follow the group's balancing policy. Entry groups can connect directly or through relays. Probes cover parallel paths, and speed tests can select an exit. Existing single-exit chains keep their configuration.
+- Upgrade the panel and the Linux Agents immediately upstream of the exit group before enabling this option.
+
+### User permissions
+
+- Email and Google sign-ups now both enable forwarding by default. Linking Google or signing in again preserves existing permissions.
+- Fixed a bug that could revoke forwarding on the next permission check after an administrator enabled it during account creation.
 
 ## [2.3.314] - 2026-12-29
 

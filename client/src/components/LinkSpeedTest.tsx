@@ -194,12 +194,16 @@ export function LinkSpeedTestButton({
   resourceType,
   resourceId,
   name,
+  exits = [],
 }: {
+  exits?: {hostId: number; label: string}[];
   resourceType: "tunnel" | "chain";
   resourceId: number;
   name: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [exitId, setExitId] = useState<number>();
+  const selectedExitId = exits.find(exit => exit.hostId === exitId)?.hostId ?? exits[0]?.hostId;
   const [protocol, setProtocol] = useState<"tcp" | "udp">("tcp");
   const [duration, setDuration] = useState("10");
   const [offeredRate, setOfferedRate] = useState("100");
@@ -452,6 +456,12 @@ export function LinkSpeedTestButton({
               {t(query.error.message)}
             </p>
           )}
+          {exits.length > 1 && <Label className="flex items-center gap-3">{t("测速出口")}
+            <select className="h-9 min-w-0 flex-1 rounded-md border bg-background px-2" disabled={locked} value={selectedExitId}
+              onChange={event => setExitId(Number(event.target.value))}>
+              {exits.map(exit => <option key={exit.hostId} value={exit.hostId}>{exit.label}</option>)}
+            </select>
+          </Label>}
           <div className="flex flex-wrap items-end gap-3 rounded-xl bg-muted/30 p-3">
             <div className="space-y-2">
               <Label className="flex h-8 items-start">{t("协议")}</Label>
@@ -543,6 +553,7 @@ export function LinkSpeedTestButton({
                   start.mutate({
                     resourceType,
                     resourceId,
+                    chainExitHostId: selectedExitId,
                     protocol,
                     duration: Number(duration),
                     rateMbps: protocol === "udp" ? Number(offeredRate) : 100,

@@ -46,7 +46,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "@/lib/localizedToast";
 import { isTokenHostOnline } from "@/lib/agentTokenStatus";
-import { wrapAgentInstallPipelines } from "@/lib/agentInstallCommand";
+import { windowsAgentInstallCommand, wrapAgentInstallPipelines } from "@/lib/agentInstallCommand";
 
 type AgentTokenManagerProps = {
   createSignal?: number;
@@ -357,6 +357,23 @@ function CommandRow({
   );
 }
 
+function WindowsAgentInstall({ panelUrl, ready, recover, onCopy }: { panelUrl: string; ready: boolean; recover?: boolean; onCopy: (command: string) => void }) {
+  const command = windowsAgentInstallCommand(panelUrl, recover);
+  return (
+    <details className="min-w-0 rounded-md border p-3 text-xs">
+      <summary className="cursor-pointer font-medium">{translateText("安装 Windows Agent")}</summary>
+      <p className="my-2 leading-5 text-muted-foreground">
+        <a href="https://github.com/poouo/Forwardx/releases" target="_blank" rel="noreferrer" className="text-primary underline">{translateText("下载 Windows ZIP 安装包")}</a>
+        {" "}{translateText("完整解压后双击 ForwardX.Config.exe，或在解压目录用管理员 PowerShell 执行下方命令。")}
+        {recover ? translateText("按提示输入上方的 Agent 令牌。") : translateText("按提示输入上方的接入密钥。")}
+      </p>
+      <CommandRow label="Windows PowerShell" command={command} copyDisabled={!ready || !command}
+        placeholder={translateText("请先选择 HTTPS 面板地址")}
+        onCopy={() => onCopy(command)} />
+    </details>
+  );
+}
+
 function InstallAddressSelector({
   options,
   selectedId,
@@ -642,14 +659,16 @@ export default function AgentTokenManager({
     confirmText: translateText("确认更换"),
   });
   const getInstallCommand = (token: string, targetPanelUrl = commandPanelUrl) => getAgentScriptCommand(`install ${token}`, targetPanelUrl);
-  const copyInstallCommand = async (token: string) => {
+  const copyInstallCommand = async (token: string, windows = false) => {
     try {
       // Fetch on every copy: an open dialog may outlive the first installation.
       const id = installTokenIds.current.get(token);
       if (!id) throw new Error(translateText("获取安装命令失败"));
       const data = await utils.agentTokens.getInstallToken.fetch({ id }, { staleTime: 0 });
       if (showScript && data.token === scriptToken) setScriptPanelUrl(data.agentPanelUrl || "");
-      const command = getInstallCommand(data.token, data.agentPanelUrl || defaultCommandPanelUrl);
+      const address = data.agentPanelUrl || defaultCommandPanelUrl;
+      const command = windows ? windowsAgentInstallCommand(address, true) : getInstallCommand(data.token, address);
+      if (!command) throw new Error(translateText("请先选择 HTTPS 面板地址"));
       if (data.boundHost) {
         setReuseInstall({ command, hostName: data.boundHost.name, online: !!data.boundHost.isOnline });
         return;
@@ -851,14 +870,14 @@ export default function AgentTokenManager({
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><Terminal className="h-5 w-5" />{translateText("安装命令")}</DialogTitle>
             <DialogDescription>
-              {translateText("使用 root 执行命令。以下命令通用于所有机器，新机器安装上线后自动注册。")}
+              {translateText("Linux 使用 root 执行命令，Windows 请展开下方的安装说明。")}
               <span className="mt-1 block">{translateText("可在完整安装命令末尾追加 --mimic y 自动安装 Mimic，或 --mimic n 跳过；不传则询问。")}</span>
             </DialogDescription>
           </DialogHeader>
           <div className="min-w-0 space-y-3">
             <InstallAddressSelector options={installAddressOptions} selectedId={installAddressMode} onChange={setInstallAddressMode} />
             <CommandRow
-              label={translateText("安装命令")}
+              label={"Linux " + translateText("安装命令")}
               command={enrollmentCommand}
               copyDisabled={!enrollmentReady}
               onCopy={() => enrollmentReady && copyToClipboard(enrollmentCommand)}
@@ -867,14 +886,15 @@ export default function AgentTokenManager({
                 : !discovery.enabled ? translateText("自动发现已关闭，开启后可复制安装指令。") : "…"}
             />
             <CommandRow
-              label={translateText("OpenWrt 接入密钥")}
+              label={"Windows / " + translateText("OpenWrt 接入密钥")}
               command={enrollmentKey}
               copyDisabled={!enrollmentReady}
               onCopy={() => enrollmentReady && copyToClipboard(enrollmentKey)}
               placeholder={enrollmentLoading ? "…" : "—"}
             />
-            <CommandRow label={translateText("卸载命令")} command={getUninstallCommand()} onCopy={() => copyToClipboard(getUninstallCommand())} />
-            <CommandRow label={translateText("升级命令")} command={getUpgradeCommand()} onCopy={() => copyToClipboard(getUpgradeCommand())} />
+            <WindowsAgentInstall panelUrl={defaultCommandPanelUrl} ready={enrollmentReady} onCopy={copyToClipboard} />
+            <CommandRow label={"Linux " + translateText("卸载命令")} command={getUninstallCommand()} onCopy={() => copyToClipboard(getUninstallCommand())} />
+            <CommandRow label={"Linux " + translateText("升级命令")} command={getUpgradeCommand()} onCopy={() => copyToClipboard(getUpgradeCommand())} />
             {panelUrlUsesLoopback && <Alert><AlertTriangle className="h-4 w-4" /><AlertTitle>{translateText("当前安装地址是本机回环地址")}</AlertTitle>
               <AlertDescription>{translateText("请先设置面板公开地址，或通过实际 IP、域名访问面板后复制命令。")}</AlertDescription></Alert>}
             <div className="rounded-md border border-border/50 p-3 text-xs text-muted-foreground">
@@ -971,7 +991,7 @@ export default function AgentTokenManager({
             <DialogTitle className="flex items-center gap-2">
               <Terminal className="h-5 w-5" />{translateText("安装命令")}</DialogTitle>
             <DialogDescription>
-              {translateText("使用 root 执行命令。")}
+              {translateText("Linux 使用 root 执行命令，Windows 请展开下方的安装说明。")}
               <span className="mt-1 block">{translateText("可在完整安装命令末尾追加 --mimic y 自动安装 Mimic，或 --mimic n 跳过；不传则询问。")}</span>
             </DialogDescription>
           </DialogHeader>
@@ -985,7 +1005,7 @@ export default function AgentTokenManager({
               </Alert>
             )}
             <CommandRow
-              label={translateText("安装命令")}
+              label={"Linux " + translateText("安装命令")}
               command={scriptToken ? getInstallCommand(scriptToken) : ""}
               copyDisabled={!scriptToken}
               onCopy={() => scriptToken && copyInstallCommand(scriptToken)}
@@ -996,13 +1016,14 @@ export default function AgentTokenManager({
               copyDisabled={!scriptToken}
               onCopy={() => scriptToken && copyToClipboard(scriptToken)}
             />
+            <WindowsAgentInstall panelUrl={commandPanelUrl} ready={!!scriptToken} recover onCopy={() => scriptToken && copyInstallCommand(scriptToken, true)} />
             <CommandRow
-              label={translateText("卸载命令")}
+              label={"Linux " + translateText("卸载命令")}
               command={getUninstallCommand()}
               onCopy={() => copyToClipboard(getUninstallCommand())}
             />
             <CommandRow
-              label={translateText("升级命令")}
+              label={"Linux " + translateText("升级命令")}
               command={getUpgradeCommand()}
               onCopy={() => copyToClipboard(getUpgradeCommand())}
             />

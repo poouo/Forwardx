@@ -1,3 +1,6 @@
+# Release builds supply a named context with the same panel and modules as GitHub.
+ARG PANEL_SOURCE=source-panel
+
 # ---------- 1. Build stage: install dependencies and build frontend/backend ----------
 FROM node:22-alpine AS builder
 WORKDIR /app
@@ -20,6 +23,11 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 COPY . .
 RUN bash scripts/build-agent-release.sh
+
+FROM builder AS source-panel
+COPY --from=agent-assets /app/dist/agent /app/dist/agent
+
+FROM ${PANEL_SOURCE} AS panel
 
 # ---------- 2. Production dependencies ----------
 FROM node:22-alpine AS prod-deps
@@ -48,12 +56,10 @@ RUN apk add --no-cache tini git curl openssl docker-cli docker-cli-compose && mk
 VOLUME ["/data"]
 
 COPY --from=prod-deps /app/node_modules ./node_modules
-COPY --from=builder /app/dist ./dist
-COPY --from=agent-assets /app/dist/agent ./dist/agent
-COPY --from=builder /app/THIRD_PARTY_NOTICES.md ./THIRD_PARTY_NOTICES.md
-COPY --from=builder /app/client/dist ./client/dist
-COPY --from=builder /app/drizzle ./drizzle
-COPY --from=builder /app/package.json ./
+COPY --from=panel /app/dist ./dist
+COPY --from=panel /app/client/dist ./client/dist
+COPY THIRD_PARTY_NOTICES.md package.json ./
+COPY drizzle ./drizzle
 
 EXPOSE 3000
 ENTRYPOINT ["/sbin/tini", "--"]

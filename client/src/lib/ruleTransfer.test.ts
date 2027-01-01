@@ -234,7 +234,7 @@ test("TXT imports enforce limits and report malformed lines without silently dro
 });
 
 test("native policy round-trip preserves restrictions without exporting counters or granting ownership", () => {
-  const policy = {rateLimitMbps:50, trafficLimit:2000000, trafficMode:"max", createdAt:"2026-01-01T00:00:00.000Z", expiresAt:"2030-01-01T00:00:00.000Z"};
+  const policy = {rateLimitMbps:50, maxIPs:2, maxConnections:60, trafficLimit:2000000, trafficMode:"max", createdAt:"2026-01-01T00:00:00.000Z", expiresAt:"2030-01-01T00:00:00.000Z"};
   const parsed = parseRuleTransferFile(transferFile({...validRule(), ...exportRulePolicy({...policy,quotaUsedIn:123,userId:7})}));
   assert.ok(parsed.ok);
   assert.deepEqual(importRulePolicy(parsed.file.rules[0]),policy);
@@ -242,7 +242,7 @@ test("native policy round-trip preserves restrictions without exporting counters
   const v1 = parseRuleTransferFile({...transferFile(validRule()), version:1});
   assert.ok(v1.ok);
   assert.deepEqual(importRulePolicy(v1.file.rules[0]),{});
-  for (const bad of [{trafficLimit:-1},{rateLimitMbps:1.5},{expiresAt:"bad"},{trafficMode:"invalid"}]) {
+  for (const bad of [{maxIPs:100001},{maxConnections:-1},{trafficLimit:-1},{rateLimitMbps:1.5},{expiresAt:"bad"},{trafficMode:"invalid"}]) {
     assert.equal(parseRuleTransferFile(transferFile({...validRule(), ...bad})).ok,false);
   }
 });

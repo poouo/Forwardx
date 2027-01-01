@@ -1,6 +1,7 @@
 #!/bin/sh /etc/rc.common
 
 USE_PROCD=1
+EXTRA_COMMANDS="run_agent"
 START=95
 STOP=10
 
@@ -81,23 +82,21 @@ json_response_token() {
 	return 1
 }
 
-# Recover the token already written to the Agent configuration. This is used
-# only as a short-lived fallback when a previously enrolled router cannot
-# reach the panel during a restart. The enrollment key itself is never used
-# for Agent traffic.
+# Legacy installs lack a credential fingerprint. Only use their cached
+# configuration for the same panel during a temporary enrollment outage.
 cached_agent_token() {
-	local body token
+	local body url
 	[ -r "$CONFIG_JSON" ] || return 1
 	body="$(cat "$CONFIG_JSON" 2>/dev/null)"
 	if command -v jsonfilter >/dev/null 2>&1; then
-		token="$(printf '%s' "$body" | jsonfilter -e '@.token' 2>/dev/null)"
+		url="$(printf '%s' "$body" | jsonfilter -e '@.panelUrl' 2>/dev/null)"
 	elif command -v jq >/dev/null 2>&1; then
-		token="$(printf '%s' "$body" | jq -r '.token // empty' 2>/dev/null)"
+		url="$(printf '%s' "$body" | jq -r '.panelUrl // empty' 2>/dev/null)"
 	else
-		token="$(printf '%s' "$body" | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([a-fA-F0-9]*\)".*/\1/p')"
+		url="$(printf '%s' "$body" | sed -n 's/.*"panelUrl"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
 	fi
-	if is_hex_token "$token"; then printf '%s' "$token"; return 0; fi
-	return 1
+	[ "$url" = "$1" ] || return 1
+	json_response_token "$body"
 }
 
 set_service_error() {
@@ -112,11 +111,8 @@ clear_service_error() {
 }
 
 enroll_with_key() {
-	local panel_url enrollment_key proxy_url registration_id payload response token http_code response_file curl_status
-	config_load "$CONFIG_UCI"
-	config_get panel_url main panel_url ''
-	config_get enrollment_key main enrollment_key ''
-	config_get proxy_url main proxy_url ''
+	local panel_url="$1" enrollment_key="$2" proxy_url="$3"
+	local registration_id payload response token http_code response_file curl_status
 	[ -n "$panel_url" ] && [ -n "$enrollment_key" ] || return 1
 	registration_id="$(get_registration_id)" || {
 		logger -t forwardx-agent "unable to create a persistent enrollment identity"
@@ -127,7 +123,7 @@ enroll_with_key() {
 		logger -t forwardx-agent "curl is required for enrollment-key connection"
 		return 1
 	fi
-	response_file="/tmp/forwardx-enroll.$$"
+	response_file="$(mktemp /tmp/forwardx-enroll.XXXXXX)" || return 1
 	if [ -n "$proxy_url" ]; then
 		http_code="$(curl -sS --connect-timeout 15 --max-time 60 --proxy "$proxy_url" -H "Authorization: Bearer $enrollment_key" -H 'Content-Type: application/json' --data "$payload" -o "$response_file" -w '%{http_code}' "$panel_url/api/agent/discover" 2>/dev/null)"
 		curl_status=$?
@@ -139,10 +135,11 @@ enroll_with_key() {
 	rm -f "$response_file"
 	if [ "$curl_status" -ne 0 ] || [ -z "$http_code" ] || [ "$http_code" = 000 ]; then
 		set_service_error "enrollment failed: cannot reach panel (check panel URL, DNS, firewall or proxy)"
-		return 1
+		return 2
 	fi
 	case "$http_code" in
 		2??) ;;
+		408|429|5??) set_service_error "enrollment failed: panel returned HTTP $http_code"; return 2 ;;
 		401|403) set_service_error "enrollment failed: panel rejected the key (HTTP $http_code)"; return 1 ;;
 		*) set_service_error "enrollment failed: panel returned HTTP $http_code"; return 1 ;;
 	esac
@@ -150,31 +147,50 @@ enroll_with_key() {
 		set_service_error "enrollment failed: panel did not return an Agent Token"
 		return 1
 	}
-	uci set forwardx.main.resolved_token="$token"
-	uci commit forwardx
+	printf '%s' "$token"
+}
+
+resolve_agent_token() {
+	local panel_url="$1" enrollment_key="$2" proxy_url="$3"
+	local resolved_token resolved_for fingerprint token status
+	config_get resolved_token main resolved_token ''
+	config_get resolved_for main resolved_for ''
+	# A changed panel address or enrollment key must not receive the old token.
+	fingerprint="$(printf '%s\n%s' "$panel_url" "$enrollment_key" | sha256sum | cut -d' ' -f1)"
+	if [ -n "$fingerprint" ] && [ "$resolved_for" = "$fingerprint" ] &&
+		is_hex_token "$resolved_token" && [ "$resolved_token" != "$enrollment_key" ]; then
+		printf '%s' "$resolved_token"
+		return 0
+	fi
+	token="$(enroll_with_key "$panel_url" "$enrollment_key" "$proxy_url")" || {
+		status=$?
+		if [ "$status" = 2 ] && [ -z "$resolved_for" ] &&
+			token="$(cached_agent_token "$panel_url")" && [ "$token" != "$enrollment_key" ] &&
+			[ "$token" = "${resolved_token:-$token}" ]; then
+			printf '%s' "$token"
+			return 0
+		fi
+		return "$status"
+	}
+	if ! is_hex_token "$token" || [ "$token" = "$enrollment_key" ]; then
+		set_service_error "enrollment failed: panel did not return an Agent Token"
+		return 1
+	fi
+	uci set forwardx.main.resolved_token="$token" &&
+		uci set forwardx.main.resolved_for="$fingerprint" &&
+		uci commit forwardx || logger -t forwardx-agent "unable to persist Agent enrollment"
 	printf '%s' "$token"
 }
 
 write_agent_config() {
-	local panel_url token interval proxy_url tmp connection_mode enrollment_key resolved_token
+	local panel_url token interval proxy_url tmp connection_mode enrollment_key
 	config_load "$CONFIG_UCI"
 	config_get panel_url main panel_url ''
 	config_get connection_mode main connection_mode key
 	config_get enrollment_key main enrollment_key ''
 	config_get token main token ''
-	config_get resolved_token main resolved_token ''
 	config_get interval main interval 30
 	config_get proxy_url main proxy_url ''
-	# Older plugin versions stored the assigned token only in config.json.
-	# Import it into the in-memory fallback so a temporary panel outage does
-	# not take an already registered router offline.
-	if [ -z "$resolved_token" ]; then
-		resolved_token="$(cached_agent_token 2>/dev/null || true)"
-	fi
-	# A discovery key is never a valid Agent credential. Older plugin builds
-	# could leave the key in config.json after a failed enrollment, so reject it
-	# explicitly instead of accidentally starting with the wrong credential.
-	[ -n "$enrollment_key" ] && [ "$resolved_token" = "$enrollment_key" ] && resolved_token=""
 	case "$interval" in *[!0-9]*|'') interval=30 ;; esac
 	[ "$interval" -ge 5 ] 2>/dev/null || interval=30
 	if [ "$connection_mode" = key ]; then
@@ -182,23 +198,9 @@ write_agent_config() {
 			logger -t forwardx-agent "not started: configure panel_url and enrollment_key in /etc/config/forwardx"
 			return 1
 		}
-		# Re-enroll on every start so a lost response can be retried. The panel
-		# returns the same token for the persistent registration identity.
-		resolved_token="$(enroll_with_key)" || {
-			if [ -z "$resolved_token" ]; then
-				return 1
-			fi
-			logger -t forwardx-agent "enrollment unavailable; using the previously assigned Agent Token"
-		}
-		token="$resolved_token"
-	else
-		token="$token"
+		token="$(resolve_agent_token "$panel_url" "$enrollment_key" "$proxy_url")" || return $?
 	fi
 	[ -n "$panel_url" ] && [ -n "$token" ] || return 1
-	if [ "$connection_mode" = key ] && [ "$token" = "$enrollment_key" ]; then
-		set_service_error "enrollment failed: the discovery key was not replaced by an Agent Token"
-		return 1
-	fi
 
 	mkdir -p /etc/forwardx/agent /var/lib/forwardx-agent /var/log/forwardx-agent /run/forwardx-agent
 	tmp="${CONFIG_JSON}.tmp.$$"
@@ -207,9 +209,27 @@ write_agent_config() {
 		[ -n "$proxy_url" ] && printf ',"proxyUrl":"%s"' "$(json_escape "$proxy_url")"
 		printf '}\n'
 	} > "$tmp" || { rm -f "$tmp"; return 1; }
-	chmod 600 "$tmp"
-	mv -f "$tmp" "$CONFIG_JSON"
+	chmod 600 "$tmp" && mv -f "$tmp" "$CONFIG_JSON" || { rm -f "$tmp"; return 1; }
 	clear_service_error
+}
+
+# Run under procd so boot and LuCI never wait for WAN/DNS. Only temporary
+# enrollment failures wait here. Once started, the Agent reconnects itself.
+run_agent() {
+	local delay=5 status
+	umask 077
+	while :; do
+		write_agent_config && break
+		status=$?
+		if [ "$status" != 2 ]; then
+			[ -f /var/run/forwardx-agent/last-error ] || set_service_error "failed to write Agent configuration"
+			return 1
+		fi
+		sleep "$delay"
+		delay=$((delay * 2))
+		[ "$delay" -le 60 ] || delay=60
+	done
+	exec "$PROG" -config "$CONFIG_JSON"
 }
 
 start_service() {
@@ -229,31 +249,23 @@ start_service() {
 		set_service_error "not started: configure panel_url and the selected connection credential in /etc/config/forwardx"
 		return 1
 	fi
-	write_agent_config || {
-		[ -f /var/run/forwardx-agent/last-error ] || set_service_error "failed to write Agent configuration"
-		return 1
-	}
 	[ -x "$PROG" ] && [ -x /usr/local/bin/forwardx-fxp ] && [ -x /usr/local/bin/forwardx-runtime ] || {
 		set_service_error "Agent binaries are missing"
 		return 1
 	}
 
 	procd_open_instance
-	procd_set_param command "$PROG" -config "$CONFIG_JSON"
+	procd_set_param command /etc/init.d/forwardx-agent run_agent
 	procd_set_param env PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_set_param respawn 3600 5 5
-	procd_set_param file "$CONFIG_JSON"
+	procd_set_param file /etc/config/forwardx
 	procd_close_instance
 }
 
 stop_service() {
 	procd_kill "$SERVICE_NAME" 2>/dev/null || true
-}
-
-reload_service() {
-	procd_send_signal "$SERVICE_NAME"
 }
 
 service_triggers() {

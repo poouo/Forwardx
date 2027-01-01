@@ -51,11 +51,13 @@ function index()
 end
 
 local function service_state()
-	local enabled = require("luci.model.uci").cursor():get("forwardx", "main", "enabled") == "1"
+	local value = require("luci.model.uci").cursor():get("forwardx", "main", "enabled")
+	local enabled = value == "1" or value == "yes"
+	local autostart = require("luci.sys").call("/etc/init.d/forwardx-agent enabled >/dev/null 2>&1") == 0
 	local running = require("luci.sys").call("pidof forwardx-agent >/dev/null 2>&1") == 0
 	local message = enabled and not running and nixio.fs.readfile("/var/run/forwardx-agent/last-error") or ""
 	if message:find("cannot reach panel", 1, true) then
-		message = "无法连接面板，尚未完成注册。请检查面板地址、域名解析、HTTPS 连接及管理代理。"
+		message = "暂时无法连接面板，正在自动重试注册。请检查面板地址、域名解析、HTTPS 连接及管理代理。"
 	elseif message:find("panel rejected the key", 1, true) then
 		message = "面板拒绝注册，请确认已开启自动发现并检查密钥。"
 	elseif message:find("panel returned HTTP", 1, true) then
@@ -69,7 +71,10 @@ local function service_state()
 	elseif message:find("failed to write", 1, true) then
 		message = "写入 Agent 配置失败，请检查存储空间和文件权限。"
 	end
-	return { enabled = enabled, running = running, message = message }
+	if enabled and not autostart then
+		message = "开机自启未生效，请重新保存并应用配置。" .. message
+	end
+	return { enabled = enabled, running = running, autostart = autostart, message = message }
 end
 
 function status()

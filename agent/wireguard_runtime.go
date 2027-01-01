@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	goruntime "runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -436,7 +437,14 @@ func newWireGuardRuntime(spec wireGuardSpec) (*wireGuardRuntime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create wireguard netstack: %w", err)
 	}
-	bind := conn.NewDefaultBind()
+	// With Windows RIO, sending the first keepalive before the remote UDP
+	// listener exists can stop reception. Go's UDP sockets recover when the
+	// endpoint becomes available, including after an exit restart.
+	newBind := conn.NewDefaultBind
+	if goruntime.GOOS == "windows" {
+		newBind = conn.NewStdNetBind
+	}
+	bind := newBind()
 	if len(normalized.ForwardXWGHeaders) > 0 {
 		bind = &forwardXWGBind{Bind: bind, headers: [4]uint32(normalized.ForwardXWGHeaders)}
 	}

@@ -37,6 +37,7 @@ import {
   markForwardRulePendingDelete,
   updateForwardRule,
 } from "./forwardRuleRepository";
+import { isWindowsAgentHost } from "../../shared/agentPlatform";
 import { getHostById, getHosts, getHostsByIds, isFreshHostHeartbeat } from "./hostRepository";
 import { disableForwardRulesByTunnel, ensureTunnelListenerPortPolicy, findAvailablePort, getUsedPortsOnHost, getTunnelById, getTunnelsByIds, getTunnelExitNodes, getTunnelHops, getTunnels, isPortUsedOnHost, reconcileForwardRuleTunnelExits, reserveTunnelExitPort, resetForwardRulesByTunnel, restoreForwardRulesByTunnel, syncTunnelExitGroupEndpoints, updateTunnel, usesSharedTunnelPrimaryListener, usesSharedGostTunnelListener } from "./tunnelRepository";
 import { setUserForwardAccess } from "./userRepository";
@@ -88,6 +89,7 @@ async function settleAndMarkForwardGroupRulePendingDelete(
 }
 
 export type ForwardGroupMemberInput = {
+  isChainExit?: boolean;
   memberType: "host" | "tunnel";
   hostId?: number | null;
   tunnelId?: number | null;
@@ -433,7 +435,7 @@ function validateForwardGroupModeMembers(groupMode: ForwardGroupMode, groupType:
   }
   if (groupMode === "chain") {
     const minMembers = options.externalEntry ? 1 : 2;
-    if (members.length < minMembers || members.length > MAX_FORWARD_GROUP_MEMBERS) {
+    if (chainSize(members) < minMembers || chainSize(members) > MAX_FORWARD_GROUP_MEMBERS) {
       throw new Error(options.externalEntry
         ? `Port forwarding chain requires 1-${MAX_FORWARD_GROUP_MEMBERS} hosts`
         : `Port forwarding chain requires 2-${MAX_FORWARD_GROUP_MEMBERS} hosts`);
@@ -503,6 +505,7 @@ async function normalizeForwardGroupMemberInput(
   if (member.memberType !== "host" || !member.hostId) return { ...member, connectHost: null };
   const host = await getHostById(Number(member.hostId));
   if (!host) throw new Error("Host does not exist");
+  if (isWindowsAgentHost(host.osInfo)) throw new Error("Windows 主机的端口转发仅支持 GOST（内置转发）");
   const hasExternalEntry = !!options.externalEntry;
   return {
     ...member,
@@ -521,6 +524,43 @@ async function chainEntryMembers(group: any, includeDisabledGroup = false) {
   const entryGroup = await getForwardGroupById(entryGroupId) as any;
   if (!entryGroup || groupModeOf(entryGroup) !== "entry" || (!includeDisabledGroup && !dbBool(entryGroup.isEnabled))) return [] as any[];
   return sortedMembers(entryGroup, true).filter((member: any) => member.memberType === "host");
+}
+
+// Mirror the enabled exits as chain-owned members. This gives every branch a
+// stable child rule, independent port reservation and normal removal lifecycle.
+async function expandChainExits(group: any, members: ForwardGroupMemberInput[]) {
+  if (groupModeOf(group) !== "chain" || !group.exitGroupId) return members;
+  const exits = await getForwardGroupById(Number(group.exitGroupId));
+  if (!exits || groupModeOf(exits) !== "exit" || Number(exits.userId) !== Number(group.userId)) {
+    throw new Error("出口组不存在或无权使用该出口组");
+  }
+  const prefix = members.filter(m => !dbBool(m.isChainExit)).sort((a,b) => Number(a.priority || 0) - Number(b.priority || 0));
+  if (!group.entryGroupId && !prefix.length) throw new Error("请选择入口主机或入口组");
+  const entries = await chainEntryMembers(group, true);
+  if (group.entryGroupId && !entries.length) throw new Error("关联入口组至少需要一台已启用主机");
+  for (const entry of entries) {
+    const host = await getHostById(Number(entry.hostId));
+    if (!host || isWindowsAgentHost(host.osInfo)) throw new Error("转发链仅支持 Linux 主机");
+  }
+  const used = new Set([...entries, ...prefix].map(m => Number(m.hostId)));
+  if (used.size !== entries.length + prefix.length) throw new Error("转发链入口和中转主机不能重复");
+  const enabled = sortedMembers(exits, true);
+  if (!enabled.length) throw new Error("关联的出口组至少需要一台已启用主机");
+  if (enabled.some(m => used.has(Number(m.hostId)))) throw new Error("出口组主机不能与转发链入口或中转主机重复");
+  const selected = exits.exitStrategy === "none" ? enabled.slice(0, 1) : enabled;
+  const result: ForwardGroupMemberInput[] = prefix.map((m, priority) => ({...m, priority, isChainExit: false}));
+  for (const m of selected) {
+    const hostId = Number(m.hostId);
+    if (!hostId || used.has(hostId)) throw new Error("出口组主机不能与转发链入口或中转主机重复");
+    used.add(hostId);
+    result.push({ memberType: "host", hostId, isChainExit: true, priority: result.length, isEnabled: true, connectHost: m.connectHost || null });
+  }
+  return result;
+}
+
+function chainSize(members: any[]) {
+  const branches = members.filter(m => dbBool(m.isChainExit)).length;
+  return members.length - Math.max(0, branches - 1);
 }
 
 async function syncChainsUsingEntryGroup(entryGroupId: number, options: SyncForwardGroupRulesOptions = {}) {
@@ -626,6 +666,9 @@ export async function refreshForwardGroupReferences(
   const group = await getForwardGroupById(Number(groupId));
   const mode = groupModeOf(group);
   if (mode !== "entry" && mode !== "exit") return;
+  if (mode === "exit" && options.syncDependentChains !== false) {
+    for (const id of await dependentChainGroupIds(groupId)) await syncForwardGroupRules(id, { preserveRuntime: true });
+  }
   if (mode === "entry" && options.syncDependentChains !== false) {
     await syncChainsUsingEntryGroup(Number(groupId));
   }
@@ -1165,6 +1208,7 @@ export async function getForwardGroupPrimaryTemplateRule(groupId: number) {
 
 export type ForwardGroupChainProbe = {
   groupId: number;
+  exitHostId?: number;
   fromHostId: number;
   targetIp: string;
   targetPort: number;
@@ -1241,6 +1285,22 @@ async function buildForwardGroupChainProbes(
   const members = sortedMembers(group, true) as any[];
   const hasExternalEntry = entryMembers.length > 0;
   if (members.length < (hasExternalEntry ? 1 : 2)) return [] as ForwardGroupChainProbe[];
+  const exits = members.filter(m => dbBool(m.isChainExit));
+  if (exits.length > 1) {
+    const prefix = members.filter(m => !dbBool(m.isChainExit));
+    const paths = await Promise.all(exits.map(exit => buildForwardGroupChainProbes(
+      groupId, { ...group, members: [...prefix, exit] }, entryMembers, hostById, options,
+    )));
+    const segments = new Map<string, ForwardGroupChainProbe>();
+    paths.forEach((path, index) => {
+      const exitHostId = Number(exits[index].hostId);
+      for (const probe of path) {
+        const isBranch = probe.hopIndex >= probe.hopCount - (options.includeFinalTarget && template ? 2 : 1);
+        segments.set(probe.hopLabel, isBranch ? { ...probe, exitHostId } : probe);
+      }
+    });
+    return [...segments.values()];
+  }
 
   const probes: ForwardGroupChainProbe[] = [];
   const sourcePort = Number(options.sourcePort ?? template?.sourcePort ?? 0);
@@ -2124,7 +2184,7 @@ export async function getForwardGroupEntryPortPolicy(groupId: number): Promise<P
   const groupMode = groupModeOf(group);
   if (isCollectionGroupMode(groupMode)) throw new Error("Entry/exit groups cannot be used directly as forwarding rules");
   const entryMembers = groupMode === "chain" ? await chainEntryMembers(group) : [];
-  if (groupMode === "chain" && (members.length < (entryMembers.length > 0 ? 1 : 2) || members.length > MAX_FORWARD_GROUP_MEMBERS)) {
+  if (groupMode === "chain" && (chainSize(members) < (entryMembers.length > 0 ? 1 : 2) || chainSize(members) > MAX_FORWARD_GROUP_MEMBERS)) {
     throw new Error(entryMembers.length > 0
       ? `Port forwarding chain requires 1-${MAX_FORWARD_GROUP_MEMBERS} enabled hosts`
       : "Port forwarding chain requires at least two enabled hosts");
@@ -2161,7 +2221,7 @@ export async function findAvailableForwardGroupPort(
   const groupMode = groupModeOf(group);
   if (isCollectionGroupMode(groupMode)) throw new Error("Entry/exit groups cannot be used directly as forwarding rules");
   const entryMembers = groupMode === "chain" ? await chainEntryMembers(group) : [];
-  if (groupMode === "chain" && (members.length < (entryMembers.length > 0 ? 1 : 2) || members.length > MAX_FORWARD_GROUP_MEMBERS)) {
+  if (groupMode === "chain" && (chainSize(members) < (entryMembers.length > 0 ? 1 : 2) || chainSize(members) > MAX_FORWARD_GROUP_MEMBERS)) {
     throw new Error(entryMembers.length > 0
       ? `Port forwarding chain requires 1-${MAX_FORWARD_GROUP_MEMBERS} enabled hosts`
       : "Port forwarding chain requires at least two enabled hosts");
@@ -2250,7 +2310,7 @@ export async function validateForwardGroupRuleConfig(groupId: number, config: Fo
     if (String((group as any).groupType || "host") !== "host") {
       throw new Error("Port forwarding chain only supports host members");
     }
-    if (enabledMembers.length < minEnabledMembers || enabledMembers.length > MAX_FORWARD_GROUP_MEMBERS) {
+    if (chainSize(enabledMembers) < minEnabledMembers || chainSize(enabledMembers) > MAX_FORWARD_GROUP_MEMBERS) {
       throw new Error(entryMembers.length > 0
         ? `Port forwarding chain requires 1-${MAX_FORWARD_GROUP_MEMBERS} enabled hosts`
         : `Port forwarding chain requires 2-${MAX_FORWARD_GROUP_MEMBERS} enabled hosts`);
@@ -2260,6 +2320,7 @@ export async function validateForwardGroupRuleConfig(groupId: number, config: Fo
       if (member.memberType !== "host") throw new Error("Port forwarding chain only supports host members");
       const host = await getHostById(Number(member.hostId));
       if (!host) throw new Error("Host does not exist");
+      if (isWindowsAgentHost(host.osInfo)) throw new Error("Windows 主机的端口转发仅支持 GOST（内置转发）");
       if (index === 0 && !hasExternalEntry) {
         if (!entryAddressForHost(host)) throw new Error("Port forwarding chain entry host has no entry address");
       } else if (!resolveChainConnectHost(member, host)) {
@@ -2362,6 +2423,7 @@ export function filterForwardGroupFieldsForUse(
     groupMode: groupModeOf(group),
     exitStrategy: normalizeExitGroupStrategy(group.exitStrategy),
     entryGroupId: group.entryGroupId ?? null,
+    exitGroupId: group.exitGroupId ?? null,
     forwardType: group.forwardType,
     listenFamily: group.listenFamily ?? null,
     protocol: group.protocol,
@@ -2399,6 +2461,7 @@ export function filterForwardGroupFieldsForUse(
         return {
           id: member.id,
           groupId: member.groupId,
+          isChainExit: dbBool(member.isChainExit),
           memberType: member.memberType,
           hostId: member.hostId ?? null,
           tunnelId: member.tunnelId ?? null,
@@ -2469,7 +2532,7 @@ async function dependentChainGroupIds(entryGroupId: number) {
   if (!db) return [] as number[];
   const rows = await db.select({ id: forwardGroups.id }).from(forwardGroups).where(and(
     inArray(forwardGroups.groupMode, ["chain", "port"]),
-    eq(forwardGroups.entryGroupId, entryGroupId),
+    or(eq(forwardGroups.entryGroupId, entryGroupId), eq(forwardGroups.exitGroupId, entryGroupId)),
   ));
   return (rows as any[]).map((row) => Number(row.id || 0)).filter((id) => id > 0);
 }
@@ -2478,6 +2541,10 @@ async function forwardGroupRuntimeDependenciesEnabled(group: any) {
   if (!dbBool(group?.isEnabled)) return false;
   if (groupModeOf(group) !== "chain" && groupModeOf(group) !== "port") return true;
   const entryGroupId = Number(group?.entryGroupId || 0);
+  if (group.exitGroupId) {
+    const exit = await getForwardGroupById(Number(group.exitGroupId));
+    if (!exit || !dbBool(exit.isEnabled) || groupModeOf(exit) !== "exit") return false;
+  }
   if (entryGroupId <= 0) return true;
   const entryGroup = await getForwardGroupById(entryGroupId) as any;
   return dbBool(entryGroup?.isEnabled) && groupModeOf(entryGroup) === "entry";
@@ -2629,11 +2696,12 @@ export async function setForwardGroupEnabled(groupId: number, isEnabled: boolean
     }
   }
 
-  const ruleGroupIds = mode === "entry"
+  if (isEnabled && mode === "chain" && group.exitGroupId && !dbBool((await getForwardGroupById(group.exitGroupId))?.isEnabled)) {
+    throw new Error("关联出口组未启用，请先开启出口组");
+  }
+  const ruleGroupIds = mode === "entry" || mode === "exit"
     ? await dependentChainGroupIds(groupId)
-    : isCollectionGroupMode(mode)
-      ? []
-      : [groupId];
+    : [groupId];
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   await db.update(forwardGroups).set({
@@ -3033,6 +3101,10 @@ async function ensureChainRuleForTemplate(
     if (!targetIp) throw new Error("Next chain host has no usable connect address");
   }
 
+  if (dbBool(member.isChainExit) && !overrides.sourceMember) {
+    const host = await syncHostById(hostId, resources);
+    assertNoDirectSelfForwardLoop({ host, sourcePort, targetIp, targetPort });
+  }
   const chainForwardType = normalizeRuntimeForwardType((group as any).forwardType || templateRule.forwardType);
   const protocol = String(templateRule.protocol || "both");
   const protocolTcpSupported = protocol === "tcp" || protocol === "both";
@@ -3185,6 +3257,16 @@ async function syncForwardGroupRulesUnlocked(groupId: number, options: SyncForwa
     }
     options = { ...options, preserveRuntime: true };
   }
+  if (groupModeOf(group) === "chain" && group.exitGroupId) {
+    const current = sortedMembers(group);
+    const desired = await expandChainExits(group, current);
+    const signature = (rows: any[]) => JSON.stringify(rows.map(m => [Number(m.hostId), m.connectHost || "", dbBool(m.isChainExit), dbBool(m.isEnabled)]));
+    if (signature(current) !== signature(desired)) {
+      await replaceForwardGroupMembers(groupId, desired, { skipSync: true, deferRefresh: true });
+      options = { ...options, templateRuleId: undefined };
+      group = (await getForwardGroupById(groupId))!;
+    }
+  }
   const members = sortedMembers(group) as any[];
   const groupMode = groupModeOf(group);
   if (groupMode === "failover" && options.preserveRuntime) {
@@ -3334,7 +3416,7 @@ async function syncForwardGroupRulesUnlocked(groupId: number, options: SyncForwa
     if (groupMode === "chain") {
       const entryMembers = activeChainEntryMembers;
       const minChainMembers = entryMembers.length > 0 ? 1 : 2;
-      if (activeChainMembers.length < minChainMembers || activeChainMembers.length > MAX_FORWARD_GROUP_MEMBERS) {
+      if (chainSize(activeChainMembers) < minChainMembers || chainSize(activeChainMembers) > MAX_FORWARD_GROUP_MEMBERS) {
         throw new Error(entryMembers.length > 0
           ? `Port forwarding chain requires 1-${MAX_FORWARD_GROUP_MEMBERS} enabled hosts`
           : `Port forwarding chain requires 2-${MAX_FORWARD_GROUP_MEMBERS} enabled hosts`);
@@ -3365,7 +3447,8 @@ async function syncForwardGroupRulesUnlocked(groupId: number, options: SyncForwa
 
         for (let index = activeChainMembers.length - 1; index >= 0; index--) {
           const member = activeChainMembers[index];
-          const nextMember = activeChainMembers[index + 1] || null;
+          // Parallel exits all target the business destination, never each other.
+          const nextMember = dbBool(member.isChainExit) ? null : activeChainMembers[index + 1] || null;
           const ruleId = await ensureChainRuleForTemplate(group, template, member, nextMember, index, activeChainMembers.length, options, {
             sourcePort: chainSourcePorts[index],
             targetPort: nextMember ? chainSourcePorts[index + 1] : null,
@@ -3471,6 +3554,28 @@ async function syncForwardGroupRulesWithLockHeld(groupId: number, options: SyncF
   });
 }
 
+// Editing a shared group must not leave the old listeners attached to a new
+// set of endpoints if any dependent chain runs out of ports. Acquire every
+// chain lock in a stable order before the transaction, just like single sync.
+export async function updateLinkedChainCollection(groupId: number, persist: () => Promise<void>) {
+  const db = await getDb();
+  const chains = await db.select({ id: forwardGroups.id }).from(forwardGroups).where(and(
+    eq(forwardGroups.groupMode, "chain"), isNotNull(forwardGroups.exitGroupId),
+    or(eq(forwardGroups.entryGroupId, groupId), eq(forwardGroups.exitGroupId, groupId)),
+  ));
+  if (!chains.length) return false;
+  const ids = chains.map((row: any) => Number(row.id)).sort((a: number, b: number) => a - b);
+  const lock = async (index: number): Promise<void> => {
+    if (index < ids.length) return withKeyedTaskLock(`forward-group-sync:${ids[index]}`, () => lock(index + 1));
+    await withDatabaseTransaction(async () => {
+      await persist();
+      for (const id of ids) await syncForwardGroupRulesWithLockHeld(id, { preserveRuntime: true });
+    });
+  };
+  await lock(0);
+  return true;
+}
+
 export async function withForwardGroupSyncTransaction<T>(
   groupId: number,
   work: () => Promise<T>,
@@ -3539,6 +3644,7 @@ export async function syncForwardGroupTemplateRule(templateRuleId: number) {
 }
 
 export async function createForwardGroup(data: InsertForwardGroup, members: ForwardGroupMemberInput[]) {
+  members = await expandChainExits(data, members);
   if (members.length === 0) throw new Error("转发组至少需要一个成员");
   const groupMode = groupModeOf(data);
   validateForwardGroupModeMembers(groupMode, String((data as any).groupType || "host"), members, {
@@ -3572,6 +3678,7 @@ export async function createForwardGroup(data: InsertForwardGroup, members: Forw
       memberType: member.memberType,
       hostId: member.memberType === "host" ? member.hostId : null,
       tunnelId: member.memberType === "tunnel" ? member.tunnelId : null,
+      isChainExit: dbBool(member.isChainExit),
       connectHost: member.connectHost ?? null,
       priority: member.priority ?? index,
       isEnabled: dbBool(member.isEnabled, true),
@@ -3584,7 +3691,7 @@ export async function createForwardGroup(data: InsertForwardGroup, members: Forw
     : groupMode === "entry"
       ? "入口组已创建；开启自动解析后会把入口主机同步到同一个入口域名。"
       : groupMode === "exit"
-        ? "出口组已创建；可在隧道中作为出口组选择。"
+        ? "出口组已创建；可在隧道或转发链中使用。"
         : "Forward group created; use it from forwarding rules to generate member routes.");
   return id;
 }
@@ -3657,8 +3764,9 @@ export async function replaceForwardGroupMembers(
   members: ForwardGroupMemberInput[],
   options: { skipSync?: boolean; deferRefresh?: boolean } = {},
 ) {
-  if (members.length === 0) throw new Error("转发组至少需要一个成员");
   const group = await getForwardGroupById(groupId);
+  members = await expandChainExits(group, members);
+  if (members.length === 0) throw new Error("转发组至少需要一个成员");
   const groupMode = groupModeOf(group);
   validateForwardGroupModeMembers(groupMode, String((group as any)?.groupType || "host"), members, {
     externalEntry: (groupMode === "chain" || groupMode === "port") && Number((group as any)?.entryGroupId || 0) > 0,
@@ -3674,6 +3782,21 @@ export async function replaceForwardGroupMembers(
     .map((member) => Number(member.hostId || 0))
     .filter((hostId) => Number.isFinite(hostId) && hostId > 0);
   const keepKeys = new Set(normalizedMembers.map((m) => `${m.memberType}:${m.memberType === "host" ? m.hostId : m.tunnelId}`));
+
+  // Direct entry-group listeners share the first exit's membership key.
+  // Rebind them before stale-member cleanup so a priority change does not
+  // delete the public listeners (or interrupt their existing connections).
+  if (group?.entryGroupId && group.exitGroupId && dbBool(normalizedMembers[0]?.isChainExit)) {
+    const before = sortedMembers(group, true)[0];
+    const after = (existing as any[]).find(row => Number(row.hostId) === Number(normalizedMembers[0].hostId));
+    if (dbBool(before?.isChainExit) && after && Number(before.id) !== Number(after.id)) {
+      const entries = (await chainEntryMembers(group, true)).map(m => Number(m.hostId));
+      if (entries.length) await db.update(forwardRules).set({ forwardGroupMemberId: after.id }).where(and(
+        eq(forwardRules.forwardGroupId, groupId), eq(forwardRules.forwardGroupMemberId, before.id),
+        inArray(forwardRules.hostId, entries), eq(forwardRules.pendingDelete, false),
+      ));
+    }
+  }
 
   for (const old of existing as any[]) {
     const key = `${old.memberType}:${old.memberType === "host" ? old.hostId : old.tunnelId}`;
@@ -3693,6 +3816,7 @@ export async function replaceForwardGroupMembers(
     const payload: Partial<InsertForwardGroupMember> = {
       priority: member.priority ?? index,
       isEnabled: dbBool(member.isEnabled, true),
+      isChainExit: dbBool(member.isChainExit),
       connectHost: member.connectHost ?? null,
       updatedAt: nowDate(),
     } as any;
@@ -3704,6 +3828,7 @@ export async function replaceForwardGroupMembers(
         memberType: member.memberType,
         hostId: member.memberType === "host" ? member.hostId : null,
         tunnelId: member.memberType === "tunnel" ? member.tunnelId : null,
+        isChainExit: dbBool(member.isChainExit),
         connectHost: member.connectHost ?? null,
         priority: member.priority ?? index,
         isEnabled: dbBool(member.isEnabled, true),
@@ -3736,10 +3861,11 @@ export async function replaceForwardGroupMembers(
 
 export async function deleteForwardGroup(id: number) {
   const db = await getDb();
-  const dependents = await db.select({ id: forwardGroups.id }).from(forwardGroups).where(and(
-    eq(forwardGroups.entryGroupId, id), eq(forwardGroups.groupMode, "port"),
+  const dependents = await db.select({ id: forwardGroups.id, groupMode: forwardGroups.groupMode }).from(forwardGroups).where(and(
+    or(eq(forwardGroups.entryGroupId, id), eq(forwardGroups.exitGroupId, id)), inArray(forwardGroups.groupMode, ["port", "chain"]),
   ));
-  if (dependents.length) throw new Error("入口组仍被端口转发引用，请先修改或删除关联端口转发");
+  if (dependents.some((row: any) => row.groupMode === "port")) throw new Error("入口组仍被端口转发引用，请先修改或删除关联端口转发");
+  if (dependents.length) throw new Error("该组仍被转发链引用，请先解除关联");
   const childRules = await getForwardGroupChildRules(id);
   for (const rule of childRules as any[]) await removeManagedRule(Number(rule.id));
   const templates = await getForwardGroupTemplateRules(id);
@@ -3765,13 +3891,30 @@ export async function deleteForwardGroup(id: number) {
 
 export async function reorderForwardGroupMembers(groupId: number, memberIds: number[]) {
   const db = await getDb();
-  for (const [index, memberId] of memberIds.entries()) {
-    await db.update(forwardGroupMembers).set({ priority: index, updatedAt: nowDate() }).where(and(
-      eq(forwardGroupMembers.groupId, groupId),
-      eq(forwardGroupMembers.id, memberId),
-    ));
+  const group = await getForwardGroupById(groupId);
+  if (!group) throw new Error("转发资源不存在");
+  if (group.exitGroupId) {
+    // Mirror order always belongs to the referenced group, even for API callers.
+    const prefix = sortedMembers(group).filter(m => !dbBool(m.isChainExit));
+    const prefixIds = new Set(prefix.map(m => Number(m.id)));
+    const ordered = memberIds.filter(id => prefixIds.has(id));
+    if (new Set(ordered).size !== prefix.length || ordered.length !== prefix.length) throw new Error("成员排序无效");
+    memberIds = [...ordered, ...sortedMembers(group).filter(m => dbBool(m.isChainExit)).map(m => Number(m.id))];
   }
-  await insertForwardGroupEvent(groupId, null, "reorder", "Member priority updated.");
+  const persist = async () => {
+    for (const [index, memberId] of memberIds.entries()) {
+      await db.update(forwardGroupMembers).set({ priority: index, updatedAt: nowDate() }).where(and(
+        eq(forwardGroupMembers.groupId, groupId),
+        eq(forwardGroupMembers.id, memberId),
+      ));
+    }
+    await insertForwardGroupEvent(groupId, null, "reorder", "Member priority updated.");
+  };
+  if (group.exitGroupId) await withForwardGroupSyncTransaction(groupId, persist, { preserveRuntime: true });
+  else if (groupModeOf(group) === "exit") {
+    if (!await updateLinkedChainCollection(groupId, persist)) await withDatabaseTransaction(persist);
+    await refreshForwardGroupReferences(groupId, { reason: "exit-group-reordered", syncDependentChains: false });
+  } else await persist();
 }
 
 export async function syncForwardChainsForHost(hostId: number, previousHost?: any) {

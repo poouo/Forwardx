@@ -270,7 +270,7 @@ export default function Store() {
     if (firstMethod) setPaymentType(firstMethod);
     const firstUsdtNetwork = (availablePaymentMethods.find(method => method.value === "usdt") as any)?.networks?.[0];
     if (firstUsdtNetwork) setUsdtNetwork(firstUsdtNetwork);
-    setPayMode(firstMethod ? "gateway" : "balance");
+    setPayMode(firstMethod || (plan.currency || "CNY").toUpperCase() !== "CNY" ? "gateway" : "balance");
     setDiscountCode("");
     setDiscountPreview(null);
     setPlanQuantity("1");
@@ -429,7 +429,7 @@ export default function Store() {
                 onChange={(days) => { setBillingCycleDays(days); setDiscountPreview(null); }} disabled={createOrder.isPending || buyWithBalance.isPending} />}
               {permitsMultiple && <PlanPurchaseQuantity value={planQuantity} onChange={(value) => { setPlanQuantity(value); setDiscountPreview(null); }}
                 durationDays={selectedCycleDays} valid={!!purchaseTotals} disabled={createOrder.isPending || buyWithBalance.isPending} showTotalDuration={false} />}
-              {selectedPlan && <PlanCheckoutBenefits plan={selectedPlan} durationDays={purchaseTotals?.durationDays} />}
+              {selectedPlan && <PlanCheckoutBenefits plan={selectedPlan} durationDays={purchaseTotals?.durationDays} quantity={purchaseTotals?.quantity} />}
               {selectedPlan?.renewalSubscriptionId && (
                 <p className="text-sm text-muted-foreground">{translateText("已购买同款套餐，本次购买将延长原订阅的有效期。")}</p>
               )}
@@ -462,7 +462,7 @@ export default function Store() {
               </div>
               )}
               {!freePurchase && <div className="grid gap-2">
-                <button
+                {(selectedPlan?.currency || "CNY").toUpperCase() === "CNY" ? <button
                   type="button"
                   onClick={() => setPayMode("balance")}
                   disabled={walletLoading}
@@ -481,7 +481,7 @@ export default function Store() {
                     ）
                   </span>
                   {payMode === "balance" && <CheckCircle2 className="h-4 w-4" />}
-                </button>
+                </button> : null}
                 {paymentChoices.map((choice) => (
                   <button
                     key={choice.id}
@@ -498,7 +498,7 @@ export default function Store() {
                   </button>
                 ))}
                 {paymentMethods.length === 0 && (
-                  <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">{translateText("暂无在线支付方式。")}</div>
+                  <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">{(selectedPlan?.currency || "CNY").toUpperCase() === "CNY" ? translateText("暂无在线支付方式。") : translateText("当前币种暂无可用支付方式")}</div>
                 )}
               </div>}
             </div>

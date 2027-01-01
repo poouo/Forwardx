@@ -755,6 +755,10 @@ func serveExitUDPDirect(conn *net.UDPConn, cfg config) error {
 			return err
 		}
 		header, err := parseFXPUDPHeader(buf[:n])
+		if err == nil && header.packetType == fxpUDPPathRequest {
+			answerUDPPathProbe(conn, peerAddr, buf[:n], cfg)
+			continue
+		}
 		if err == nil && header.packetType == fxpUDPTypeStreamFEC {
 			stream, streamErr := streamServer.handlePacket(buf[:n], peerAddr)
 			if streamErr != nil && !isClosedErr(streamErr) {
@@ -1200,6 +1204,10 @@ func serveRelayUDPDirect(conn *net.UDPConn, cfg config, selector *exitEndpointSe
 			continue
 		}
 		header, err := parseFXPUDPHeader(buf[:n])
+		if err == nil && header.packetType == fxpUDPPathRequest {
+			answerUDPPathProbe(conn, addr, buf[:n], cfg)
+			continue
+		}
 		if err == nil && header.packetType == fxpUDPTypeStreamFEC {
 			stream, streamErr := streamServer.handlePacket(buf[:n], addr)
 			if streamErr != nil && !isClosedErr(streamErr) {
@@ -1572,7 +1580,7 @@ func pickUDPDirectEndpoint(selector *exitEndpointSelector, cfg config, selection
 	attempted := map[int]bool{}
 	var lastErr error
 	for len(attempted) < selector.count() {
-		endpoint, index, ok := selector.pick(attempted, selectionKey)
+		endpoint, index, ok := selector.pick(attempted, selectionKey, "udp")
 		if !ok {
 			break
 		}
@@ -1714,7 +1722,8 @@ func openFXPUDPPacket(raw []byte, key string) (fxpUDPPacket, error) {
 
 func validateFXPUDPContext(packet fxpUDPPacket) error {
 	if packet.packetType != fxpUDPTypeData && packet.packetType != fxpUDPTypeReturn &&
-		packet.packetType != fxpUDPTypeStreamFEC && packet.packetType != fxpUDPTypeStreamReturn {
+		packet.packetType != fxpUDPTypeStreamFEC && packet.packetType != fxpUDPTypeStreamReturn &&
+		packet.packetType != fxpUDPPathRequest && packet.packetType != fxpUDPPathReply {
 		return errors.New("invalid udp packet type")
 	}
 	if packet.tunnelID < 0 || packet.ruleID < 0 || packet.sessionID == 0 {

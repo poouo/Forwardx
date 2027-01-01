@@ -1,5 +1,5 @@
 import { isValidTargetHost } from "@shared/ruleTarget";
-import { isAdminManagedRule } from "@shared/ruleLimits";
+import { isAdminManagedRule, RULE_MAX_CONNECTIONS, RULE_MAX_IPS } from "@shared/ruleLimits";
 import { t as translateText } from "@/i18n";
 import {
   FORWARD_TYPES,
@@ -74,6 +74,8 @@ export type RuleTransferFileRule = {
   targetPort: number;
   isEnabled: boolean;
   rateLimitMbps?: number;
+  maxConnections?: number;
+  maxIPs?: number;
   trafficLimit?: number;
   trafficMode?: "outbound" | "both" | "max";
   createdAt?: string;
@@ -150,6 +152,8 @@ const ruleTransferRuleSchema = z.object({
   targetPort: z.number().int().min(1).max(65535),
   isEnabled: z.boolean().optional().default(true),
   rateLimitMbps: z.number().int().min(0).max(1_000_000).optional(),
+  maxConnections: z.number().int().min(0).max(RULE_MAX_CONNECTIONS).optional(),
+  maxIPs: z.number().int().min(0).max(RULE_MAX_IPS).optional(),
   trafficLimit: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   trafficMode: z.enum(["outbound", "both", "max"]).optional(),
   createdAt: z.string().datetime({ offset: true }).optional(),
@@ -250,6 +254,8 @@ export function exportRulePolicy(rule: any) {
   if (!isAdminManagedRule(rule)) return {};
   return {
     rateLimitMbps: Number(rule.rateLimitMbps ?? 0),
+    ...(Number(rule.maxConnections) > 0 ? { maxConnections: Number(rule.maxConnections) } : {}),
+    ...(Number(rule.maxIPs) > 0 ? { maxIPs: Number(rule.maxIPs) } : {}),
     trafficLimit: Number(rule.trafficLimit ?? 0),
     trafficMode: rule.trafficMode ?? "both",
     createdAt: rule.createdAt ? new Date(rule.createdAt).toISOString() : undefined,
@@ -257,7 +263,7 @@ export function exportRulePolicy(rule: any) {
   };
 }
 
-export function importRulePolicy({ rateLimitMbps, trafficLimit, trafficMode, createdAt, expiresAt }: RuleTransferFileRule) {
-  return Object.fromEntries(Object.entries({ rateLimitMbps, trafficLimit, trafficMode, createdAt, expiresAt })
+export function importRulePolicy({ rateLimitMbps, maxConnections, maxIPs, trafficLimit, trafficMode, createdAt, expiresAt }: RuleTransferFileRule) {
+  return Object.fromEntries(Object.entries({ rateLimitMbps, maxConnections, maxIPs, trafficLimit, trafficMode, createdAt, expiresAt })
     .filter(([, value]) => value !== undefined));
 }

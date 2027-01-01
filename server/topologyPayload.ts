@@ -81,6 +81,7 @@ function groupTopology(group: any, scope: LinkAccessScope | null) {
       id: Number(member.id), memberType: member.memberType as string,
       hostId: member.hostId as number | null, tunnelId: member.tunnelId as number | null,
       priority: member.priority as number | null, isEnabled: member.isEnabled as boolean | null,
+      ...(member.isChainExit ? { isChainExit: true } : {}),
       lastLatencyMs: member.lastLatencyMs as number | null, host: hostSummary(member.host),
       tunnel: member.tunnel ? { id: Number(member.tunnel.id), name: member.tunnel.name as string } : null,
     })),

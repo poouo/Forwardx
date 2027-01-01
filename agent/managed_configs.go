@@ -249,13 +249,15 @@ func (tx *managedConfigTransaction) rollbackLocked() bool {
 			services[service] = services[service] || backup.hadPrevious
 		}
 	}
+	var remove []string
 	for service, restore := range services {
 		if restore {
 			restartManagedService(service)
 		} else {
-			cleanupManagedService(service)
+			remove = append(remove, service)
 		}
 	}
+	ok = cleanupManagedService(remove...) && ok
 	tx.finished = true
 	tx.rollbackOK = ok
 	return ok

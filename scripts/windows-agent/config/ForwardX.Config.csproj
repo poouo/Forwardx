@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <LangVersion>latest</LangVersion>
+    <Prefer32Bit>false</Prefer32Bit>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>$(BaseIntermediateOutputPath)ForwardX.ico</ApplicationIcon>
+    <Product>ForwardX Agent</Product>
+    <Description>ForwardX Agent configuration</Description>
+    <DebugType>none</DebugType>
+    <EnableDefaultItems>false</EnableDefaultItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="Agent.cs" />
+    <EmbeddedResource Include="../install.ps1" LogicalName="install.ps1" />
+    <EmbeddedResource Include="Window.xaml" LogicalName="Window.xaml" />
+    <EmbeddedResource Include="../../../client/public/favicon.png" LogicalName="Logo.png" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="System.Xaml" />
+    <Reference Include="System.ServiceProcess" />
+    <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+</Project>

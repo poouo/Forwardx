@@ -1,3 +1,4 @@
+import { isWindowsAgentHost } from "@shared/agentPlatform";
 import { supportsTunnelProxyProtocol } from "@shared/proxyProtocol";
 import { ProxyOverridePermission } from "@/components/ProxyProtocolFields";
 import { MapPagination } from "@/components/MapPagination";
@@ -645,6 +646,9 @@ function TunnelsContent() {
   const hosts = (hostsOptionsQuery.data?.length ?? 0) > 0
     ? hostsOptionsQuery.data
     : hostsFallbackQuery.data ?? hostsOptionsQuery.data;
+  const windowsHostIds = useMemo(() => new Set((hosts || [])
+    .filter((host: any) => host.windowsAgent || isWindowsAgentHost(host.osInfo))
+    .map((host: any) => Number(host.id))), [hosts]);
   const hasResolvedHosts = hostsFallbackQuery.data !== undefined
     || (hostsOptionsQuery.data !== undefined && !useHostsFallback)
     || (hostsOptionsQuery.data?.length ?? 0) > 0;
@@ -910,6 +914,16 @@ function TunnelsContent() {
     ...memberHostIdsForGroup(entryMembersForGroup(entryGroupId)),
     ...memberHostIdsForGroup(exitMembersForGroup(exitGroupId)),
   ];
+  const includesWindows = [form.entryHostId, form.exitHostId, ...form.hopHostIds,
+    ...externalTunnelHostIds(form.entryGroupId, form.exitGroupId),
+    ...(form.loadBalanceEnabled ? form.loadBalanceExits.map(exit => exit.hostId) : [])]
+    .some(id => windowsHostIds.has(Number(id)));
+  useEffect(() => {
+    if (includesWindows && (form.udpOverTcp || form.tcpFastOpen)) {
+      setForm(previous => ({ ...previous, udpOverTcp: false, tcpFastOpen: false }));
+    }
+  }, [includesWindows, form.udpOverTcp, form.tcpFastOpen]);
+
   const externalChainEntryHostIds = (entryGroupId: number | null | undefined) => memberHostIdsForGroup(entryMembersForGroup(entryGroupId));
   const stripExternalTunnelHosts = (
     hopIds: number[],
@@ -1034,8 +1048,11 @@ function TunnelsContent() {
   });
   const orderedTunnelItems = tunnelOrder.items;
   const filteredChainGroups = useMemo(() => {
-    if (!normalizedLinkSearchQuery) return chainGroups;
-    return chainGroups.filter((group: any) => linkForwardGroupMatchesSearch(group, normalizedLinkSearchQuery, hosts, tunnels, entryGroupById));
+    const filtered = !normalizedLinkSearchQuery ? chainGroups :
+      chainGroups.filter((group: any) => linkForwardGroupMatchesSearch(group, normalizedLinkSearchQuery, hosts, tunnels, entryGroupById));
+    return filtered.map((group: any) => group.entryGroupId && group.exitGroupId
+      ? { ...group, entryGroup: entryGroupById.get(Number(group.entryGroupId)) || group.entryGroup }
+      : group);
   }, [chainGroups, entryGroupById, hosts, normalizedLinkSearchQuery, tunnels]);
   const tunnelPagination = useServerPagination(
     needsFullTunnelList || isTunnelGlobeView ? [] : orderedTunnelItems,
@@ -1463,6 +1480,10 @@ function TunnelsContent() {
     }
     const trafficMultiplier = trafficMultiplierFromInput(trafficMultiplierValue);
     const forwardxVersion = submitForm.mode === "forwardx" ? submitForm.forwardxVersion : "v1";
+    if (includesWindows && isNginxTunnelModeValue(submitForm.mode)) {
+      toast.error(translateText("Windows Agent 仅支持 GOST 或 ForwardX 隧道"));
+      return;
+    }
     if (!isTunnelSupported(submitForm)) {
       toast.error(unsupportedProtocolTitle);
       return;
@@ -2097,7 +2118,8 @@ function TunnelsContent() {
             <label className="flex min-h-10 items-center justify-between gap-2 rounded-md border border-border/50 bg-background/60 px-2.5 py-2">
               <span className="min-w-0 truncate text-sm">{translateText("多路复用")}</span>
               <Switch
-                checked={form.v3Multiplex}
+                disabled={isReverseTunnel(form)}
+                checked={!isReverseTunnel(form) && form.v3Multiplex}
                 onCheckedChange={(v3Multiplex) => setForm((prev) => ({ ...prev, v3Multiplex }))}
               />
             </label>
@@ -2192,6 +2214,7 @@ function TunnelsContent() {
     ) => {
       const control = (
         <Switch
+          disabled={includesWindows}
           checked={checked}
           onCheckedChange={onCheckedChange}
         />
@@ -2223,6 +2246,7 @@ function TunnelsContent() {
     const transportOptions = transportTuningSupported ? (
       <div className="space-y-2 border-t border-border/45 pt-2 first:border-t-0 first:pt-0">
         <Label className="text-sm">{translateText("传输优化")}</Label>
+        {includesWindows && <p className="text-xs text-muted-foreground">{translateText("线路包含 Windows 主机，Mimic 和 TCP Fast Open 不可用")}</p>}
         <div className="grid gap-2 sm:grid-cols-2">
           {renderTransportSwitch(
             "TCP Fast Open",
@@ -2588,7 +2612,7 @@ function TunnelsContent() {
             <ShieldCheck className={segmentedIconClassName(form.mode === "forwardx")} />
             <span className="truncate">ForwardX</span>
           </button>
-          {nginxTunnelEnabled && <button
+          {nginxTunnelEnabled && (!includesWindows || isNginxTunnelModeValue(form.mode)) && <button
             type="button"
             onClick={() => setTunnelMode("nginx_stream")}
             aria-pressed={isNginxTunnelModeValue(form.mode)}
@@ -3376,7 +3400,7 @@ function TunnelsContent() {
                           <ShieldCheck className={segmentedIconClassName(form.mode === "forwardx")} />
                           <span className="truncate">ForwardX</span>
                         </button>
-                        {nginxTunnelEnabled && <button
+                        {nginxTunnelEnabled && (!includesWindows || isNginxTunnelModeValue(form.mode)) && <button
                           type="button"
                           onClick={() => setTunnelMode("nginx_stream")}
                           aria-pressed={isNginxTunnelModeValue(form.mode)}

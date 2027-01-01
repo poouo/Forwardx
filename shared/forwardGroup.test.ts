@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { forwardGroupRouteMembers, forwardGroupSelfTestSource } from "./forwardGroup";
+import { forwardChainSegments, forwardGroupRouteMembers, forwardGroupSelfTestSource } from "./forwardGroup";
+
+test("chain plans keep parallel exits on one hop including a direct entry group", () => {
+  const exits = [3,4].map(hostId => ({ hostId, priority: hostId, isChainExit: true }));
+  const entries = [1,2].map(hostId => ({ hostId }));
+  const plan = (members: any[]) => forwardChainSegments(members, entries, true)
+    .map(s => [s.fromHostId, s.toHostId, s.hopIndex]);
+  assert.deepEqual(plan(exits), [[1,3,0],[1,4,0],[2,3,0],[2,4,0],[3,0,1],[4,0,1]]);
+  assert.deepEqual(plan([{hostId:5,priority:0},...exits]), [[1,5,0],[2,5,0],[5,3,1],[5,4,1],[3,0,2],[4,0,2]]);
+});
 
 test("failover route follows the active member even when a higher-priority server recovers", () => {
   const members = [

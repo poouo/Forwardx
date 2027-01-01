@@ -29,7 +29,7 @@ export function planManualTunnelProbes(input: {
   if (isReverseTunnel(tunnel)) {
     const fromHostId = Number(tunnel.entryHostId);
     const toHostId = Number(tunnel.exitHostId);
-    const targetPort = Number(tunnel.mode === "tls" ? tunnel.reverseListenPort : tunnel.listenPort);
+    const targetPort = Number(isForwardXWireGuardV2(tunnel) ? tunnel.listenPort : tunnel.reverseListenPort);
     return [{
       fromHostId, toHostId, targetIp: "127.0.0.1", targetPort,
       hopIndex: 0, hopCount: 1,

@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNotNull, isNull, or, gt } from "drizzle-orm";
 import { forwardRules } from "../drizzle/schema";
 import * as db from "./db";
-import { ruleLimitReason, isAdminManagedRule } from "../shared/ruleLimits";
+import { hasRuleAccessLimits, ruleLimitReason, isAdminManagedRule } from "../shared/ruleLimits";
 import { pushAgentRefresh } from "./agentEvents";
 import { withKeyedTaskLock } from "./keyedTaskLock";
 import { executeRaw, withDatabaseTransaction } from "./dbRuntime";
@@ -98,6 +98,17 @@ export async function applyRuleLimitsForRuntime<T extends Record<string, any>>(r
   const policies = [...rules.filter(rule => !Number(rule.forwardGroupRuleId)), ...await getRuleLimitPolicies(parentIds)];
   const byId = new Map<number, any>(policies.map(rule => [Number(rule.id), rule]));
   const reasons = await reasonsForPolicies(policies);
+  // Chain relays see the upstream hop's IP. Count only public entry hosts,
+  // including external entry groups, even if an internal port happens to match.
+  const groupIds = [...new Set(policies.filter(p => p.forwardGroupId && hasRuleAccessLimits(p)).map(p => Number(p.forwardGroupId)))];
+  const chainEntries = new Map<number, Set<number>>();
+  if (groupIds.length) {
+    for (const group of await db.getForwardGroupHealthConfigs(groupIds)) {
+      if (group.groupMode === "chain") {
+        chainEntries.set(group.id, new Set(await db.getForwardGroupRuleEntryHostIds(group.id)));
+      }
+    }
+  }
   return rules.map(rule => {
     const policy = byId.get(rootId(rule));
     if (!policy) return rule;
@@ -105,7 +116,10 @@ export async function applyRuleLimitsForRuntime<T extends Record<string, any>>(r
     // Leave ordinary, available root rules untouched, including their object
     // identity: callers use that identity to avoid needless runtime rebuilding.
     if (!reason && !Number(rule.forwardGroupRuleId) && !rule.ruleLimitReason) return rule;
+    const entries = chainEntries.get(Number(policy.forwardGroupId));
+    const isEntry = !entries || entries.has(Number(rule.hostId));
     return { ...rule, rateLimitMbps: policy.rateLimitMbps, expiresAt: policy.expiresAt,
+      maxConnections: isEntry ? policy.maxConnections : 0, maxIPs: isEntry ? policy.maxIPs : 0,
       trafficLimit: policy.trafficLimit, trafficMode: policy.trafficMode, ruleLimitReason: reason,
       ...(reason ? { isEnabled: false, resourceAccessDenied: true } : {}) };
   });

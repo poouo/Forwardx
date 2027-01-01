@@ -50,6 +50,7 @@ export async function buildLinkSpeedPlan(
   type: "tunnel" | "chain",
   protocol: LinkSpeedProtocol,
   token: string,
+  chainExitHostId?: number,
 ): Promise<SpeedPlan> {
   const plan: SpeedPlan = {
     hosts: new Map(),
@@ -146,7 +147,16 @@ export async function buildLinkSpeedPlan(
           connectHost: entry.connectHost,
         });
       }
-      for (const member of forwardGroupRouteMembers(resource)) {
+      if (resource.exitGroupId) {
+        const group = await db.getForwardGroupById(Number(resource.exitGroupId));
+        if (!group || group.groupMode !== "exit" || !enabled(group.isEnabled)) throw new Error("请先启用关联的出口组");
+      }
+      const route = forwardGroupRouteMembers(resource);
+      const exits = route.filter(member => member.isChainExit);
+      const selected = chainExitHostId ? exits.find(member => Number(member.hostId) === chainExitHostId) : exits[0];
+      if ((resource.exitGroupId || chainExitHostId) && !selected) throw new Error("所选出口不可用");
+      for (const member of route) {
+        if (member.isChainExit && member !== selected) continue;
         if (member.memberType === "tunnel") {
           const tunnel = await db.getTunnelById(Number(member.tunnelId));
           if (!tunnel) throw new Error("转发链中的隧道不存在");

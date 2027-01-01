@@ -4,30 +4,8 @@ import (
 	"bytes"
 	"encoding/base64"
 	"os"
-	"regexp"
 	"strings"
 )
-
-// Only generated cleanup commands for obsolete helper units are eligible.
-// Keep cleanup for orphaned processes (including units deleted on disk).
-var obsoleteService = regexp.MustCompile("systemd_unit=/etc/systemd/system/(forwardx-(?:realm|socat)-(?:guard-(?:tcp-|udp-)?|)[0-9]+)\\.service;")
-
-func obsoleteServiceAbsent(command string) bool {
-	if !strings.Contains(command, "systemd_unit=") || !strings.HasPrefix(command, "if command -v systemctl") {
-		return false
-	}
-	match := obsoleteService.FindStringSubmatch(command)
-	if len(match) != 2 {
-		return false
-	}
-	name := match[1]
-	for _, path := range []string{"/etc/systemd/system/" + name + ".service", "/run/systemd/system/" + name + ".service", "/usr/lib/systemd/system/" + name + ".service", "/etc/init.d/" + name, "/sys/fs/cgroup/system.slice/" + name + ".service", "/run/systemd/units/invocation:" + name + ".service", managedServiceSignaturePath(name), "/etc/forwardx/realm/" + name + ".toml"} {
-		if _, err := os.Lstat(path); !os.IsNotExist(err) {
-			return false
-		}
-	}
-	return true
-}
 
 func usesRealmConfig(a action) bool {
 	return a.ForwardType == "realm" || (a.ForwardType == "guard" && strings.HasPrefix(a.ServiceName, "forwardx-realm-guard-"))

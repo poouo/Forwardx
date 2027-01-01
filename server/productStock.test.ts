@@ -1,3 +1,4 @@
+import { billingAddMonthsClamped, billingCalendarParts } from "../shared/billingTime";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 import { spawn } from "node:child_process";
@@ -153,12 +154,12 @@ test("multi-period first balance purchase and renewal charge the total but alloc
     const caller = billingRouter.createCaller({ user: { id: 2, role: "user", username: "stock-2" }, req: { headers: {}, socket: {} }, res: {} } as any);
     const first = await caller.purchasePlanWithBalance({ planId: 1, quantity: 3, billingCycleDays: 90 });
     const previous = (await billing.getUserSubscriptionById(first.subscriptionId))!;
-    assert.equal(new Date(previous.expiresAt!).getTime() - new Date(previous.startedAt).getTime(), 270 * 86400000);
+    assert.equal(new Date(previous.expiresAt!).getTime(), new Date(billingAddMonthsClamped(previous.startedAt, 9, billingCalendarParts(previous.startedAt).day)).getTime());
     assert.ok(new Date(previous.nextTrafficResetAt!).getTime() < new Date(previous.expiresAt!).getTime(), "traffic resets before the full multi-period validity expires");
     const second = await caller.purchasePlanWithBalance({ planId: 1, subscriptionId: first.subscriptionId, quantity: 2 });
     const latest = (await billing.getUserSubscriptionById(second.subscriptionId))!;
     assert.equal(second.subscriptionId, first.subscriptionId);
-    assert.equal(new Date(latest.expiresAt!).getTime(), new Date(previous.expiresAt!).getTime() + 60 * 86400000);
+    assert.equal(new Date(latest.expiresAt!).getTime(), new Date(billingAddMonthsClamped(previous.expiresAt!, 2, billingCalendarParts(previous.startedAt).day)).getTime());
     assert.equal(latest.portRangeStart, previous.portRangeStart);
     assert.equal(latest.nextTrafficResetAt?.getTime(), previous.nextTrafficResetAt?.getTime());
     assert.equal((await runtime.queryRaw<{ trafficLimit: number }>("SELECT trafficLimit FROM users WHERE id = 2"))[0].trafficLimit, 1000000);
@@ -214,7 +215,7 @@ test("fixed-duration purchases require separate orders, and configured zero-pric
   await runtime.executeRaw("UPDATE users SET balanceCents = 0 WHERE id = 2");
   const free = await buyer.purchasePlanWithBalance({ planId: 1, billingCycleDays: 90 });
   const previous = (await billing.getUserSubscriptionById(free.subscriptionId))!;
-  assert.equal(new Date(previous.expiresAt!).getTime() - new Date(previous.startedAt).getTime(), 90 * 86400000);
+  assert.equal(new Date(previous.expiresAt!).getTime(), new Date(billingAddMonthsClamped(previous.startedAt, 3, billingCalendarParts(previous.startedAt).day)).getTime());
   assert.equal(await billing.getUserBalance(2), 0);
   await runtime.executeRaw("UPDATE users SET balanceCents = 1000 WHERE id = 2");
   await buyer.purchasePlanWithBalance({ planId: 1, billingCycleDays: 180 });
@@ -228,7 +229,7 @@ test("fixed-duration purchases require separate orders, and configured zero-pric
   const second = await buyer.purchasePlanWithBalance({ planId: 1 });
   assert.equal(first.subscriptionId, free.subscriptionId);
   assert.equal(second.subscriptionId, first.subscriptionId);
-  assert.equal(new Date(second.expiresAt!).getTime() - new Date(first.expiresAt!).getTime(), 365 * 86400000);
+  assert.equal(new Date(second.expiresAt!).getTime(), new Date(billingAddMonthsClamped(first.expiresAt!, 12, billingCalendarParts(first.expiresAt!).day)).getTime());
   assert.equal(await billing.getUserBalance(2), 100);
 });
 
@@ -245,7 +246,7 @@ test("legacy SQLite payment orders migrate to one period without inventing a dur
   await billing.markPaymentOrderPaid("legacy-period", { tradeNo: "legacy" });
   const result = await billing.applySubscriptionToUser(2, 1, "payment", "legacy-period");
   const sub = (await billing.getUserSubscriptionById(result.subscriptionId))!;
-  assert.equal(new Date(sub.expiresAt!).getTime() - new Date(sub.startedAt).getTime(), 30 * 86400000);
+  assert.equal(new Date(sub.expiresAt!).getTime(), new Date(billingAddMonthsClamped(sub.startedAt, 1, billingCalendarParts(sub.startedAt).day)).getTime());
 });
 
 test("store repurchases extend one subscription without consuming more stock or ports", async () => {
@@ -256,7 +257,7 @@ test("store repurchases extend one subscription without consuming more stock or 
   assert.equal(second.subscriptionId, first.subscriptionId);
   assert.equal(third.subscriptionId, first.subscriptionId);
   const latest = (await billing.getUserSubscriptionById(first.subscriptionId))!;
-  assert.equal(new Date(latest.expiresAt!).getTime(), new Date(previous.expiresAt!).getTime() + 60 * 86400000);
+  assert.equal(new Date(latest.expiresAt!).getTime(), new Date(billingAddMonthsClamped(previous.expiresAt!, 2, billingCalendarParts(previous.startedAt).day)).getTime());
   assert.equal(latest.portRangeStart, previous.portRangeStart);
   assert.equal(await billing.getUserBalance(2), 700);
   assert.equal((await planStock()).stockUsed, 1);
@@ -278,7 +279,7 @@ test("online repurchases bind the original subscription and duplicate fulfillmen
   await billing.markPaymentOrderPaid("auto-renewal", { tradeNo: "renewal" });
   const result = await billing.applySubscriptionToUser(2, 1, "payment", "auto-renewal", undefined, null, pending?.subscriptionId);
   await billing.updatePaymentOrder("auto-renewal", { status: "completed", subscriptionId: result.subscriptionId });
-  assert.equal(new Date(result.expiresAt!).getTime(), new Date(previous.expiresAt!).getTime() + 30 * 86400000);
+  assert.equal(new Date(result.expiresAt!).getTime(), new Date(billingAddMonthsClamped(previous.expiresAt!, 1, billingCalendarParts(previous.startedAt).day)).getTime());
   await billing.purchasePlanWithBalance(2, 1);
   const afterOtherRenewal = (await billing.getUserSubscriptionById(first.subscriptionId))!;
   await billing.applySubscriptionToUser(2, 1, "payment", "auto-renewal", undefined, null, pending?.subscriptionId);
@@ -309,7 +310,7 @@ test("expired subscriptions restart from now and reacquire ports; cancelled and 
   const renewed = await billing.purchasePlanWithBalance(2, 1);
   assert.equal(renewed.subscriptionId, first.subscriptionId);
   assert.notEqual(renewed.portRangeStart, original.portRangeStart);
-  assert.ok(new Date(renewed.expiresAt!).getTime() >= before + 30 * 86400000 - 1000);
+  assert.ok(new Date(renewed.expiresAt!).getTime() >= billingAddMonthsClamped(before, 1).getTime() - 1000);
   await billing.cancelUserSubscription(first.subscriptionId);
   const replacement = await billing.purchasePlanWithBalance(2, 1);
   assert.notEqual(replacement.subscriptionId, first.subscriptionId);

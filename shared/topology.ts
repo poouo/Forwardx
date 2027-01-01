@@ -227,6 +227,7 @@ export type RulePathInput = {
     members?: Array<{
       id: number;
       memberType?: string | null;
+      isChainExit?: boolean | null;
       hostId?: number | null;
       tunnelId?: number | null;
       priority?: number | null;
@@ -257,7 +258,7 @@ export function resolveRulePath(input: RulePathInput): Array<{
   groupMode?: string;
   alternateTargets?: Array<{ label: string; backup: boolean }>;
   /** Ordered members for group branches. */
-  members?: Array<{ id: string; label: string; isPrimary: boolean; isBackup: boolean; latencyMs?: number | null; hostId?: number; tunnelId?: number }>;
+  members?: Array<{ id: string; label: string; isPrimary: boolean; isBackup: boolean; isChainExit?: boolean; latencyMs?: number | null; hostId?: number; tunnelId?: number }>;
   tunnelId?: number;
   groupId?: number;
   hostId?: number;
@@ -307,6 +308,7 @@ export function resolveRulePath(input: RulePathInput): Array<{
         label: member.host?.name || member.tunnel?.name || `成员 #${member.id}`,
         isPrimary,
         isBackup: !isPrimary,
+        ...(member.isChainExit ? { isChainExit: true } : {}),
         latencyMs: member.lastLatencyMs ?? null,
         hostId: member.hostId ? Number(member.hostId) : undefined,
         tunnelId: member.tunnelId ? Number(member.tunnelId) : undefined,
@@ -423,6 +425,13 @@ export function ruleSegmentsToGraph(segments: ReturnType<typeof resolveRulePath>
         const branches = frontier.slice();
         const members: TopoNode[] = [];
         for (const member of segment.members ?? []) {
+          if (member.isChainExit) {
+            const node: TopoNode = { ...member, kind: "host", layer, role: "出口", sublabel: "出口", status: latencyStatus(member.latencyMs) };
+            nodes.push(node);
+            for (const from of frontier) connect(from, node);
+            members.push(node);
+            continue;
+          }
           const node: TopoNode = {
             ...member, kind: member.tunnelId ? "tunnel" : "host", layer,
             role: isPortGroup ? "入口" : "中转",
@@ -430,11 +439,11 @@ export function ruleSegmentsToGraph(segments: ReturnType<typeof resolveRulePath>
             status: latencyStatus(member.latencyMs),
           };
           push(node);
-          members.push(node);
+          if (segment.kind === "group") members.push(node);
           if (segment.kind === "chain") layer += 1;
           else frontier = branches;
         }
-        if (segment.kind === "group" && members.length) {
+        if (members.length) {
           frontier = members;
           layer += 1;
         }

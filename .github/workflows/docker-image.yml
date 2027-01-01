@@ -2,6 +2,10 @@ name: Docker Image
 
 on:
   workflow_call:
+    inputs:
+      panel_artifact:
+        type: string
+        required: true
   workflow_dispatch:
 
 env:
@@ -55,6 +59,33 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Download the panel built for this release
+        if: inputs.panel_artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.panel_artifact }}
+          path: ${{ runner.temp }}/bundle
+
+      - name: Prepare the shared panel build for both architectures
+        if: inputs.panel_artifact
+        id: panel
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/bundle/panel"
+          bundle="forwardx-panel-v${VERSION}.tar.gz"
+          sha256sum --check "$bundle.sha256"
+          mkdir -p "$RUNNER_TEMP/release-panel/app"
+          tar -xzf "$bundle" -C "$RUNNER_TEMP/release-panel/app" dist client/dist
+          cd "$RUNNER_TEMP/release-panel/app"
+          test -s dist/app-catalog.json
+          test -s dist/agent/forwardx-agent-linux-amd64
+          test -s dist/agent/forwardx-agent-linux-arm64
+          echo "context=release-panel=$RUNNER_TEMP/release-panel" >> "$GITHUB_OUTPUT"
+          echo "catalog=$(sha256sum dist/app-catalog.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -70,6 +101,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          build-contexts: ${{ steps.panel.outputs.context }}
           file: ./Dockerfile
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
@@ -80,6 +112,7 @@ jobs:
             org.forwardx.version=${{ needs.prepare.outputs.version }}
           build-args: |
             FORWARDX_VERSION=${{ needs.prepare.outputs.version }}
+            PANEL_SOURCE=${{ inputs.panel_artifact && 'release-panel' || 'source-panel' }}
           cache-from: type=gha,scope=forwardx-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=forwardx-${{ matrix.arch }}
 
@@ -88,6 +121,7 @@ jobs:
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           EXPECTED_NODE_ARCH: ${{ matrix.node_arch }}
+          EXPECTED_CATALOG: ${{ steps.panel.outputs.catalog }}
           PLATFORM: ${{ matrix.platform }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
@@ -98,9 +132,15 @@ jobs:
             --entrypoint node \
             -e "EXPECTED_NODE_ARCH=${EXPECTED_NODE_ARCH}" \
             -e "EXPECTED_VERSION=${VERSION}" \
+            -e "EXPECTED_CATALOG=${EXPECTED_CATALOG}" \
             "${IMAGE_NAME}@${DIGEST}" \
             -e '
               const Database = require("better-sqlite3");
+              if (process.env.EXPECTED_CATALOG) {
+                const catalog = require("node:fs").readFileSync("dist/app-catalog.json");
+                const hash = require("node:crypto").createHash("sha256").update(catalog).digest("hex");
+                if (hash !== process.env.EXPECTED_CATALOG) throw new Error("Panel build differs from release");
+              }
               const db = new Database(":memory:");
               const value = db.prepare("select 1 as value").pluck().get();
               db.close();

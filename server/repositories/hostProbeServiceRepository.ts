@@ -6,7 +6,7 @@ import {
   type InsertHostProbeService,
   type InsertHostProbeServiceStat,
 } from "../../drizzle/schema";
-import { executeRaw, getDb, insertAndGetId, nowDate, queryRaw } from "../dbRuntime";
+import { executeRaw, getDatabaseKind, getDb, insertAndGetId, nowDate, queryRaw } from "../dbRuntime";
 import { boolLiteral, bucketExpression, inList, quoteIdentifier } from "../dbCompat";
 import { clampPositiveInt, epochSeconds } from "./repositoryUtils";
 import { normalizeAgentProbeCounts } from "../../shared/agentDtos";
@@ -254,6 +254,30 @@ export async function getLatestHostProbeServiceStats(serviceIds: number[], hostI
   return latest;
 }
 
+// better-sqlite3 executes synchronously. Measure a slice with a short index
+// walk, independent of reporting frequency. Keep all rows in the boundary
+// second together and never LIMIT the actual chart data.
+async function* probeReadWindows(start: number, until: number, hostId: number, step: number) {
+  const sqlite = getDatabaseKind() === "sqlite";
+  const q = quoteIdentifier;
+  const scoped = Number.isInteger(hostId) && hostId > 0;
+  const boundarySql = `SELECT ${q("recordedAt")} AS boundary FROM ${q("host_probe_service_stats")}
+    WHERE ${scoped ? `${q("hostId")} = ? AND ` : ""}${q("recordedAt")} >= ? AND ${q("recordedAt")} < ?
+    ORDER BY ${q("recordedAt")} LIMIT 1 OFFSET 8192`;
+  while (start < until) {
+    let end = Math.min(until, start + step);
+    if (sqlite) {
+      const [row] = await queryRaw(boundarySql, scoped ? [hostId, start, end] : [start, end]);
+      if (row) end = Math.max(start + 1, Number(row.boundary));
+    }
+    yield { start, end };
+    start = end;
+    // An uncontended chain of resolved promises can still starve HTTP and
+    // heartbeat timers. Yield only after the SQL operation releases its lock.
+    if (sqlite && start < until) await new Promise<void>(resolve => setImmediate(resolve));
+  }
+}
+
 export async function getHostProbeServiceSeries(opts: { serviceIds?: number[]; hostId?: number; hours?: number; since?: Date; until?: Date; dayBoundaries?: Date[]; limit?: number } = {}) {
   const ids = Array.from(new Set((opts.serviceIds || []).map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0)));
   const hostId = Number(opts.hostId || 0);
@@ -296,20 +320,25 @@ export async function getHostProbeServiceSeries(opts: { serviceIds?: number[]; h
   // without truncating the beginning of the requested window.
   let seriesCount = hostId > 0 && ids.length > 0 ? ids.length : 0;
   if (seriesCount === 0) {
-    const countRows = await queryRaw<{ count: unknown }>(
-      `SELECT COUNT(*) AS ${q("count")}
-         FROM (
-           SELECT s.${q("serviceId")}, s.${q("hostId")}
+    const pairsSql = `SELECT s.${q("serviceId")}, s.${q("hostId")}
              FROM ${q("host_probe_service_stats")} s
             WHERE ${conditions.join(" AND ")}
             UNION
            SELECT s.${q("serviceId")}, s.${q("hostId")}
              FROM ${q("host_probe_service_blocks")} s
-            WHERE ${blockConditions.join(" AND ")}
-         ) series_scope`,
-      [...params, ...blockParams(params[0], params[1])],
-    );
-    seriesCount = Math.max(1, Number(countRows[0]?.count) || 1);
+            WHERE ${blockConditions.join(" AND ")}`;
+    if (getDatabaseKind() === "sqlite") {
+      const pairs = new Set<string>();
+      for await (const { start, end } of probeReadWindows(params[0], params[1], hostId, 86400)) {
+        const rows = await queryRaw(pairsSql, [start, end, ...params.slice(2), ...blockParams(start, end)]);
+        for (const row of rows) pairs.add(`${row.serviceId}:${row.hostId}`);
+      }
+      seriesCount = Math.max(1, pairs.size);
+    } else {
+      const [row] = await queryRaw(`SELECT COUNT(*) AS ${q("count")} FROM (${pairsSql}) series_scope`,
+        [...params, ...blockParams(params[0], params[1])]);
+      seriesCount = Math.max(1, Number(row?.count) || 1);
+    }
   }
   const maxBucketsPerSeries = Math.max(1, Math.floor(limit / seriesCount));
   const durationSeconds = hours * 3600;
@@ -332,6 +361,8 @@ export async function getHostProbeServiceSeries(opts: { serviceIds?: number[]; h
               -- read-side normalizer does.
               ELSE (${effectiveProbeCount})
             END`;
+  // Group by time first so SQLite does not prefer serviceId ordering over
+  // the host/time index when the chart requests many services on one host.
   // A single statement sees either side of an archive commit, never both.
   // Bound the number of compressed blocks in memory on wide queries.
   const sql = `SELECT s.${q("serviceId")},
@@ -350,15 +381,14 @@ export async function getHostProbeServiceSeries(opts: { serviceIds?: number[]; h
             ,MAX(CASE WHEN (${effectiveProbeSuccesses}) > 0 THEN s.${q("latencyMs")} END) AS ${q("maxLatencyMs")}, NULL AS ${q("payload")}
        FROM ${q("host_probe_service_stats")} s
       WHERE ${conditions.join(" AND ")}
-      GROUP BY s.${q("serviceId")}, s.${q("hostId")}, ${bucketExpr}
+      GROUP BY ${bucketExpr}, s.${q("serviceId")}, s.${q("hostId")}
       UNION ALL
       SELECT s.${q("serviceId")}, s.${q("hostId")}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, s.${q("payload")}
         FROM ${q("host_probe_service_blocks")} s WHERE ${blockConditions.join(" AND ")}`;
   const buckets = new Map<string, ProbeBucket>();
   const days = opts.dayBoundaries?.map(epochSeconds);
   const step = Math.max(3600, Math.floor(4096 / seriesCount) * 3600);
-  for (let start = params[0]; start < params[1]; start += step) {
-    const end = Math.min(params[1], start + step);
+  for await (const { start, end } of probeReadWindows(params[0], params[1], hostId, step)) {
     const rows = await queryRaw(sql, [start, end, ...params.slice(2), ...blockParams(start, end)]);
     await mergeProbeBuckets(buckets, rows, start, end, bucketSeconds, days);
   }

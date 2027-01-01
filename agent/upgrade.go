@@ -4,10 +4,36 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 )
+
+const selfUpgradeLockDir = "/var/lock/forwardx-agent-upgrade"
+
+// SSE and heartbeats can deliver the same request. The launcher exits before
+// the installer, so only debounce launches here. The installer owns the lock
+// until it finishes, even when that takes longer than the retry interval.
+type upgradeGate struct {
+	mu         sync.Mutex
+	lastLaunch time.Time
+}
+
+var selfUpgradeGate upgradeGate
+
+func (g *upgradeGate) tryStart(now time.Time, lockDir string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.lastLaunch.IsZero() && now.Sub(g.lastLaunch) < time.Minute {
+		return false
+	}
+	if _, err := os.Stat(lockDir); err == nil {
+		return false
+	}
+	g.lastLaunch = now
+	return true
+}
 
 func selfUpgrade(cfg Config, up *agentUpgrade) {
 	if isLegacyPanelMigrationUpgrade(up) {
@@ -33,17 +59,8 @@ func selfUpgrade(cfg Config, up *agentUpgrade) {
 		protocols = "=http,https"
 		verifyInstaller = fmt.Sprintf(`if ! printf '%%s  %%s\n' %s "$tmp" | sha256sum -c >/dev/null 2>&1; then upgrade_log checksum-failed; exit 1; fi; `, shellQuote(hash))
 	}
-	now := time.Now()
-	if !atomic.CompareAndSwapInt32(&upgradeStarted, 0, 1) {
-		startedAt := time.Unix(atomic.LoadInt64(&upgradeStartedAt), 0)
-		if startedAt.IsZero() || now.Sub(startedAt) < selfUpgradeLockTimeout {
-			logf("self-upgrade already started at %s, ignoring duplicate request", startedAt.Format(time.RFC3339))
-			return
-		}
-		logf("self-upgrade lock expired after %s, allowing retry", now.Sub(startedAt).Round(time.Second))
-		atomic.StoreInt64(&upgradeStartedAt, now.Unix())
-	} else {
-		atomic.StoreInt64(&upgradeStartedAt, now.Unix())
+	if !selfUpgradeGate.tryStart(time.Now(), selfUpgradeLockDir) {
+		return
 	}
 	releaseVersion := strings.TrimSpace(up.ReleaseVersion)
 	installEnv := fmt.Sprintf("PANEL_URL=%s", shellQuote(panel))
@@ -62,16 +79,14 @@ func selfUpgrade(cfg Config, up *agentUpgrade) {
 	upgradeTarget := shellQuote(strings.TrimSpace(up.TargetVersion))
 	upgradeRelease := shellQuote(releaseVersion)
 	upgradeLogPath := shellQuote(agentLogDir + "/agent-upgrade.log")
-	upgradeCmd := fmt.Sprintf(`sleep 1; upgrade_log(){ stage="$1"; shift; printf '%%s self-upgrade stage=%%s target=%%s release=%%s %%s\n' "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" "$stage" %s %s "$*" >> %s 2>/dev/null || true; }; lock=/var/lock/forwardx-agent-upgrade; if ! mkdir -p /var/lock || ! mkdir "$lock" 2>/dev/null; then upgrade_log lock-skipped; exit 0; fi; upgrade_log lock-acquired; tmp=$(mktemp /tmp/forwardx-agent-upgrade.XXXXXX) || { upgrade_log temp-file-failed; exit 1; }; cleanup(){ rm -f "$tmp"; rmdir "$lock" 2>/dev/null || true; }; trap cleanup EXIT; if ! curl -fsSL --proto %s --proto-redir '=https' --connect-timeout 15 --speed-limit 1024 --speed-time 60 %s -o "$tmp"; then upgrade_log download-failed; exit 1; fi; upgrade_log download-ok; %sif ! bash -n "$tmp"; then upgrade_log syntax-check-failed; exit 1; fi; upgrade_log syntax-check-ok; env %s bash "$tmp" upgrade >> %s 2>&1; status=$?; upgrade_log installer-finished exit=$status; exit $status`, upgradeTarget, upgradeRelease, upgradeLogPath, shellQuote(protocols), installURL, verifyInstaller, installEnv, upgradeLogPath)
+	upgradeCmd := fmt.Sprintf(`sleep 1; upgrade_log(){ stage="$1"; shift; printf '%%s self-upgrade stage=%%s target=%%s release=%%s %%s\n' "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" "$stage" %s %s "$*" >> %s 2>/dev/null || true; }; lock=%s; if ! mkdir -p /var/lock || ! mkdir "$lock" 2>/dev/null; then upgrade_log lock-skipped; exit 0; fi; tmp=""; cleanup(){ [ -z "$tmp" ] || rm -f "$tmp"; rmdir "$lock" 2>/dev/null || true; }; trap cleanup EXIT; upgrade_log lock-acquired; tmp=$(mktemp /tmp/forwardx-agent-upgrade.XXXXXX) || { upgrade_log temp-file-failed; exit 1; }; if ! curl -fsSL --proto %s --proto-redir '=https' --connect-timeout 15 --max-time 90 --speed-limit 1024 --speed-time 60 %s -o "$tmp"; then upgrade_log download-failed; exit 1; fi; upgrade_log download-ok; %sif ! bash -n "$tmp"; then upgrade_log syntax-check-failed; exit 1; fi; upgrade_log syntax-check-ok; env %s bash "$tmp" upgrade >> %s 2>&1; status=$?; upgrade_log installer-finished exit=$status; exit $status`, upgradeTarget, upgradeRelease, upgradeLogPath, shellQuote(selfUpgradeLockDir), shellQuote(protocols), installURL, verifyInstaller, installEnv, upgradeLogPath)
 	// systemd-run does not inherit the Agent's environment. Read the protected
 	// config inside the new task; never put proxy credentials in its command line.
 	upgradeCmd = agentUpgradeProxySetup(activeConfigPath) + upgradeCmd
-	cmd := fmt.Sprintf(`if command -v systemd-run >/dev/null 2>&1; then systemd-run --unit=forwardx-agent-upgrade --collect /bin/sh -lc %s; else nohup sh -lc %s >/var/log/forwardx-agent/agent-upgrade.log 2>&1 < /dev/null & fi`, shellQuote(upgradeCmd), shellQuote(upgradeCmd))
+	cmd := fmt.Sprintf(`if command -v systemd-run >/dev/null 2>&1; then systemd-run --unit=forwardx-agent-upgrade --collect /bin/sh -lc %s; else nohup sh -lc %s >>/var/log/forwardx-agent/agent-upgrade.log 2>&1 < /dev/null & fi`, shellQuote(upgradeCmd), shellQuote(upgradeCmd))
 	logf("self-upgrade requested target=%s release=%s", up.TargetVersion, releaseVersion)
 	if !runShell(cmd) {
-		logf("self-upgrade launcher failed; clearing upgrade lock target=%s release=%s", up.TargetVersion, releaseVersion)
-		atomic.StoreInt32(&upgradeStarted, 0)
-		atomic.StoreInt64(&upgradeStartedAt, 0)
+		logf("self-upgrade launcher failed; can retry on a later heartbeat target=%s release=%s", up.TargetVersion, releaseVersion)
 	}
 }
 

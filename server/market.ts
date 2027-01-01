@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { compatibilityPack, packageInfo, verifyPack } from "./appPackages";
+import { compatibilityPack, packageAvailability, packageInfo, verifyPack } from "./appPackages";
 import { withKeyedTaskLock } from "./keyedTaskLock";
 import { getSetting, setSetting } from "./repositories/settingsRepository";
 import { catalogArchive, themeCatalog } from "./themeCatalog";
@@ -21,6 +21,20 @@ type Index = ReturnType<typeof parseMarketIndex>;
 type Snapshot = Index & { origin: string; revision: string; fallback: boolean };
 const cache = new Map<string, { url: string; name: string; expires: number; value: Snapshot }>();
 const digest = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+
+// Rebuilding the same version can change shared chunks. Only the official
+// market can substitute the panel's own verified package for a different build.
+export function modulePackageSource(source: string, hash: string | undefined, expected: string, offline: boolean, fallback: boolean) {
+  const mismatch = hash !== undefined && hash !== expected;
+  if (source === officialSource.id && offline && (mismatch || fallback)) return "local";
+  return mismatch ? "incompatible" : "market";
+}
+
+function resolveModule(source: string, entry: Index["modules"][number], fallback: boolean) {
+  const pack = packageInfo(entry.id);
+  const offline = source === officialSource.id && packageAvailability(entry.id).offline;
+  return { pack, offline, from: modulePackageSource(source, entry.sha256, pack.sha256, offline, fallback) };
+}
 
 async function userSources() {
   return sourceSchema.array().max(16).parse(JSON.parse(await getSetting(sourceKey) ?? "[]"));
@@ -88,8 +102,11 @@ export async function marketListing(id: string, refresh = false, download = down
       const { modules, themes, fallback, revision, origin } = await snapshot(source, refresh, download);
       const selection = { source: source.id, revision };
       return { id: source.id, fallback, error: null,
-        modules: modules.map(item => ({ id: item.id, version: item.version, selection, origin,
-          compatible: !item.sha256 || item.sha256 === packageInfo(item.id).sha256 })),
+        modules: modules.map(item => {
+          const { from } = resolveModule(source.id, item, fallback);
+          return { id: item.id, version: item.version, selection, origin,
+            compatible: from !== "incompatible", localFallback: from === "local" };
+        }),
         themes: themes.map(({ url, sha256, ...info }) => ({ ...info, selection, origin })),
       };
     } catch (error) {
@@ -110,14 +127,17 @@ export async function marketModule(input: z.infer<typeof marketSelection>, id: A
   const listing = await selectedMarket(input);
   const entry = listing.modules.find(item => item.id === id);
   if (!entry) throw new Error("市场中没有此模块");
-  const pack = packageInfo(id);
-  if (entry.sha256 && entry.sha256 !== pack.sha256) throw new Error("应用包与当前构建不匹配或文件损坏");
-  const bytes = await downloadThemeArchive(entry.url, { maxBytes: pack.bytes, signal: AbortSignal.timeout(30_000) })
-    .catch(async error => {
-      if (input.source === "official" && listing.fallback) return compatibilityPack(id).catch(() => { throw error; });
-      throw error;
-    });
-  return { bytes: verifyPack(pack, bytes), origin: listing.origin };
+  const { pack, offline, from } = resolveModule(input.source, entry, listing.fallback);
+  if (from === "incompatible") throw new Error("应用包与当前构建不匹配或文件损坏");
+  const local = async () => ({ bytes: await compatibilityPack(id), origin: "本机离线源" });
+  if (from === "local") return local();
+  try {
+    const bytes = await downloadThemeArchive(entry.url, { maxBytes: pack.bytes, signal: AbortSignal.timeout(30_000) });
+    return { bytes: verifyPack(pack, bytes), origin: listing.origin };
+  } catch (error) {
+    if (offline) return local();
+    throw error;
+  }
 }
 
 export async function marketTheme(input: z.infer<typeof marketSelection> & { id: string }, download = downloadThemeArchive) {

@@ -12,7 +12,7 @@ func TestIPLimitCountsDistinctAddressesAcrossPortsAndProtocols(t *testing.T) {
 	state := ipLimitState{}
 	state.configure([]ipAccessLimitSpec{{UserID: 1, MaxIPs: 2, TCPPorts: []int{1000, 1001}, UDPPorts: []int{1000}}})
 	now := time.Unix(1000, 0)
-	flows := []ipLimitFlow{{"tcp-a", "192.0.2.1", "tcp", 1, 400, 400, true}, {"tcp-b", "192.0.2.1", "tcp", 1, 400, 400, true}, {"udp-a", "192.0.2.1", "udp", 1, 400, 400, true}, {"ipv6", "2001:db8::1", "tcp", 1, 400, 400, true}, {"excess", "192.0.2.9", "tcp", 1, 400, 400, true}}
+	flows := []ipLimitFlow{{"tcp-a", "192.0.2.1", "tcp", ipLimitScopes{account: 1}, 400, 400, true}, {"tcp-b", "192.0.2.1", "tcp", ipLimitScopes{account: 1}, 400, 400, true}, {"udp-a", "192.0.2.1", "udp", ipLimitScopes{account: 1}, 400, 400, true}, {"ipv6", "2001:db8::1", "tcp", ipLimitScopes{account: 1}, 400, 400, true}, {"excess", "192.0.2.9", "tcp", ipLimitScopes{account: 1}, 400, 400, true}}
 	if p := state.observe(flows, now); len(p[0].IPs) != 0 {
 		t.Fatal("probation counted immediately")
 	}
@@ -29,7 +29,7 @@ func TestIPLimitCountsDistinctAddressesAcrossPortsAndProtocols(t *testing.T) {
 		t.Fatal("adding a rule reset IP slots")
 	}
 	state.configure(nil)
-	if len(state.users) != 0 {
+	if len(state.scopes) != 0 {
 		t.Fatal("disabled limits retained users")
 	}
 }
@@ -40,9 +40,9 @@ func TestIPLimitShortScansAndOneShotUDPDoNotConsumeSlots(t *testing.T) {
 	now := time.Unix(1000, 0)
 	// Large one-shot UDP probes leave conntrack entries behind. Mere presence
 	// of those entries is not continued application activity.
-	udp := ipLimitFlow{"one-shot", "192.0.2.8", "udp", 1, 2000, 2000, true}
+	udp := ipLimitFlow{"one-shot", "192.0.2.8", "udp", ipLimitScopes{account: 1}, 2000, 2000, true}
 	for i := 0; i < 20; i++ {
-		short := ipLimitFlow{fmt.Sprintf("scan-%d", i), "192.0.2.9", "tcp", 1, 4000, 4000, true}
+		short := ipLimitFlow{fmt.Sprintf("scan-%d", i), "192.0.2.9", "tcp", ipLimitScopes{account: 1}, 4000, 4000, true}
 		p := state.observe([]ipLimitFlow{short, udp}, now.Add(time.Duration(i)*2*time.Second))
 		if len(p[0].IPs) != 0 {
 			t.Fatalf("scan occupied slot at tick %d: %+v", i, p)
@@ -52,7 +52,7 @@ func TestIPLimitShortScansAndOneShotUDPDoNotConsumeSlots(t *testing.T) {
 		}
 	}
 	// A held TCP handshake with no meaningful traffic does not count either.
-	handshake := ipLimitFlow{"bare-handshake", "192.0.2.10", "tcp", 1, 120, 60, false}
+	handshake := ipLimitFlow{"bare-handshake", "192.0.2.10", "tcp", ipLimitScopes{account: 1}, 120, 60, false}
 	state.observe([]ipLimitFlow{handshake}, now.Add(time.Minute))
 	if p := state.observe([]ipLimitFlow{handshake}, now.Add(2*time.Minute)); len(p[0].IPs) != 0 {
 		t.Fatal("idle handshake counted")
@@ -65,7 +65,7 @@ func TestIPLimitReleasesTCPAndUDPAdmissionsAndSharesFamilyQuota(t *testing.T) {
 		t.Run(protocol, func(t *testing.T) {
 			state := ipLimitState{}
 			state.configure([]ipAccessLimitSpec{{UserID: 1, MaxIPs: 1, TCPPorts: []int{1000}, UDPPorts: []int{1000}}})
-			flow := ipLimitFlow{"live", "2001:db8::1", protocol, 1, 400, 400, true}
+			flow := ipLimitFlow{"live", "2001:db8::1", protocol, ipLimitScopes{account: 1}, 400, 400, true}
 			state.observe([]ipLimitFlow{flow}, now)
 			flow.in++
 			p := state.observe([]ipLimitFlow{flow}, now.Add(6*time.Second))
@@ -90,7 +90,7 @@ func TestIPLimitUserIsolationCounterResetAndQuotaReduction(t *testing.T) {
 	state := ipLimitState{}
 	state.configure([]ipAccessLimitSpec{{UserID: 1, MaxIPs: 2, TCPPorts: []int{1}}, {UserID: 2, MaxIPs: 1, TCPPorts: []int{2}}})
 	now := time.Unix(1000, 0)
-	flows := []ipLimitFlow{{"a", "192.0.2.1", "tcp", 1, 400, 400, true}, {"b", "192.0.2.2", "tcp", 1, 400, 400, true}, {"c", "192.0.2.3", "tcp", 2, 400, 400, true}}
+	flows := []ipLimitFlow{{"a", "192.0.2.1", "tcp", ipLimitScopes{account: 1}, 400, 400, true}, {"b", "192.0.2.2", "tcp", ipLimitScopes{account: 1}, 400, 400, true}, {"c", "192.0.2.3", "tcp", ipLimitScopes{account: 2}, 400, 400, true}}
 	state.observe(flows, now)
 	flows[2].in = 300 // Reused tuple/counter reset starts probation again.
 	p := state.observe(flows, now.Add(6*time.Second))

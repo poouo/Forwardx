@@ -49,7 +49,12 @@ try {
   assert.deepEqual(await auth.needsCaptcha({ username: "user@example.com" }), { enabled: false, provider: "cap", required: false });
   await assert.rejects(auth.createCaptcha({ purpose: "register" }), /验证码方式已更改/);
   assert.equal((await auth.login({ username: "user@example.com", password: "test-user-password" }) as any).id, userId);
-  assert.ok((await auth.register(registration)).id);
+  const registered = (await getUserById((await auth.register(registration)).id))!;
+  assert.equal(registered.role, "user");
+  assert.equal(registered.canAddRules, true);
+  assert.equal(registered.manualCanAddRules, true);
+  assert.equal(registered.allowForwardXTunnel, true);
+  assert.equal(registered.manualAllowForwardXTunnel, true);
 
   // Disabling verification must not disable password checks or brute-force limits.
   for (let i = 0; i < 8; i++) {

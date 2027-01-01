@@ -57,6 +57,7 @@ export function reverseGostHealthProbe(tunnel: ReverseGostTunnel, directory: str
   const encrypted = String(tunnel.mode || "tls") !== "tcp";
   return {
     ...reverseGostAuth(tunnel),
+    mode: tunnel.mode || "tls",
     routeId: reverseGostRoute(tunnel, "health").id,
     ...(encrypted ? {
       caFile: reverseGostCertificatePaths(directory, tunnel.id).certFile,

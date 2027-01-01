@@ -1,4 +1,6 @@
+import { randomBytes } from "node:crypto";
 import { dbBool } from "../dbBoolean";
+import { clearTunnelRuntimeStatus } from "../tunnelRuntimeStatus";
 import { isForwardXWireGuardV2 } from "../forwardXWireGuard";
 import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import {
@@ -17,7 +19,7 @@ import {
   forwardGroups,
   tunnelLatencyStats,
 } from "../../drizzle/schema";
-import { afterDatabaseTransactionSettled, executeRaw, getDatabaseKind, getDb, insertAndGetId, nowDate, queryRaw, withDatabaseTransaction } from "../dbRuntime";
+import { afterDatabaseCommit, afterDatabaseTransactionSettled, rawAffectedRows, executeRaw, getDatabaseKind, getDb, insertAndGetId, nowDate, queryRaw, withDatabaseTransaction } from "../dbRuntime";
 import { boolValue, quoteIdentifier, sqlCountAll } from "../dbCompat";
 import { combineHostPortPolicyWithRange, combinePortPolicies, isPortAllowedByPolicy, pickAvailablePort, portPolicyFrom } from "../portPolicy";
 import { releaseHostPortReservations, reserveAvailableHostPort, reserveSpecificHostPort, type HostPortReservation } from "../portReservations";
@@ -368,7 +370,45 @@ export async function getTunnelOptionRows(ownerUserId?: number, allowedTunnelIds
     : list.orderBy(asc(tunnels.sortOrder), desc(tunnels.createdAt), desc(tunnels.id));
 }
 
-export async function getTunnelsByHost(hostId: number) {
+function missingTunnelSecret() {
+  return or(isNull(tunnels.secret), sql`TRIM(REPLACE(REPLACE(REPLACE(${tunnels.secret}, ${"\t"}, ''), ${"\r"}, ''), ${"\n"}, '')) = ''`);
+}
+
+// A single compare-and-set per legacy tunnel, shared by entry, hops and exits.
+// No permanent "done" marker: restored backups and rolling upgrades can bring
+// in other legacy rows later. Never rotate an existing credential on startup.
+export async function provisionMissingTunnelSecrets(ids?: number[]) {
+  if (ids && !ids.length) return 0;
+  return withDatabaseTransaction(async () => {
+    const db = await getDb();
+    if (!db) throw new Error("Database not available");
+    const candidates = await db.select({ id: tunnels.id, mode: tunnels.mode, enabled: tunnels.isEnabled })
+      .from(tunnels).where(and(missingTunnelSecret(), ids ? inArray(tunnels.id, ids) : undefined))
+      .orderBy(asc(tunnels.id));
+    let changed = 0;
+    for (const row of candidates) {
+      const refresh = dbBool(row.enabled) && row.mode !== "nginx";
+      const result = await db.update(tunnels).set({
+        secret: randomBytes(32).toString("hex"), updatedAt: nowDate(),
+        ...(refresh ? { isRunning: false } : {}),
+      }).where(and(eq(tunnels.id, row.id), missingTunnelSecret()));
+      if (!rawAffectedRows(Array.isArray(result) ? result[0] : result)) continue;
+      changed++;
+      if (refresh) {
+        // A restore can happen while a previous runtime is still marked ready.
+        await afterDatabaseCommit(() => clearTunnelRuntimeStatus(row.id));
+        // Ask for a fresh apply on the regular heartbeat, without removing
+        // listeners, changing ports, or disabling any rules.
+        await db.update(forwardRules).set({ isRunning: false, updatedAt: nowDate() }).where(and(
+          eq(forwardRules.tunnelId, row.id), eq(forwardRules.isEnabled, true), eq(forwardRules.pendingDelete, false),
+        ));
+      }
+    }
+    return changed;
+  }, { retryConflicts: true });
+}
+
+export async function getTunnelsByHost(hostId: number, options: { ensureCredentials?: boolean } = {}) {
   const db = await getDb();
   if (!db) return [];
   const direct = await db.select({ id: tunnels.id }).from(tunnels).where(
@@ -395,7 +435,15 @@ export async function getTunnelsByHost(hostId: number) {
     ...entryGroupRows.map((row: any) => Number(row.id)),
   ].filter((id) => Number.isFinite(id) && id > 0)));
   if (ids.length === 0) return [];
-  return db.select().from(tunnels).where(sql`${tunnels.id} IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`).orderBy(asc(tunnels.sortOrder), desc(tunnels.createdAt), desc(tunnels.id));
+  const load = () => db.select().from(tunnels).where(inArray(tunnels.id, ids)).orderBy(asc(tunnels.sortOrder), desc(tunnels.createdAt), desc(tunnels.id));
+  const rows = await load();
+  // Host listing, port checks and latency probes must stay read-only.
+  if (!options.ensureCredentials) return rows;
+  const missing = rows.filter((row: any) => !String(row.secret || "").trim()).map((row: any) => Number(row.id));
+  if (!missing.length) return rows;
+  await provisionMissingTunnelSecrets(missing);
+  // Reload the committed winner, even when another panel handled the repair.
+  return load();
 }
 
 export async function getTunnelById(id: number) {
@@ -484,6 +532,7 @@ export async function createTunnel(data: InsertTunnel) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   const payload = { ...data } as any;
+  if (!String(payload.secret || "").trim()) payload.secret = randomBytes(32).toString("hex");
   if (payload.sortOrder === undefined) {
     payload.sortOrder = await nextTunnelSortOrder(Number(payload.userId || 0));
   }
@@ -496,6 +545,7 @@ export async function createTunnel(data: InsertTunnel) {
 export async function updateTunnel(id: number, data: Partial<InsertTunnel>) {
   const db = await getDb();
   if (!db) return;
+  if ("secret" in data && !String(data.secret || "").trim()) throw new Error("Cannot clear tunnel credentials");
   const audit = shouldAuditConfigPatch(data as any);
   const before = audit ? await getTunnelById(id).catch(() => undefined) : undefined;
   await db.update(tunnels).set({ ...data, updatedAt: nowDate() }).where(eq(tunnels.id, id));
@@ -893,9 +943,16 @@ async function isForwardGroupRuntimeEnabled(groupId: number) {
     isEnabled: forwardGroups.isEnabled,
     groupMode: forwardGroups.groupMode,
     entryGroupId: forwardGroups.entryGroupId,
+    exitGroupId: forwardGroups.exitGroupId,
   }).from(forwardGroups).where(eq(forwardGroups.id, groupId)).limit(1))[0] as any;
   if (!group || !dbBool(group.isEnabled)) return false;
-  if (String(group.groupMode || "") !== "chain" || Number(group.entryGroupId || 0) <= 0) return true;
+  if (String(group.groupMode || "") !== "chain") return true;
+  if (group.exitGroupId) {
+    const exit = (await db.select({ isEnabled: forwardGroups.isEnabled, groupMode: forwardGroups.groupMode })
+      .from(forwardGroups).where(eq(forwardGroups.id, Number(group.exitGroupId))).limit(1))[0];
+    if (!dbBool(exit?.isEnabled) || exit?.groupMode !== "exit") return false;
+  }
+  if (!group.entryGroupId) return true;
   const entryGroup = (await db.select({
     isEnabled: forwardGroups.isEnabled,
     groupMode: forwardGroups.groupMode,

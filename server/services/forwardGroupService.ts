@@ -31,6 +31,7 @@ export type ForwardGroupInput = {
   groupMode?: ForwardGroupMode;
   exitStrategy?: ExitGroupStrategy;
   entryGroupId?: number | null;
+  exitGroupId?: number | null;
   groupType: ForwardGroupType;
   protocol?: ForwardRuleProtocol;
   forwardType?: "iptables" | "nftables" | "realm" | "socat" | "gost" | "nginx";
@@ -63,16 +64,19 @@ export function normalizeForwardGroupMembers(
   groupMode: ForwardGroupMode,
   groupType: ForwardGroupType,
   members: ForwardGroupMemberRequest[],
-  options: { externalEntry?: boolean } = {},
+  options: { externalEntry?: boolean; externalExit?: boolean } = {},
 ) {
   const isCollectionGroup = groupMode === "entry" || groupMode === "exit";
   const effectiveGroupType = groupMode === "port" || groupMode === "chain" || isCollectionGroup ? "host" : groupType;
-  const minChainMembers = options.externalEntry ? 1 : 2;
+  const minChainMembers = (options.externalEntry ? 1 : 2) - (options.externalExit ? 1 : 0);
   if (groupMode === "port" && !options.externalEntry && members.length !== 1) {
     throw new Error("端口转发需要配置 1 台所属主机");
   }
   if (groupMode === "port" && options.externalEntry && (members.length < 1 || members.length > MAX_FORWARD_GROUP_MEMBERS)) {
     throw new Error(`入口组需要配置 1-${MAX_FORWARD_GROUP_MEMBERS} 台主机`);
+  }
+  if (groupMode === "chain" && options.externalExit && members.length >= MAX_FORWARD_GROUP_MEMBERS) {
+    throw new Error("出口组占用一跳，请减少中转主机");
   }
   if (groupMode === "chain" && (members.length < minChainMembers || members.length > MAX_FORWARD_GROUP_MEMBERS)) {
     if (options.externalEntry) throw new Error(`转发链需要配置 1-${MAX_FORWARD_GROUP_MEMBERS} 台主机`);
@@ -161,7 +165,15 @@ async function normalizeForwardGroupInput(input: ForwardGroupInput, userId?: num
   const isCollectionGroup = groupMode === "entry" || groupMode === "exit";
   const groupType: ForwardGroupType = groupMode === "port" || groupMode === "chain" || isCollectionGroup ? "host" : input.groupType;
   const entryGroupId = groupMode === "chain" || groupMode === "port" ? Number(input.entryGroupId || 0) || null : null;
+  const exitGroupId = groupMode === "chain" ? input.exitGroupId ?? null : null;
   const entryGroup = await assertEntryGroupReference(entryGroupId, userId, input.isEnabled !== false);
+  if (exitGroupId) {
+    const exitGroup = await db.getForwardGroupById(exitGroupId);
+    if (!exitGroup || exitGroup.groupMode !== "exit" || Number(exitGroup.userId) !== Number(userId)) {
+      throw new Error("出口组不存在或无权使用该出口组");
+    }
+    if (input.isEnabled !== false && !exitGroup.isEnabled) throw new Error("请先启用关联的出口组");
+  }
   const domain = groupMode === "entry" || groupMode === "failover" ? input.domain?.trim() || null : null;
   if (groupMode === "entry" && !domain) throw new Error("入口组需要指定入口域名");
   const ddnsAutoResolveEnabled = groupMode === "entry" ? input.ddnsAutoResolveEnabled !== false : true;
@@ -172,7 +184,7 @@ async function normalizeForwardGroupInput(input: ForwardGroupInput, userId?: num
     ? entryGroup.members.map((member: any) => ({ memberType: "host", hostId: member.hostId, priority: member.priority, isEnabled: !!member.isEnabled }))
     : input.members;
   const members = normalizeForwardGroupMembers(groupMode, groupType, memberInput, {
-    externalEntry: !!entryGroupId,
+    externalEntry: !!entryGroupId, externalExit: !!exitGroupId,
   });
   if (groupMode === "exit" && input.isEnabled !== false && !members.some((member) => member.isEnabled !== false)) {
     throw new Error("Enabled exit group must contain at least one enabled host");
@@ -203,6 +215,7 @@ async function normalizeForwardGroupInput(input: ForwardGroupInput, userId?: num
     groupMode,
     exitStrategy: groupMode === "exit" ? normalizeExitGroupStrategy(input.exitStrategy) : "round_robin",
     entryGroupId,
+    exitGroupId,
     groupType,
     protocol,
     forwardType,
@@ -265,7 +278,16 @@ export async function createForwardGroupFromInput(input: ForwardGroupInput, user
 export async function updateForwardGroupFromInput(id: number, input: ForwardGroupInput) {
   const existing = await db.getForwardGroupById(id) as any;
   if (!existing) throw new Error("转发资源不存在");
+  // Older clients can echo materialized members without the new reference.
+  // Only an explicit null should convert a pooled chain back to a linear one.
+  if (existing.exitGroupId && input.groupMode === "chain" && input.exitGroupId === undefined) {
+    const exits = new Set(existing.members.filter((m: any) => m.isChainExit).map((m: any) => Number(m.hostId)));
+    input = { ...input, exitGroupId: existing.exitGroupId, members: input.members.filter(m => !exits.has(Number(m.hostId))) };
+  }
   const normalized = await normalizeForwardGroupInput(input, Number(existing.userId));
+  if (existing.groupMode !== normalized.data.groupMode && (existing.groupMode === "entry" || existing.groupMode === "exit")) {
+    throw new Error("不能变更入口组或出口组的类型");
+  }
   if(normalized.data.groupMode==="port" && (existing.targetFamily!==normalized.data.targetFamily || existing.forwardType!==normalized.data.forwardType)) {
     const rules=await db.getForwardGroupTemplateRules(id);
     for(const rule of rules){
@@ -277,7 +299,9 @@ export async function updateForwardGroupFromInput(id: number, input: ForwardGrou
   const enabledChanged = !!existing.isEnabled !== desiredEnabled;
   const memberPriorityChanged = memberPrioritySignature((existing?.members || []) as ForwardGroupMemberRequest[])
     !== memberPrioritySignature(normalized.members as ForwardGroupMemberRequest[]);
-  const membersChanged = memberRuntimeSignature((existing?.members || []) as ForwardGroupMemberRequest[])
+  const membersChanged = Number(existing.entryGroupId || 0) !== Number(normalized.data.entryGroupId || 0)
+    || Number(existing.exitGroupId || 0) !== Number(normalized.data.exitGroupId || 0)
+    || memberRuntimeSignature((existing?.members || []).filter((member: any) => !member.isChainExit) as ForwardGroupMemberRequest[])
     !== memberRuntimeSignature(normalized.members as ForwardGroupMemberRequest[]);
   const rateLimitChanged = Number(existing?.rateLimitMbps || 0) !== Number(normalized.data.rateLimitMbps || 0);
   const previousHostIds = ((existing?.members || []) as ForwardGroupMemberRequest[])
@@ -315,7 +339,19 @@ export async function updateForwardGroupFromInput(id: number, input: ForwardGrou
     }
     return db.getForwardGroupById(id);
   }
-  await persistConfiguration();
+  const collection = normalized.data.groupMode === "entry" || normalized.data.groupMode === "exit";
+  const syncedChains = collection && (membersChanged || exitStrategyChanged)
+    && await db.updateLinkedChainCollection(id, () => persistConfiguration({ deferRefresh: true, skipMemberSync: true }));
+  if (!syncedChains) await persistConfiguration();
+  if (syncedChains && !enabledChanged) {
+    await db.runForwardGroupFailover(id, { manual: true, forceSync: membersChanged });
+    await db.refreshForwardGroupReferences(id, {
+      reason: `${normalized.data.groupMode}-group-updated`, previousHostIds,
+      // Entry groups may also be shared with ordinary chains and port groups.
+      syncDependentChains: normalized.data.groupMode === "entry",
+    });
+    return db.getForwardGroupById(id);
+  }
   if (enabledChanged) {
     await db.setForwardGroupEnabled(id, desiredEnabled);
     if (membersChanged && (normalized.data.groupMode === "entry" || normalized.data.groupMode === "exit")) {
@@ -403,6 +439,7 @@ export async function runForwardGroupChainSelfTest(groupId: number) {
         targetPort: probe.targetPort,
         method: probe.method,
         hopLabel: probe.hopLabel,
+        exitHostId: probe.exitHostId,
         routeLabel: probe.routeLabel,
         batchId,
         runtimeDependent: probe.runtimeDependent,

@@ -1,6 +1,14 @@
 import { t as translateText } from "@/i18n";
 import { looksLikeHtml, markdownToHtml } from "@/lib/htmlContent";
 import { sanitizeHtml } from "@shared/htmlSanitizer";
+import { billingPlanMonths } from "@shared/billingTime";
+
+export function planDurationText(days: number, quantity = 1) {
+  if (days === 0) return translateText("永久有效");
+  const months = billingPlanMonths(days, quantity);
+  if (months === null) return translateText("{0} 天", [days]);
+  return months === 1 ? translateText("1 个月") : translateText("{0} 个月", [months]);
+}
 
 export function renderPlanDescriptionHtml(content: string) {
   // Code samples containing HTML remain escaped Markdown, not an HTML document.

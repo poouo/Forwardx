@@ -56,10 +56,12 @@ func postHeartbeatWithClientIfGeneration(client *http.Client, cfg Config, path s
 func postHeartbeatAfterStart(client *http.Client, cfg Config, path string, payload any, out any, finish func(bool)) error {
 	if path == "/api/agent/heartbeat" {
 		if fields, ok := payload.(map[string]any); ok {
-			fields["portAccessLimitsSupported"] = true
+			fields["portAccessLimitsSupported"] = platformAgent == nil
 			fields["ipAccessLimitsSupported"] = true
 			fields["connectionLimitsSupported"] = true
-			fields["trafficShutdownSupported"] = trafficShutdownSupported()
+			fields["ruleAccessLimitsSupported"] = true
+			fields["chainExitPoolSupported"] = platformAgent == nil
+			fields["trafficShutdownSupported"] = platformAgent == nil && trafficShutdownSupported()
 		}
 	}
 	err := postWithClient(client, cfg, path, payload, out)

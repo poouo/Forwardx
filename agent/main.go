@@ -31,7 +31,7 @@ import (
 	"time"
 )
 
-var Version = "2.2.222"
+var Version = "2.2.223"
 var agentProcessStartedAt = time.Now()
 var agentBootID = readAgentBootID()
 var runtimeAgentToken atomic.Value
@@ -40,7 +40,6 @@ var encryptedResponseReplay = make(map[string]time.Time)
 var encryptedResponseClockMu sync.RWMutex
 var encryptedResponseClock = make(map[string]time.Duration)
 
-const selfUpgradeLockTimeout = 10 * time.Minute
 const encryptedResponseReplayWindow = 5 * time.Minute
 const encryptedResponseReplayCacheLimit = 4096
 const encryptedResponseClockMaxOffset = 24 * time.Hour
@@ -153,8 +152,9 @@ const protocolBlockReportCooldown = 30 * time.Second
 const protocolBlockReportStateMaxKeys = 2048
 const agentVerboseEnv = "FORWARDX_AGENT_VERBOSE_LOG"
 
-const agentLogDir = "/var/log/forwardx-agent"
-const agentLogPath = agentLogDir + "/agent-go.log"
+var agentLogDir = "/var/log/forwardx-agent"
+var agentLogPath = agentLogDir + "/agent-go.log"
+
 const defaultConfigPath = "/etc/forwardx/agent/config.json"
 const legacyConfigPath = "/etc/forwardx-agent/config.json"
 const runtimeServiceName = "forwardx-runtime"
@@ -173,8 +173,6 @@ const legacyTunnelRuntimeConfigPath = "/etc/forwardx-tunnel-runtime/config.json"
 const desiredStateRecordPath = "/var/lib/forwardx-agent/desired_state_records.json"
 const desiredStateVersionPath = "/var/lib/forwardx-agent/desired_state_agent_version"
 
-var upgradeStarted int32
-var upgradeStartedAt int64
 var fxpMu sync.Mutex
 var fxpServers = map[string]*fxpProcess{}
 var fxpRuntimeDir = "/run/forwardx-agent"
@@ -2463,6 +2461,7 @@ type tunnelProbe struct {
 	SeriesKey       string            `json:"seriesKey"`
 	SeriesLabel     string            `json:"seriesLabel"`
 	WireGuardPeerID string            `json:"wireGuardPeerId,omitempty"`
+	ReverseFXP      bool              `json:"reverseFxp,omitempty"`
 	ReverseGost     *reverseGostProbe `json:"reverseGost,omitempty"`
 	ProbeKey        string            `json:"probeKey,omitempty"`
 	TopologyKey     string            `json:"topologyKey,omitempty"`
@@ -2640,6 +2639,7 @@ type selfTest struct {
 	TargetPort           int               `json:"targetPort"`
 	TunnelID             int               `json:"tunnelId,omitempty"`
 	WireGuardPeerID      string            `json:"wireGuardPeerId,omitempty"`
+	ReverseFXP           bool              `json:"reverseFxp,omitempty"`
 	ReverseGost          *reverseGostProbe `json:"reverseGost,omitempty"`
 	runtimeActionsWaited bool
 }
@@ -2724,6 +2724,8 @@ type fxpUDPTarget struct {
 type protocolPolicy = protocolguard.Policy
 
 type guardRule struct {
+	ChainExitPool        *chainExitSpec `json:"chainExitPool,omitempty"`
+	hashLoopback         bool
 	RuleID               int            `json:"ruleId"`
 	TunnelID             int            `json:"tunnelId"`
 	ListenPort           int            `json:"listenPort"`
@@ -2742,12 +2744,25 @@ type guardRule struct {
 	RateLimitScope       string         `json:"rateLimitScope"`
 }
 
+// Platform runners are initialized only by native builds that do not use
+// Linux services, shell actions or firewall counters.
+var platformAgent func(Config) error
+var platformSetup func()
+var platformMetrics func() map[string]any
+var platformNetworkBytes func() (uint64, uint64)
+var platformUptime func() int64
+var platformLocalStates func() []localRuleState
+
 func main() {
 	// The Agent is idle for long periods between heartbeats. Let the Go GC
 	// reclaim startup and control-plane garbage earlier instead of holding a
 	// 100% heap-growth target. Explicit operator GOGC settings still win.
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(25)
+	}
+	if platformSetup != nil && len(os.Args) == 2 && os.Args[1] == "--windows-setup" {
+		platformSetup()
+		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "--plugin-bbr" {
 		if err := runBBRPlugin(os.Args[2:], os.Stdout); err != nil {
@@ -2758,7 +2773,30 @@ func main() {
 	}
 	configPath := flag.String("config", defaultConfigPath, "config file")
 	onceRegister := flag.Bool("register", false, "register and exit")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(Version)
+		return
+	}
+	if platformAgent != nil {
+		if *configPath == defaultConfigPath {
+			executable, err := os.Executable()
+			if err != nil {
+				fatal("agent executable path: %v", err)
+			}
+			*configPath = filepath.Join(filepath.Dir(executable), "config.json")
+		}
+		absolute, err := filepath.Abs(*configPath)
+		if err != nil {
+			fatal("config path: %v", err)
+		}
+		*configPath = absolute
+		agentLogDir = filepath.Join(filepath.Dir(absolute), "logs")
+		agentLogPath = filepath.Join(agentLogDir, "agent-go.log")
+		trafficStateDir = filepath.Join(filepath.Dir(absolute), "state")
+		persistentWireGuardDir = filepath.Join(trafficStateDir, "wireguard")
+	}
 
 	resolvedConfigPath, cfg, err := loadConfigWithFallback(*configPath)
 	if err != nil {
@@ -2790,6 +2828,12 @@ func main() {
 		fatal("acquire Agent state lock: %v", err)
 	}
 	defer stateLock.Close()
+	if platformAgent != nil {
+		if err := platformAgent(cfg); err != nil {
+			fatal("platform Agent: %v", err)
+		}
+		return
+	}
 	restoreCountingChainStates(agentBootID)
 
 	startAgentLogMaintenance()
@@ -3415,6 +3459,12 @@ func register(cfg Config) error {
 		"agentVersion":  Version,
 		"ipv4Addresses": ipv4Addresses,
 		"ipv6Addresses": ipv6Addresses,
+	}
+	if platformMetrics != nil {
+		stats := platformMetrics()
+		for _, k := range []string{"osInfo", "cpuInfo", "memoryTotal"} {
+			payload[k] = stats[k]
+		}
 	}
 	var out map[string]any
 	if err := post(cfg, "/api/agent/register", payload, &out); err != nil {
@@ -4083,8 +4133,9 @@ func heartbeatPresenceRequest(cfg Config, expectedGeneration *uint64) (int, uint
 		"agentLastAppliedHash":      appliedHash,
 	}
 	if presenceNetworkMetricsRequested.Load() {
+		sample := hostTrafficSnapshot()
 		payload["networkSample"] = map[string]any{
-			"networkIn": netBytes(0), "networkOut": netBytes(1), "uptime": uptime(),
+			"networkIn": sample["bytesIn"], "networkOut": sample["bytesOut"], "uptime": uptime(),
 		}
 	}
 	var resp heartbeatResp
@@ -4753,6 +4804,11 @@ func runAgentEventStream(cfg Config) error {
 				}
 				if err := decodeEventDataForPanel(data.String(), cfg.Token, panelURL, serverTimeHeader, &msg); err != nil {
 					logf("decode agent upgrade event: %v", err)
+				} else if platformAgent != nil && msg.Type != "agent-refresh" && msg.Type != "agent-panel-migration" && msg.Type != "agent-superseded" {
+					// Native clients fetch the authoritative typed snapshot via heartbeat.
+					if msg.Type == "agent-desired-state" {
+						wakeHeartbeat()
+					}
 				} else if msg.Type == "agent-upgrade" {
 					var up agentUpgrade
 					if err := json.Unmarshal(msg.Data, &up); err != nil {
@@ -4960,7 +5016,7 @@ func handleActionJobWithRuntimeSnapshot(cfg Config, a action, releaseRuntimeGate
 					logf("%s", actionMessage.get())
 				}
 			} else {
-				actionMessage.set("IP限制已同步 users=%d; different source IPs share entry-host quota; probation=5s bidirectionalBytes>=512", len(a.IPAccessLimits))
+				actionMessage.set("IP限制已同步 policies=%d; distinct IPs per user/rule on this entry host; probation=5s bidirectionalBytes>=512", len(a.IPAccessLimits))
 			}
 			if a.ReportStatus != nil && *a.ReportStatus {
 				reportActionStatus(cfg, a, ok, actionMessage.get())
@@ -4977,7 +5033,7 @@ func handleActionJobWithRuntimeSnapshot(cfg Config, a action, releaseRuntimeGate
 					logf("%v", err)
 				}
 			} else {
-				actionMessage.set("连接数限制已同步 users=%d; TCP/UDP IPv4/IPv6 share entry-host user quota", len(a.ConnectionLimits))
+				actionMessage.set("连接数限制已同步 policies=%d; TCP/UDP IPv4/IPv6 share per-user and per-rule quotas on this entry host", len(a.ConnectionLimits))
 			}
 			if a.ReportStatus != nil && *a.ReportStatus {
 				reportActionStatus(cfg, a, ok, actionMessage.get())
@@ -5217,11 +5273,7 @@ func handleActionJobWithRuntimeSnapshot(cfg Config, a action, releaseRuntimeGate
 					savedMarker = ruleMarkerBeforeCleanup(a.SourcePort)
 				}
 				stopFailoverProxy(a.RuleID, a.SourcePort)
-				cleanupLocalManagedRuleServices(a)
-				for _, name := range managedServiceNamesForAction(a) {
-					cleanupManagedService(name)
-				}
-				ok = runShellBatch(a.Commands)
+				ok = runManagedRemoval(a)
 			}
 		}
 		if releaseRuntimeGate != nil {
@@ -6770,15 +6822,11 @@ func cleanupUnknownManagedListener(cfg Config, port string, listenPort int, forw
 	if !handoffFXPBySelector(cfg, fxpRuntimeSelector{listenPort: listenPort, protocol: protocol}, actionMessage) {
 		return false
 	}
-	for _, name := range managedListenerServiceNamesForProtocol(listenPort, protocol) {
-		cleanupManagedService(name)
-		if strings.HasPrefix(name, "forwardx-realm-") {
-			_ = runShell("rm -f /etc/forwardx/realm/" + name + ".toml /etc/forwardx/realm/" + name + ".toml.sha256 2>/dev/null || true")
-		}
+	names := managedListenerServiceNamesForProtocol(listenPort, protocol)
+	if !cleanupManagedService(names...) {
+		return false
 	}
-	for _, cmd := range managedListenerCleanupCmdsForProtocol(port, protocol) {
-		_ = runShell(cmd)
-	}
+	cleanupManagedListenerFiles(names, port, protocol)
 	return true
 }
 
@@ -7551,7 +7599,9 @@ func writeUnitAndRestart(name, unit string, signature string, policyOnly, forceR
 			logVerbosef("service %s unchanged and active; skip restart", name)
 			return true
 		}
-		_ = runManagedServiceCommand("rc-update", "add", name, "default")
+		if _, err := os.Stat("/etc/runlevels/default/" + name); os.IsNotExist(err) {
+			_ = runManagedServiceCommand("rc-update", "add", name, "default")
+		}
 		ok := runManagedServiceCommand("rc-service", name, "restart")
 		cacheManagedServiceActivity(name, ok)
 		if ok {
@@ -7572,8 +7622,7 @@ func writeUnitAndRestart(name, unit string, signature string, policyOnly, forceR
 		}
 		if commandExists("update-rc.d") {
 			_ = runManagedServiceCommand("update-rc.d", name, "defaults")
-		}
-		if commandExists("chkconfig") {
+		} else if commandExists("chkconfig") {
 			_ = runManagedServiceCommand("chkconfig", name, "on")
 		}
 		ok := runManagedServiceCommand("/etc/init.d/"+name, "restart")
@@ -7692,17 +7741,7 @@ func managedServiceNamesForAction(a action) []string {
 		}
 		return names
 	}
-	switch a.ForwardType {
-	case "realm":
-		return []string{"forwardx-realm-" + strconv.Itoa(port)}
-	case "socat":
-		if normalizeRuntimeProtocol(a.Protocol) == "both" {
-			return []string{"forwardx-socat-tcp-" + strconv.Itoa(port), "forwardx-socat-udp-" + strconv.Itoa(port)}
-		}
-		return []string{"forwardx-socat-" + strconv.Itoa(port)}
-	default:
-		return nil
-	}
+	return managedRuleProtocolServiceNames(a.ForwardType, port, a.Protocol)
 }
 
 func managedRuleProtocolServiceNames(forwardType string, port int, protocol string) []string {
@@ -7728,41 +7767,11 @@ func cleanupManagedRuleProtocol(forwardType string, port int, protocol string) b
 		return false
 	}
 	names := managedRuleProtocolServiceNames(forwardType, port, protocol)
-	for _, name := range names {
-		cleanupManagedService(name)
-		if forwardType == "realm" {
-			_ = runShell("rm -f /etc/forwardx/realm/" + name + ".toml /etc/forwardx/realm/" + name + ".toml.sha256 2>/dev/null || true")
-		}
+	if len(names) == 0 || !cleanupManagedService(names...) {
+		return false
 	}
-	for _, cmd := range managedListenerCleanupCmdsForProtocol(strconv.Itoa(port), protocol) {
-		_ = runShell(cmd)
-	}
-	return len(names) > 0
-}
-
-func cleanupLocalManagedRuleServices(a action) {
-	if a.RuleID <= 0 || a.SourcePort <= 0 {
-		return
-	}
-	port := strconv.Itoa(a.SourcePort)
-	if readRuleIDByPort(port) != a.RuleID {
-		return
-	}
-	forwardType := readForwardTypeByPort(port)
-	_, _, protocol, ok := readTargetInfo(port)
-	if !ok {
-		protocol = a.Protocol
-	}
-	cleanupManagedRuleProtocol(forwardType, a.SourcePort, protocol)
-}
-
-func cleanupManagedService(name string) {
-	name = sanitizeServiceName(name)
-	if name == "" {
-		return
-	}
-	_ = runShell(managedServiceCleanupShell(name))
-	cacheManagedServiceActivity(name, false)
+	cleanupManagedListenerFiles(names, strconv.Itoa(port), protocol)
+	return true
 }
 
 var stopManagedServiceProcessForHandoff = stopManagedServiceProcess
@@ -7801,16 +7810,8 @@ func unknownManagedListenerCleanupNeeded(port int, protocol string) bool {
 		}
 	}
 	for _, name := range managedListenerServiceNamesForProtocol(port, protocol) {
-		paths := []string{
-			"/etc/systemd/system/" + name + ".service",
-			"/etc/init.d/" + name,
-			managedServiceSignaturePath(name),
-			"/etc/forwardx/realm/" + name + ".toml",
-		}
-		for _, path := range paths {
-			if _, err := os.Stat(path); err == nil {
-				return true
-			}
+		if hasManagedServiceResidue(name) {
+			return true
 		}
 	}
 	configs, _ := filepath.Glob(fmt.Sprintf("%s/fxp-*-%d.json", fxpRuntimeDir, port))
@@ -7989,21 +7990,6 @@ func sysVServiceScript(name, execStart string) string {
 		"esac",
 		"",
 	}, "\n")
-}
-
-func managedServiceCleanupShell(name string) string {
-	name = sanitizeServiceName(name)
-	if name == "" {
-		return ":"
-	}
-	q := shellQuote(name)
-	return "if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl stop " + q + ".service 2>/dev/null || true; systemctl disable " + q + ".service 2>/dev/null || true; systemd_unit=/etc/systemd/system/" + name + ".service; systemd_removed=0; if [ -e \"$systemd_unit\" ]; then rm -f \"$systemd_unit\"; systemd_removed=1; fi; if [ \"$systemd_removed\" = \"1\" ]; then systemctl daemon-reload 2>/dev/null || true; fi; systemctl reset-failed " + q + ".service 2>/dev/null || true; fi; " +
-		"if command -v rc-service >/dev/null 2>&1; then rc-service " + q + " stop 2>/dev/null || true; fi; " +
-		"if command -v rc-update >/dev/null 2>&1; then rc-update del " + q + " default 2>/dev/null || true; fi; " +
-		"if [ -x /etc/init.d/" + name + " ]; then /etc/init.d/" + name + " stop 2>/dev/null || true; fi; " +
-		"if command -v update-rc.d >/dev/null 2>&1; then update-rc.d -f " + q + " remove >/dev/null 2>&1 || true; fi; " +
-		"if command -v chkconfig >/dev/null 2>&1; then chkconfig " + q + " off >/dev/null 2>&1 || true; fi; " +
-		"rm -f /etc/init.d/" + name + " /var/lib/forwardx-agent/service_" + name + ".signature /var/log/forwardx-agent/" + name + ".log"
 }
 
 func writeState(a action) {
@@ -8775,6 +8761,9 @@ func memUsagePercent() int {
 }
 
 func uptime() int64 {
+	if platformUptime != nil {
+		return platformUptime()
+	}
 	b, _ := os.ReadFile("/proc/uptime")
 	f := strings.Fields(string(b))
 	if len(f) == 0 {

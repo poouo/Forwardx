@@ -56,6 +56,20 @@ func actionStatusReportKey(payload actionStatusPayload) string {
 }
 
 func enqueueActionStatusReport(cfg Config, a action, success bool, message string) {
+	// A reverse entry group starts its business listeners atomically. There
+	// are no separate rule actions to acknowledge their status.
+	if a.StatusType == "tunnel" && a.Fxp != nil && a.Fxp.Reverse && a.Fxp.Role == "reverse-entry-group" {
+		for _, entry := range a.Fxp.Entries {
+			if entry.RuleID <= 0 || entry.ListenPort <= 0 || entry.TunnelID != a.TunnelID {
+				continue
+			}
+			enqueueActionStatusReport(cfg, action{
+				Op: a.Op, StatusType: "rule", RuleID: entry.RuleID, TunnelID: a.TunnelID,
+				SourcePort: entry.ListenPort, TargetPort: entry.TargetPort, Protocol: entry.Protocol,
+				ForwardType: a.ForwardType, IssuedAt: a.IssuedAt, ConfigRevision: a.ConfigRevision,
+			}, success, message)
+		}
+	}
 	running := success
 	if a.Op == "remove" && a.StatusType != "runtime" {
 		// Older panels only understand isRunning. A failed removal cannot

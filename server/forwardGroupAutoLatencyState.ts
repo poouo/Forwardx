@@ -1,4 +1,5 @@
 type AutoHopResult = {
+  hopIndex: number;
   hopCount: number;
   generation: string;
   latencyMs: number | null;
@@ -8,7 +9,7 @@ type AutoHopResult = {
   recordedAt: number;
 };
 
-const byGroup = new Map<number, Map<number, AutoHopResult>>();
+const byGroup = new Map<number, Map<string, AutoHopResult>>();
 
 const AUTO_HOP_TTL_MS = 6 * 60 * 1000;
 
@@ -21,6 +22,7 @@ export function recordForwardGroupAutoHopLatency(input: {
   probeCount?: number | null;
   probeSuccesses?: number | null;
   generation?: string | null;
+  branch?: string;
 }): null | {
   success: boolean;
   latencyMs: number | null;
@@ -49,7 +51,7 @@ export function recordForwardGroupAutoHopLatency(input: {
   const now = Date.now();
   let hops = byGroup.get(groupId);
   if (!hops) {
-    hops = new Map<number, AutoHopResult>();
+    hops = new Map<string, AutoHopResult>();
     byGroup.set(groupId, hops);
   }
   for (const [idx, result] of hops.entries()) {
@@ -57,7 +59,8 @@ export function recordForwardGroupAutoHopLatency(input: {
       hops.delete(idx);
     }
   }
-  hops.set(hopIndex, {
+  hops.set(`${hopIndex}:${input.branch || ""}`, {
+    hopIndex,
     hopCount,
     generation,
     latencyMs: input.latencyMs,
@@ -68,12 +71,15 @@ export function recordForwardGroupAutoHopLatency(input: {
   });
   if (hops.size < hopCount) return null;
 
-  const results: AutoHopResult[] = [];
-  for (let i = 0; i < hopCount; i++) {
-    const result = hops.get(i);
-    if (!result || result.hopCount !== hopCount || result.generation !== generation || now - result.recordedAt > AUTO_HOP_TTL_MS) return null;
-    results.push(result);
+  // A timeout on one branch must not overwrite a reachable parallel path.
+  const best = new Map<number, AutoHopResult>();
+  const score = (hop: AutoHopResult) => hop.probeSuccesses && Number(hop.latencyMs) > 0 ? Number(hop.latencyMs) : Infinity;
+  for (const result of hops.values()) {
+    const previous = best.get(result.hopIndex);
+    if (!previous || score(result) < score(previous)) best.set(result.hopIndex, result);
   }
+  if (best.size !== hopCount) return null;
+  const results = [...best.values()];
 
   const probeCount = Math.max(...results.map((result) => result.probeCount || 1), 1);
   // Every hop must succeed for the same packet to complete the path. Using

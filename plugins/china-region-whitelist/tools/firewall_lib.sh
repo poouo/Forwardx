@@ -1053,8 +1053,9 @@ cn_install_systemd_service() {
     return 0
   fi
 
-  local service_path="/etc/systemd/system/${CN_SERVICE_NAME}"
-  cat > "${service_path}" <<EOF
+  local unit="/etc/systemd/system/${CN_SERVICE_NAME}" temporary
+  temporary=$(mktemp "${unit}.XXXXXX") || return 1
+  cat > "${temporary}" <<EOF
 [Unit]
 Description=china region whitelist firewall
 Wants=network-online.target
@@ -1069,17 +1070,31 @@ ExecStart=/bin/bash ${CN_ROOT}/install.sh restore --offline
 WantedBy=multi-user.target
 EOF
 
-  systemctl daemon-reload
-  systemctl enable "${CN_SERVICE_NAME}"
+  if [ -f "${unit}" ] && cmp -s "${temporary}" "${unit}"; then
+    rm -f "${temporary}"
+  else
+    chmod 0644 "${temporary}" && mv -f "${temporary}" "${unit}" || return 1
+    systemctl daemon-reload || return 1
+  fi
+  systemctl enable --no-reload "${CN_SERVICE_NAME}"
 }
 
 cn_disable_systemd_service() {
   cn_require_root
-  if command -v systemctl >/dev/null 2>&1; then
-    systemctl stop "${CN_SERVICE_NAME}" >/dev/null 2>&1 || true
-    systemctl disable "${CN_SERVICE_NAME}" >/dev/null 2>&1 || true
-    rm -f "/etc/systemd/system/${CN_SERVICE_NAME}"
-    systemctl daemon-reload || true
+  local unit="/etc/systemd/system/${CN_SERVICE_NAME}" link changed=0
+  if [ -f "$unit" ] || [ -L "$unit" ] || [ -d "/sys/fs/cgroup/system.slice/${CN_SERVICE_NAME}" ] || [ -L "/run/systemd/units/invocation:${CN_SERVICE_NAME}" ]; then
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+      systemctl stop "${CN_SERVICE_NAME}" >/dev/null 2>&1 || true
+    fi
+    if [ -f "$unit" ] || [ -L "$unit" ]; then rm -f "$unit" || return 1; changed=1; fi
+  fi
+  for link in /etc/systemd/system/*.{wants,requires,upholds}/"${CN_SERVICE_NAME}" /run/systemd/system/*.{wants,requires,upholds}/"${CN_SERVICE_NAME}"; do
+    [ -L "$link" ] || continue
+    rm -f "$link" || return 1
+    changed=1
+  done
+  if [ "$changed" = 1 ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || return 1
   fi
   rm -f "${CN_CONFIG_FILE}"
 }

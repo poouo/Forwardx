@@ -32,6 +32,8 @@ const failover = {
   failoverTargets: z.array(z.object({ targetIp: z.string().min(1).max(253), targetPort: port }).strict()).max(10).optional(),
 };
 const ruleFields = {
+  maxConnections: z.number().int().min(0).max(1_000_000).optional(),
+  maxIPs: z.number().int().min(0).max(100_000).optional(),
   rateLimitMbps: z.number().int().min(0).max(1_000_000).optional(), trafficLimit: count.optional(),
   trafficMode: z.enum(["outbound", "both", "max"]).optional(),
   createdAt: z.string().datetime({ offset: true }).optional(), expiresAt: date.optional(),
@@ -217,7 +219,7 @@ export function parsePanelCall(actor: { role?: string }, tool: unknown, input: u
   if (def.admin && actor.role !== "admin") throw new Error("只有管理员可以执行此操作");
   const parsed = def.schema.parse(panelInputSchema.parse(input ?? {}));
   if (["rules.create", "rules.update"].includes(key) && actor.role !== "admin" &&
-      ["rateLimitMbps", "trafficLimit", "trafficMode", "createdAt", "expiresAt"].some(field => parsed[field] !== undefined)) {
+      ["rateLimitMbps", "maxConnections", "maxIPs", "trafficLimit", "trafficMode", "createdAt", "expiresAt"].some(field => parsed[field] !== undefined)) {
     throw new Error("仅管理员可修改单条规则的限额和有效期");
   }
   if (key === "settings.set") parsed.value = PANEL_SETTINGS[parsed.key].schema.parse(parsed.value);

@@ -18,6 +18,7 @@ const setup = String.raw`
   const schema = await import(moduleUrl("server/dbSchema.ts"));
   const db = await import(moduleUrl("server/db.ts"));
   const payment = await import(moduleUrl("server/payment.ts"));
+  const { billingAddMonthsClamped, billingCalendarParts } = await import(moduleUrl("shared/billingTime.ts"));
   const originalFetch = globalThis.fetch;
   await runtime.connectDatabase({type:"sqlite",sqlite:{path:process.env.FORWARDX_TEST_DB}});
   await schema.ensureDatabaseSchema();
@@ -418,7 +419,7 @@ test("multi-period online purchases price the full order, snapshot validity and 
   const completed = await db.getPaymentOrderByOutTradeNo(first.outTradeNo);
   assert.equal(completed.status,"completed");
   const initial = await db.getUserSubscriptionById(completed.subscriptionId);
-  assert.equal(new Date(initial.expiresAt)-new Date(initial.startedAt),180*86400000,"payment uses duration at checkout, not the edited plan");
+  assert.equal(new Date(initial.expiresAt).getTime(),new Date(billingAddMonthsClamped(initial.startedAt, 6, billingCalendarParts(initial.startedAt).day)).getTime(),"payment uses duration at checkout, not the edited plan");
   assert.ok(new Date(initial.nextTrafficResetAt)<new Date(initial.expiresAt));
   assert.equal((await postEasy(first)).status,200);
   const discounted = JSON.stringify([{durationDays:90,kind:"percent",pricePercent:90}]);
@@ -432,7 +433,7 @@ test("multi-period online purchases price the full order, snapshot validity and 
   await db.updateUserSubscriptionTerms(initial.id,{renewalPrices:[{durationDays:90,priceCents:300}]});
   assert.equal((await postEasy(renewal)).status,200);
   const latest = await db.getUserSubscriptionById(initial.id);
-  assert.equal(new Date(latest.expiresAt)-new Date(initial.expiresAt),180*86400000);
+  assert.equal(new Date(latest.expiresAt).getTime(),new Date(billingAddMonthsClamped(initial.expiresAt, 6, billingCalendarParts(initial.startedAt).day)).getTime());
   assert.equal(latest.portRangeStart,initial.portRangeStart);
   assert.deepEqual(latest.renewalPrices,[{durationDays:90,priceCents:300}]);
   assert.equal((await postEasy(renewal)).status,200);
@@ -595,6 +596,79 @@ test("payment channel fees are added to gateway charges and excluded from balanc
   assert.equal((await originalFetch(origin + "/api/payment/webhook/easypay", { method: "POST", body: new URLSearchParams(params) })).status, 200);
   assert.equal((await db.getPaymentOrderByOutTradeNo(order.outTradeNo)).status, "completed");
   assert.equal(await balance(), 101);
+`));
+
+test("currency boundaries are checked before provider requests, wallet debits or order creation", () => scenario(String.raw`
+  const stripe = {...base.stripe, enabled:true, currency:"jpy", secretKey:"sk_test_placeholder", webhookSecret:"whsec_placeholder", publishableKey:"pk_test_placeholder"};
+  await admin.updateConfig({...config,stripe});
+  await db.setSetting("storeEnabled", "true");
+  await runtime.insertAndGetId("hosts", {id:1,name:"currency-host",ip:"127.0.0.1",userId:1,portRangeStart:20000,portRangeEnd:30000});
+  await runtime.insertAndGetId("subscription_plans", {id:1,name:"foreign",currency:"JPY",priceCents:10000,durationDays:30,portCount:2,trafficLimit:1000000});
+  await runtime.insertAndGetId("subscription_plan_hosts", {planId:1,hostId:1});
+  let requests = 0;
+  globalThis.fetch = async () => { requests++; throw new Error("unexpected gateway call"); };
+  await assert.rejects(admin.feeQuote({amountCents:100,paymentType:"stripe"}), /币种/);
+  await assert.rejects(admin.feeQuote({amountCents:199,currency:"JPY",paymentType:"stripe"}), /精度/);
+  assert.equal((await admin.feeQuote({amountCents:200,currency:"JPY",paymentType:"stripe"})).totalAmountCents,200);
+  await assert.rejects(admin.createOrder({amount:100,paymentType:"stripe"}), /币种/);
+  for (const paymentType of ["alipay","wxpay"]) {
+    await assert.rejects(admin.createOrder({amount:100,planId:1,paymentType}), /币种/);
+  }
+  await assert.rejects(db.purchasePlanWithBalance(1,1), /人民币套餐/);
+  assert.equal((await admin.listOrders()).length,0);
+  assert.equal(requests,0);
+  // A confirmed legacy payment in the wrong currency must remain recoverable
+  // for reconciliation and must never create an entitlement.
+  await createLocal("CURRENCY-LEGACY", {orderType:"plan", planId:1});
+  assert.equal((await postAli("CURRENCY-LEGACY")).status,500);
+  const legacy = await db.getPaymentOrderByOutTradeNo("CURRENCY-LEGACY");
+  assert.ok(legacy.paidAt);
+  assert.equal(legacy.status,"processing");
+  assert.match(legacy.failureReason,/已收款/);
+  assert.equal((await runtime.queryRaw("SELECT id FROM user_subscriptions")).length,0);
+  assert.equal(await balance(),0);
+  const core = await import(moduleUrl("server/paymentCore.ts"));
+  assert.equal(core.stripeAmountForCurrency(200,"JPY"),2);
+  assert.throws(() => core.stripeAmountForCurrency(200,"KWD"), /精度/);
+  const postStripe = (outTradeNo, currency, amount_total) => {
+    const body = JSON.stringify({ type:"checkout.session.completed",data:{object:{
+      id:"checkout-" + outTradeNo, payment_status:"paid", metadata:{outTradeNo}, currency, amount_total,
+    }}});
+    const ts = String(Math.floor(Date.now()/1000));
+    const signature = crypto.createHmac("sha256",stripe.webhookSecret).update(ts+"."+body).digest("hex");
+    return originalFetch(origin+"/api/payment/webhook/stripe",{method:"POST",body,
+      headers:{"Content-Type":"application/json","Stripe-Signature":"t="+ts+",v1="+signature}});
+  };
+  const localStripe = {provider:"stripe",paymentType:"stripe",currency:"JPY",amountCents:10000};
+  globalThis.fetch = async (url,init) => {
+    assert.equal(url,"https://api.stripe.com/v1/checkout/sessions");
+    const data = new URLSearchParams(init.body);
+    assert.equal(data.get("line_items[0][price_data][currency]"), "jpy");
+    assert.equal(data.get("line_items[0][price_data][unit_amount]"),"100");
+    return new Response(JSON.stringify({id:"test-session",url:"https://checkout.stripe.com/test"}));
+  };
+  const testOrder = await admin.createOrder({amount:100,paymentType:"stripe",orderType:"test"});
+  assert.equal((await postStripe(testOrder.outTradeNo,"jpy",100)).status,200);
+  assert.equal((await db.getPaymentOrderByOutTradeNo(testOrder.outTradeNo)).status,"completed");
+  assert.equal(await balance(),0);
+  await createLocal("OLD-WALLET", localStripe);
+  assert.equal((await postStripe("OLD-WALLET",undefined,100)).status,400);
+  assert.equal((await db.getPaymentOrderByOutTradeNo("OLD-WALLET")).status,"pending");
+  assert.equal((await postStripe("OLD-WALLET","jpy",100)).status,500);
+  assert.equal((await db.getPaymentOrderByOutTradeNo("OLD-WALLET")).status,"processing");
+  assert.equal(await balance(),0);
+  await createLocal("VALID-JPY",{...localStripe,orderType:"plan",planId:1});
+  for (const code of ["ISK","UGX"]) {
+    assert.equal(core.stripeAmountForCurrency(200,code),200);
+    assert.throws(() => core.stripeAmountForCurrency(199,code), /精度/);
+  }
+  await admin.updateConfig({...config,stripe:{...stripe,currency:"cny"}});
+  assert.equal((await admin.feeQuote({amountCents:199,paymentType:"stripe"})).totalAmountCents,199);
+  // An old matching purchase remains payable even if the gateway now defaults to CNY.
+  assert.equal((await postStripe("VALID-JPY","jpy",100)).status,200);
+  assert.equal((await postStripe("VALID-JPY","jpy",100)).status,200);
+  assert.equal((await db.getPaymentOrderByOutTradeNo("VALID-JPY")).status,"completed");
+  assert.equal((await runtime.queryRaw("SELECT id FROM user_subscriptions")).length,1);
 `));
 
 test("PayPal validates the captured order, preserves wallet currency and isolates sandbox orders", () => scenario(String.raw`

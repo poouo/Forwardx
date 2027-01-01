@@ -1,5 +1,5 @@
 import { t } from "@/i18n";
-import { planPortCountText, planRateLimitText, planResourceText, planTrafficQuotaText } from "@/lib/planDisplay";
+import { planDurationText, planPortCountText, planRateLimitText, planResourceText, planTrafficQuotaText } from "@/lib/planDisplay";
 import { PlanDetails } from "./PlanDetails";
 import { PlanTrafficModeBadge } from "./PlanTrafficMode";
 
@@ -15,10 +15,10 @@ type PlanBenefits = Parameters<typeof planResourceText>[0] & {
   maxIPs: number;
 };
 
-export function PlanCheckoutBenefits({ plan, durationDays }: { plan: PlanBenefits; durationDays?: number }) {
+export function PlanCheckoutBenefits({ plan, durationDays, quantity }: { plan: PlanBenefits; durationDays?: number; quantity?: number }) {
   const limitedTraffic = plan.trafficLimit > 0;
   const spansMonths = durationDays !== undefined && (durationDays === 0 || durationDays > 30);
-  const validity = durationDays === undefined ? "—" : durationDays === 0 ? t("永久有效") : t("{0} 天", [durationDays]);
+  const validity = durationDays === undefined ? "—" : planDurationText(durationDays, quantity);
 
   return (
     <section className="min-w-0 space-y-2.5 rounded-lg border border-border/60 bg-muted/20 p-3 text-sm">

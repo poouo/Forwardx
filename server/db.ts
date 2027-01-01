@@ -26,7 +26,7 @@ import { purgeSettledPendingForwardRuleDeletes, repairConflictingProtocolPortRul
 import { markLocalSetupComplete } from "./setupState";
 import { seedDevPanelData } from "./devPanel";
 import { repairPortForwardRuleHostReferences } from "./portForwardRuleHosts";
-import { backfillTunnelExitGroupReferences } from "./repositories/tunnelRepository";
+import { backfillTunnelExitGroupReferences, provisionMissingTunnelSecrets } from "./repositories/tunnelRepository";
 import { repairForwardGroupRuleIntegrity } from "./forwardGroupRuleIntegrity";
 import { databaseHealth, describeDatabaseError } from "./databaseHealthState";
 import { withDatabaseMaintenanceBudget } from "./databaseNetworkGuard";
@@ -381,6 +381,10 @@ async function initializeDatabaseWithBudget() {
       return { configured: true, ready: true, hasAdmin: true } as const;
     }
     await runInitializationStep("schema", () => ensureDatabaseSchema());
+    await runInitializationStep("provision-tunnel-credentials", async () => {
+      const count = await provisionMissingTunnelSecrets();
+      if (count) console.info(`[Database] Provisioned missing tunnel credentials count=${count}`);
+    });
     await runInitializationStep("refresh-pool-settings", () => refreshDatabasePoolSettings().catch((error) => {
       console.warn("[Database] Automatic pool sizing skipped:", error instanceof Error ? error.message : String(error));
     }));

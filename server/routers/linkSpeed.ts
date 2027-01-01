@@ -22,6 +22,7 @@ export const linkSpeedRouter = router({
         resourceType: z.enum(["tunnel", "chain"]),
         resourceId: z.number().int().positive(),
         protocol: z.enum(["tcp", "udp"]).default("tcp"),
+        chainExitHostId: z.number().int().positive().optional(),
         duration: z.number().int().min(3).max(30).default(10),
         rateMbps: z.number().min(1).max(1000).default(100),
       }),
@@ -47,6 +48,7 @@ export const linkSpeedRouter = router({
           input.resourceType,
           input.protocol,
           token,
+          input.chainExitHostId,
         );
         try {
           const missing = plan.route.filter(

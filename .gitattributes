@@ -1,4 +1,5 @@
 * text=auto
 # Shell scripts run on Linux hosts and inside Docker builds; CRLF breaks them.
 *.sh text eol=lf
+openwrt/files/etc/** text eol=lf
 

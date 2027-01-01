@@ -43,7 +43,7 @@ import { pageResult, pageWindowForTotal, type PageRequest } from "../../shared/p
 import { withKeyedTaskLock, withTrafficBillingUserLock } from "../keyedTaskLock";
 import { normalizePlanTrafficMode, normalizePlanTrafficResetMode, rulePlanTrafficMode, type PlanTrafficMode, type PlanTrafficEntitlement, type PlanTrafficResetMode } from "../../shared/planTraffic";
 import { trafficAddonPurchaseTotals, validateTrafficAddonQuantity } from "../../shared/trafficAddonPurchase";
-import { MAX_PLAN_PURCHASE_AMOUNT_CENTS, planBillingCycles, planCyclePurchaseTotals, type RenewalPrice } from "../../shared/planPurchase";
+import { MAX_PLAN_PURCHASE_AMOUNT_CENTS, MAX_PLAN_PURCHASE_QUANTITY, planBillingCycles, planCyclePurchaseTotals, type RenewalPrice } from "../../shared/planPurchase";
 import { CHECK_IN_MB_BYTES, DEFAULT_TRAFFIC_CHECK_IN_SETTINGS, trafficCheckInSettingsSchema, type TrafficCheckInSettings } from "../../shared/trafficCheckIn";
 import { TRPCError } from "@trpc/server";
 import {
@@ -53,6 +53,8 @@ import {
 } from "./userForwardAccessRecovery";
 import {
   billingAddMonthsClamped,
+  billingAnchorDayFor,
+  billingPlanMonths,
   billingCalendarParts,
   billingMonthlyBoundary,
   billingStartOfCalendarDay,
@@ -368,6 +370,8 @@ function buildPlanSnapshot(plan: any, customTerms?: SubscriptionTerms) {
     billingDurationDays: Number.isFinite(Number(plan?.billingDurationDays)) && Number(plan?.billingDurationDays) > 0
       ? Math.floor(Number(plan.billingDurationDays))
       : null,
+    billingAnchorDay: Number(plan?.billingAnchorDay) || undefined,
+    billingQuantity: plan?.billingQuantity ?? 1,
     rateLimitMbps: Number(plan?.rateLimitMbps || 0),
     dynamicRateLimit: parseDynamicRateLimit(plan?.dynamicRateLimit),
     maxRules: Number(plan?.maxRules ?? 20),
@@ -403,6 +407,10 @@ function parsePlanSnapshot(value: unknown) {
       hostIds: normalizeNumericIds(Array.isArray(parsed.hostIds) ? parsed.hostIds : []),
       tunnelIds: normalizeNumericIds(Array.isArray(parsed.tunnelIds) ? parsed.tunnelIds : []),
       forwardGroupIds: normalizeNumericIds(Array.isArray(parsed.forwardGroupIds) ? parsed.forwardGroupIds : []),
+      billingAnchorDay: Number.isInteger(parsed.billingAnchorDay) && parsed.billingAnchorDay >= 1 && parsed.billingAnchorDay <= 31
+        ? Number(parsed.billingAnchorDay) : undefined,
+      billingQuantity: Number.isInteger(parsed.billingQuantity) && parsed.billingQuantity > 0 && parsed.billingQuantity <= MAX_PLAN_PURCHASE_QUANTITY
+        ? Number(parsed.billingQuantity) : 1,
       customTerms: parsed.customTerms as SubscriptionTerms | undefined,
     };
   } catch {
@@ -779,7 +787,10 @@ export async function syncPlanSubscribers(planId: number) {
       for (const subscriptionId of subscriptionIds) {
         const current = await getUserSubscriptionById(subscriptionId);
         if (!current || current.status !== "active") continue;
-        const effectiveSnapshot = buildPlanSnapshot(snapshot, parsePlanSnapshot(current.planSnapshot)?.customTerms);
+        const saved = parsePlanSnapshot(current.planSnapshot);
+        const effectiveSnapshot = buildPlanSnapshot({
+          ...snapshot, billingDurationDays: saved?.billingDurationDays, billingAnchorDay: saved?.billingAnchorDay, billingQuantity: saved?.billingQuantity,
+        }, saved?.customTerms);
         let block = { start: current.portRangeStart, end: current.portRangeEnd };
         if (effectiveSnapshot.portCount === 0) {
           block = { start: null, end: null };
@@ -1214,6 +1225,7 @@ export async function setUserSubscriptionAutoRenewal(id: number, viewerUserId: n
     if (enabled) {
       const plan = await getSubscriptionPlanById(Number(subscription.planId));
       if (!plan?.allowAutoRenew) throw new Error("该套餐未开放自动续费");
+      if (String(plan.currency || "CNY").toUpperCase() !== "CNY") throw new Error("余额自动续费仅支持人民币套餐");
       if (!isUserRenewableSubscriptionSource(subscription.source, Boolean(subscription.allowSelfRenew), planAllowsSubscriberRenewal(plan))) {
         throw new Error("当前订阅不支持自动续费");
       }
@@ -1234,12 +1246,23 @@ function boundTrafficResetAt(resetAt: Date | null, expiresAt: Date | null) {
   return !expiresAt || resetAt.getTime() < expiresAt.getTime() ? resetAt : null;
 }
 
-function nextBillingMonthlyTrafficReset(start: Date, expiresAt: Date | null) {
+/** Monthly subscriptions reset on their billing day at the exact expiry time. */
+function nextExpiryAlignedTrafficReset(reference: Date, expiresAt: Date, anchorDay: number) {
+  const from = billingCalendarParts(reference);
+  const to = billingCalendarParts(expiresAt);
+  let months = (to.year - from.year) * 12 + to.month - from.month;
+  if (billingAddMonthsClamped(expiresAt, -months, anchorDay).getTime() <= reference.getTime()) months -= 1;
+  return months > 0 ? billingAddMonthsClamped(expiresAt, -months, anchorDay) : null;
+}
+
+function nextBillingMonthlyTrafficReset(start: Date, expiresAt: Date | null, anchorDay?: number) {
+  if (anchorDay && expiresAt) return nextExpiryAlignedTrafficReset(start, expiresAt, anchorDay);
   const next = billingStartOfCalendarDay(billingAddMonthsClamped(start, 1));
   return !expiresAt || next.getTime() < expiresAt.getTime() ? next : null;
 }
 
-function nextAnchoredSubscriptionTrafficReset(startedAt: unknown, reference: Date, expiresAt: Date | null) {
+function nextAnchoredSubscriptionTrafficReset(startedAt: unknown, reference: Date, expiresAt: Date | null, anchorDay?: number) {
+  if (anchorDay && expiresAt) return nextExpiryAlignedTrafficReset(reference, expiresAt, anchorDay);
   const anchor = validDate(startedAt) || reference;
   const referenceCalendar = billingCalendarParts(reference);
   const anchorCalendar = billingCalendarParts(anchor);
@@ -1380,7 +1403,7 @@ async function alignSubscriptionTrafficCycles(
     const nextTrafficResetAt = subscriptionTrafficLimit(row) > 0 && !usesOneTimeTraffic(row)
       ? row.trafficAutoReset
         ? nextConfiguredSubscriptionTrafficReset(row, row, reference, expiresAt)
-        : nextAnchoredSubscriptionTrafficReset(row.startedAt, reference, expiresAt)
+        : nextAnchoredSubscriptionTrafficReset(row.startedAt, reference, expiresAt, parsePlanSnapshot(row.planSnapshot)?.billingAnchorDay)
       : null;
     await updateActiveTrafficAddonCycleEnd(Number(row.id), nextTrafficResetAt, expiresAt);
     if (sameEpochSecond(row.nextTrafficResetAt, nextTrafficResetAt)) continue;
@@ -1427,6 +1450,8 @@ async function tryAutoRenewDueSubscription(userId: number, subscriptionId: numbe
     planSnapshot: userSubscriptions.planSnapshot,
     expiresAt: userSubscriptions.expiresAt,
     startedAt: userSubscriptions.startedAt,
+    nextTrafficResetAt: userSubscriptions.nextTrafficResetAt,
+    lastTrafficResetAt: userSubscriptions.lastTrafficResetAt,
   }).from(userSubscriptions).where(and(
     eq(userSubscriptions.id, subscriptionId),
     eq(userSubscriptions.userId, userId),
@@ -1439,10 +1464,18 @@ async function tryAutoRenewDueSubscription(userId: number, subscriptionId: numbe
   if (!subscription) return false;
   const plan = await getSubscriptionPlanById(Number(subscription.planId));
   if (!plan?.allowAutoRenew || !isUserRenewableSubscriptionSource(subscription.source, Boolean(subscription.allowSelfRenew), planAllowsSubscriberRenewal(plan))) return false;
-  const savedDurationDays = Number(parsePlanSnapshot(subscription.planSnapshot)?.billingDurationDays || 0);
+  const snapshot = parsePlanSnapshot(subscription.planSnapshot) || buildPlanSnapshot(plan);
+  const savedDurationDays = Number(snapshot.billingDurationDays || 0);
   const durationDays = Math.max(1, Math.floor(savedDurationDays || Number(plan.durationDays) || 30));
   const renewalPlan = planWithSubscriptionTerms(plan as any, subscription);
-  const totals = planCyclePurchaseTotals(renewalPlan as any, 1, durationDays);
+  const quantity = snapshot.billingQuantity;
+  const cycleDays = durationDays / quantity;
+  // A removed payment cycle cannot be priced safely. Leave it to expire
+  // without preventing unrelated subscribers from being processed.
+  const cycles = planBillingCycles(renewalPlan);
+  if (!cycles.some(cycle => cycle.durationDays === cycleDays) || (quantity > 1 && cycles.length === 1)) return false;
+  const totals = planCyclePurchaseTotals(renewalPlan, quantity, cycleDays);
+  if (totals.priceCents > 0 && String(plan.currency || "CNY").toUpperCase() !== "CNY") return false;
   const balance = await getUserBalance(userId);
   if (balance < totals.priceCents) return false;
   if (totals.priceCents > 0) {
@@ -1452,20 +1485,26 @@ async function tryAutoRenewDueSubscription(userId: number, subscriptionId: numbe
     } as any);
   }
   const user = await getUserById(userId);
-  const snapshot = parsePlanSnapshot(subscription.planSnapshot) || buildPlanSnapshot(plan);
   const previousExpiresAt = validDate(subscription.expiresAt);
-  const renewalStartedAt = previousExpiresAt && previousExpiresAt.getTime() > now.getTime() ? previousExpiresAt : now;
-  const expiresAt = addSubscriptionDays(renewalStartedAt, durationDays);
-  const nextTrafficResetAt = snapshot.trafficLimit > 0 && snapshot.trafficResetMode !== "one_time"
-    ? (user as any)?.trafficAutoReset
-      ? nextConfiguredSubscriptionTrafficReset(user as any, { startedAt: renewalStartedAt }, renewalStartedAt, expiresAt)
-      : nextBillingMonthlyTrafficReset(renewalStartedAt, expiresAt)
-    : null;
+  const renewalStartedAt = previousExpiresAt && previousExpiresAt.getTime() >= Math.floor(now.getTime() / 1000) * 1000
+    ? previousExpiresAt : now;
+  const { expiresAt, billingAnchorDay } = subscriptionPeriodEnd(renewalStartedAt, durationDays,
+    renewalStartedAt === previousExpiresAt ? snapshot.billingAnchorDay : undefined, quantity);
+  // Prepayment turns the old expiry into a reset boundary. Keep any outstanding
+  // reset until it has actually been settled under the user's billing lock.
+  const scheduled = validDate(subscription.nextTrafficResetAt);
+  let nextTrafficResetAt: Date | null = null;
+  if (snapshot.trafficLimit > 0 && snapshot.trafficResetMode !== "one_time") {
+    if (scheduled && scheduled <= now) nextTrafficResetAt = scheduled;
+    else if (user?.trafficAutoReset) nextTrafficResetAt = nextConfiguredSubscriptionTrafficReset(user, subscription, now, expiresAt);
+    else if (billingAnchorDay) nextTrafficResetAt = renewalStartedAt;
+    else nextTrafficResetAt = nextBillingMonthlyTrafficReset(renewalStartedAt, expiresAt);
+  }
   await updateUserSubscription(subscriptionId, {
     status: "active",
     expiresAt,
     nextTrafficResetAt,
-    planSnapshot: JSON.stringify({ ...snapshot, billingDurationDays: durationDays }),
+    planSnapshot: JSON.stringify({ ...snapshot, billingDurationDays: durationDays, billingAnchorDay }),
   } as any);
   await updateActiveTrafficAddonCycleEnd(subscriptionId, nextTrafficResetAt, expiresAt);
   if (snapshot.trafficLimit > 0 && snapshot.trafficResetMode === "one_time") await resetUserTraffic(userId);
@@ -1698,7 +1737,7 @@ export async function updateUserSubscriptionTerms(id: number, changes: Subscript
       const user = await getUserById(userId);
       patch.nextTrafficResetAt = snapshot.trafficLimit === 0 || snapshot.trafficResetMode === "one_time" ? null
         : user?.trafficAutoReset ? nextConfiguredSubscriptionTrafficReset(user, subscription, now, expiresAt)
-        : nextBillingMonthlyTrafficReset(now, expiresAt);
+        : nextBillingMonthlyTrafficReset(now, expiresAt, snapshot.billingAnchorDay);
     }
     await updateUserSubscription(id, patch);
     if (active && (snapshot.portCount !== current.portCount || snapshot.trafficLimit !== current.trafficLimit)) {
@@ -1729,12 +1768,13 @@ async function setUserSubscriptionExpiresAtUnlocked(id: number, expiresAt: Date 
     if ((user as any)?.trafficAutoReset) {
       nextTrafficResetAt = nextConfiguredSubscriptionTrafficReset(user as any, subscription, now, nextExpiresAt);
     } else if (
+      subscriptionSnapshot?.billingAnchorDay ||
       !nextTrafficResetAt ||
       !Number.isFinite(nextTrafficResetAt.getTime()) ||
       nextTrafficResetAt.getTime() <= now.getTime() ||
       (nextExpiresAt && nextTrafficResetAt.getTime() >= nextExpiresAt.getTime())
     ) {
-      nextTrafficResetAt = nextBillingMonthlyTrafficReset(now, nextExpiresAt);
+      nextTrafficResetAt = nextBillingMonthlyTrafficReset(now, nextExpiresAt, subscriptionSnapshot?.billingAnchorDay);
     }
     if (nextTrafficResetAt && nextExpiresAt && nextTrafficResetAt.getTime() >= nextExpiresAt.getTime()) {
       nextTrafficResetAt = null;
@@ -1791,8 +1831,8 @@ async function extendUserSubscriptionUnlocked(id: number, days: number) {
   if (subscriptionTrafficLimit > 0 && subscriptionTrafficResetMode({ planSnapshot: subscription.planSnapshot, trafficResetMode: plan?.trafficResetMode }) !== "one_time") {
     if ((user as any)?.trafficAutoReset) {
       nextTrafficResetAt = nextConfiguredSubscriptionTrafficReset(user as any, subscription, now, expiresAt);
-    } else if (!nextTrafficResetAt || !Number.isFinite(nextTrafficResetAt.getTime()) || nextTrafficResetAt.getTime() <= now.getTime()) {
-      nextTrafficResetAt = nextBillingMonthlyTrafficReset(now, expiresAt);
+    } else if (subscriptionSnapshot?.billingAnchorDay || !nextTrafficResetAt || !Number.isFinite(nextTrafficResetAt.getTime()) || nextTrafficResetAt.getTime() <= now.getTime()) {
+      nextTrafficResetAt = nextBillingMonthlyTrafficReset(now, expiresAt, subscriptionSnapshot?.billingAnchorDay);
     }
     if (nextTrafficResetAt && nextTrafficResetAt.getTime() >= expiresAt.getTime()) nextTrafficResetAt = null;
   } else {
@@ -2515,6 +2555,7 @@ async function rechargeSubscriptionTrafficCyclesForUserUnlocked(userId: number, 
   const due = await db.select({
     id: userSubscriptions.id,
     userId: userSubscriptions.userId,
+    planSnapshot: userSubscriptions.planSnapshot,
     nextTrafficResetAt: userSubscriptions.nextTrafficResetAt,
     lastTrafficResetAt: userSubscriptions.lastTrafficResetAt,
     startedAt: userSubscriptions.startedAt,
@@ -2543,7 +2584,7 @@ async function rechargeSubscriptionTrafficCyclesForUserUnlocked(userId: number, 
         expiresAt,
       );
     } else {
-      next = nextAnchoredSubscriptionTrafficReset(sub.startedAt, now, expiresAt);
+      next = nextAnchoredSubscriptionTrafficReset(sub.startedAt, now, expiresAt, parsePlanSnapshot(sub.planSnapshot)?.billingAnchorDay);
     }
     const boundedNext = next && (!expiresAt || next.getTime() < expiresAt.getTime()) ? next : null;
     cycleUpdates.push({
@@ -2578,12 +2619,21 @@ export async function settleSubscriptionTrafficCyclesForUser(userId: number, now
   return result.resetCount;
 }
 
-export async function rechargeSubscriptionTrafficCycles() {
-  const rows = await subscriptionCycleRows();
+export async function rechargeSubscriptionTrafficCycles({ dueOnly = false } = {}) {
+  const db = await getDb();
+  if (!db) return 0;
+  const now = nowDate();
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const rows = dueOnly
+    ? await db.selectDistinct({ userId: userSubscriptions.userId }).from(userSubscriptions).where(and(
+      eq(userSubscriptions.status, "active"),
+      sql`${userSubscriptions.nextTrafficResetAt} <= ${nowSec}`,
+      sql`(${userSubscriptions.expiresAt} IS NULL OR ${userSubscriptions.expiresAt} > ${nowSec})`,
+    ))
+    : await subscriptionCycleRows();
   const userIds = Array.from(new Set((rows as any[])
     .map((row) => Number(row.userId || 0))
     .filter((userId) => userId > 0)));
-  const now = nowDate();
   let resetCount = 0;
   for (const userId of userIds) {
     const result = await withTrafficBillingUserLock(
@@ -2849,8 +2899,12 @@ export async function getSubscriptionCheckoutPlan(userId: number, planId: number
   return { plan: planWithSubscriptionTerms(plan, target), subscriptionId: target?.id ?? null, adminSelfRenewal };
 }
 
-function addSubscriptionDays(base: Date, days: number) {
-  return new Date(base.getTime() + days * 24 * 3600 * 1000);
+/** Monthly plans end on the same day and time (to the second) of a later month. */
+function subscriptionPeriodEnd(base: Date, days: number, previousAnchorDay?: number, quantity = 1) {
+  const months = billingPlanMonths(days, quantity);
+  if (months === null) return { expiresAt: new Date(base.getTime() + days * 24 * 3600 * 1000), billingAnchorDay: undefined };
+  const billingAnchorDay = billingAnchorDayFor(base, previousAnchorDay);
+  return { expiresAt: billingAddMonthsClamped(base, months, billingAnchorDay), billingAnchorDay };
 }
 
 async function applySubscriptionToUserUnlocked(
@@ -2862,6 +2916,7 @@ async function applySubscriptionToUserUnlocked(
   overrideDurationDays?: number | null,
   targetSubscriptionId?: number | null,
   allowSelfRenew = false,
+  purchaseQuantity = 1,
 ) {
   const paymentOrder = source === "payment" && paymentOrderNo ? await getPaymentOrderByOutTradeNoForUpdate(paymentOrderNo) : null;
   if (source === "payment" && paymentOrderNo) {
@@ -2883,6 +2938,7 @@ async function applySubscriptionToUserUnlocked(
   const forwardGroupIds = (plan as any).forwardGroupIds || [];
   if (hostIds.length === 0 && tunnelIds.length === 0 && forwardGroupIds.length === 0) throw new Error("套餐未绑定任何端口转发、隧道、转发链或转发组");
   const now = startsAt || new Date();
+  const billingQuantity = Number(paymentOrder?.planQuantity ?? purchaseQuantity);
   const durationDays = paymentOrder?.planDurationDays != null
     ? Number(paymentOrder.planDurationDays)
     : overrideDurationDays === null || overrideDurationDays === undefined
@@ -2976,22 +3032,27 @@ async function applySubscriptionToUserUnlocked(
     const baseExpiresAt = currentExpiresAt && Number.isFinite(currentExpiresAt.getTime()) && currentExpiresAt.getTime() > now.getTime()
       ? currentExpiresAt
       : now;
-    const expiresAt = !currentExpiresAt
-      ? null
-      : durationDays > 0
-        ? addSubscriptionDays(baseExpiresAt, durationDays)
-        : null;
+    const period = currentExpiresAt && durationDays > 0
+      ? subscriptionPeriodEnd(baseExpiresAt, durationDays,
+        baseExpiresAt === currentExpiresAt ? parsePlanSnapshot(sameActiveSubscription.planSnapshot)?.billingAnchorDay : undefined, billingQuantity)
+      : null;
+    const expiresAt = period?.expiresAt ?? null;
+    const billingAnchorDay = period?.billingAnchorDay;
     const existingNextTrafficResetAt = sameActiveSubscription.nextTrafficResetAt ? new Date(sameActiveSubscription.nextTrafficResetAt) : null;
     let nextTrafficResetAt = existingNextTrafficResetAt && Number.isFinite(existingNextTrafficResetAt.getTime())
       ? existingNextTrafficResetAt
       : null;
     if (snapshot.trafficLimit > 0 && snapshot.trafficResetMode !== "one_time") {
-      if ((user as any)?.trafficAutoReset) {
+      if (billingAnchorDay && existingNextTrafficResetAt && existingNextTrafficResetAt <= now && baseExpiresAt === currentExpiresAt) {
+        nextTrafficResetAt = existingNextTrafficResetAt;
+      } else if ((user as any)?.trafficAutoReset) {
         nextTrafficResetAt = nextConfiguredSubscriptionTrafficReset(user as any, sameActiveSubscription, now, expiresAt);
+      } else if (billingAnchorDay && expiresAt) {
+        nextTrafficResetAt = nextExpiryAlignedTrafficReset(now, expiresAt, billingAnchorDay);
       } else if (!nextTrafficResetAt || !Number.isFinite(nextTrafficResetAt.getTime()) || nextTrafficResetAt.getTime() <= now.getTime()) {
         nextTrafficResetAt = !existingNextTrafficResetAt && currentExpiresAt && expiresAt && currentExpiresAt.getTime() > now.getTime() && currentExpiresAt.getTime() < expiresAt.getTime()
           ? currentExpiresAt
-          : nextBillingMonthlyTrafficReset(now, expiresAt);
+          : nextBillingMonthlyTrafficReset(now, expiresAt, billingAnchorDay);
       }
       if (expiresAt && nextTrafficResetAt && nextTrafficResetAt.getTime() >= expiresAt.getTime()) {
         nextTrafficResetAt = null;
@@ -3006,7 +3067,7 @@ async function applySubscriptionToUserUnlocked(
       status: "active",
       expiresAt,
       nextTrafficResetAt,
-      planSnapshot: JSON.stringify({ ...snapshot, billingDurationDays: durationDays > 0 ? Math.floor(durationDays) : null }),
+      planSnapshot: JSON.stringify({ ...snapshot, billingAnchorDay, billingQuantity, billingDurationDays: durationDays > 0 ? Math.floor(durationDays) : null }),
     } as any;
     if (paymentOrderNo) {
       (updateData as any).paymentOrderNo = paymentOrderNo;
@@ -3042,11 +3103,12 @@ async function applySubscriptionToUserUnlocked(
   } else await reservePlanStock(planId);
   const block = await findAvailableSubscriptionPortBlock(Number(plan.portCount), hostIds, tunnelIds, forwardGroupIds);
   if (!block) throw new Error("套餐可用端口不足，无法分配连续端口段");
-  const expiresAt = durationDays > 0 ? addSubscriptionDays(now, durationDays) : null;
+  const period = durationDays > 0 ? subscriptionPeriodEnd(now, durationDays, undefined, billingQuantity) : null;
+  const expiresAt = period?.expiresAt ?? null;
   const nextTrafficResetAt = Number(plan.trafficLimit || 0) > 0 && normalizePlanTrafficResetMode(plan.trafficResetMode) !== "one_time"
     ? (user as any)?.trafficAutoReset
       ? nextConfiguredSubscriptionTrafficReset(user as any, { startedAt: now }, now, expiresAt)
-      : nextBillingMonthlyTrafficReset(now, expiresAt)
+      : nextBillingMonthlyTrafficReset(now, expiresAt, period?.billingAnchorDay)
     : null;
   const subscriptionId = await createUserSubscription({
     userId,
@@ -3055,7 +3117,7 @@ async function applySubscriptionToUserUnlocked(
     source,
     allowSelfRenew: source === "admin" ? Boolean(allowSelfRenew) : false,
     paymentOrderNo: paymentOrderNo ?? null,
-    planSnapshot: JSON.stringify({ ...buildPlanSnapshot(plan), billingDurationDays: durationDays > 0 ? Math.floor(durationDays) : null }),
+    planSnapshot: JSON.stringify({ ...buildPlanSnapshot(plan), billingAnchorDay: period?.billingAnchorDay, billingQuantity, billingDurationDays: durationDays > 0 ? Math.floor(durationDays) : null }),
     portRangeStart: block.start,
     portRangeEnd: block.end,
     nextTrafficResetAt,
@@ -3079,6 +3141,7 @@ export async function applySubscriptionToUser(
   overrideDurationDays?: number | null,
   targetSubscriptionId?: number | null,
   allowSelfRenew?: boolean,
+  purchaseQuantity = 1,
 ) {
   return withTrafficBillingUserTransaction(userId,
     // Port blocks are allocated by reading all active reservations and then
@@ -3094,6 +3157,7 @@ export async function applySubscriptionToUser(
       overrideDurationDays,
       targetSubscriptionId,
       allowSelfRenew,
+      purchaseQuantity,
     )),
   );
 }
@@ -3825,6 +3889,7 @@ export async function purchasePlanWithBalance(
   const totals = planCyclePurchaseTotals(plan, quantity, billingCycleDays);
   const amountCents = calculateDiscountedAmount(totals.priceCents, discount);
   if (amountCents > 0) {
+    if (String(plan.currency || "CNY").toUpperCase() !== "CNY") throw new Error("余额支付仅支持人民币套餐");
     await addUserBalance(userId, -amountCents, {
       type: "purchase",
       description: `购买套餐：${plan.name}${quantity > 1 ? ` × ${quantity} 期` : ""}`,
@@ -3839,6 +3904,8 @@ export async function purchasePlanWithBalance(
     undefined,
     totals.durationDays,
     checkout.subscriptionId,
+    false,
+    totals.quantity,
   );
   return result;
   }));

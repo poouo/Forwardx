@@ -1,4 +1,5 @@
 import { blockedTargetMatcher, gateBlockedTargets } from "./blockedForwardTargets";
+import { windowsRuleError, windowsTunnelError } from "./windowsAgent";
 import { isValidTargetHost } from "../shared/ruleTarget";
 import { receiveNginxIssues } from "./nginxTargetIssues";
 import { Router, Request, Response } from "express";
@@ -32,6 +33,7 @@ import {
   shouldPersistAgentPresence,
 } from "./agentHeartbeatGate";
 import { mapWithConcurrency } from "./asyncPool";
+import { gateRuleAccessLimits, recordRuleAccessSupport } from "./ruleAccessLimits";
 import { ipAccessLimitAction, ipAccessLimitSpecs } from "./ipAccessLimits";
 import { connectionLimitAction, connectionLimitSpecs } from "./connectionLimits";
 import { clearTunnelRuntimeStatusForHost, getTunnelRuntimeGeneration, isTunnelRuntimeHostReady } from "./tunnelRuntimeStatus";
@@ -79,6 +81,8 @@ import {
   buildNftTransitionCleanupCmds,
   killByPatternCmd,
   removeManagedServiceCmd,
+  removeManagedServicesCmd,
+  batchServiceRemovalCommands,
   GOST_API_DIR,
   gostRuntimeApiConfig,
   syncGostServiceIfConfigChangedCmd,
@@ -86,6 +90,7 @@ import {
   shQuote,
   startManagedServiceCmd,
   stopManagedServiceCmd,
+  stopManagedServicesCmd,
   writeGostRuntimeServiceCmd,
   writeManagedServiceCmd,
 } from "./agentActionCommands";
@@ -112,7 +117,7 @@ import {
 import { agentStatusOrderGuard, agentStatusOrderingKey } from "./agentStatusOrdering";
 import { forwardGroupProbeTopologyKey, tunnelProbeTopologyKey } from "./probeTopology";
 import { AGENT_REVERSE_GOST_VERSION, isReverseTunnel } from "@shared/tunnelDirection";
-import { reverseGostCertificatePaths, reverseGostChain, reverseGostExit, reverseGostHealthExit, reverseGostHealthProbe, reverseGostListener } from "./reverseGostTunnel";
+import { reverseGostAuth, reverseGostRoute, reverseGostCertificatePaths, reverseGostChain, reverseGostExit, reverseGostHealthExit, reverseGostHealthProbe, reverseGostListener } from "./reverseGostTunnel";
 import { reverseTunnelProbeKey } from "./reverseTunnelStatus";
 import { normalizeForwardXRuntimeTransportVersion, resolveLocalForwardXTransportVersion, resolveRuleTrafficPortForHost } from "./agentRuntimeRuleState";
 import {
@@ -149,6 +154,7 @@ import { observePresenceCapableHostActivity, registerPresenceCapableHost } from 
 import { recordAuthenticatedAgentActivity } from "./agentActivity";
 import { agentActionEpochKey, reconcileAgentActionEpochs, type AgentActionEpoch } from "./agentActionEpochs";
 import { NGINX_BIN, NGINX_SERVICE_NAME, NGINX_CONFIG_DIR, NGINX_CONFIG_PATH, NGINX_CERT_DIR, type NginxStreamServerOptions, buildNginxStreamServerBlock, buildNginxStreamConfig, buildNginxTunnelTlsClientOptions, buildNginxTunnelServerCertificate, buildNginxCertificateCleanupCmd, ensureNginxBinaryCmd, buildNginxRuntimeRetirementPlan } from "./agentNginxPlan";
+import { chainExitPool, chainExitRole, type ChainExitPool } from "./chainExitPool";
 import { agentLocalRuntimeStateCache, normalizeAgentRuntimeBoolean, runtimeBool, AGENT_RATE_LIMIT_GUARD_VERSION, RATE_LIMIT_GUARD_FORWARD_TYPES, buildGostRuleListener, forwardXUDPTargetAddress, type AgentLocalRuntimeRuleState, type AgentLocalRuntimeTunnelState, type AgentLocalRuntimeServiceState, type AgentLocalRuntimeState, selectForwardChainListenerPort, type ProtocolGuardPortPlan, PROTOCOL_GUARD_PROCESS_BACKENDS, shouldReconcileProtocolGuardBackend, allocateProtocolGuardPorts, userForwardRateLimitMbps, tunnelRateLimitMbps, forwardGroupRateLimitMbps, hasReportedRuleGuard, selectEffectiveForwardRateLimit, mbpsToBytesPerSecond, selectProtocolGuardRateLimit, selectProtocolGuardProxyProtocol } from "./agentRuntimePolicy";
 import { stableActionSignature, stableStateSignature, stableDesiredStateHash, normalizeAgentStateSignatures, normalizeRuntimeStateSignature, buildAgentStateResponseSections } from "./agentStateSignatures";
 import { REALM_CONFIG_DIR, realmTomlString, realmServiceNameForPort, realmConfigPathForPort, legacyRealmCleanupCmds, socatServiceNameForPort, legacySocatCleanupCmds, socatKillByProtocolCmd, realmGuardConfigPathForPort } from "./agentProcessCommands";
@@ -858,6 +864,9 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     logHostName = String((host as any).name || "").trim();
     updateAgentPluginInventory(logHostId, req.body?.pluginVersions, req.body?.pluginSyncSignatures);
     updateAgentToolInventory(logHostId, req.body?.forwardTools, req.body?.forwardToolsCheckedAt);
+    const ruleAccessSupported = req.body?.ruleAccessLimitsSupported === true
+      && req.body?.ipAccessLimitsSupported === true && req.body?.connectionLimitsSupported === true;
+    recordRuleAccessSupport(logHostId, ruleAccessSupported);
     recordAgentConnectionStats(logHostId, req.body?.connectionStats);
     recordIpSwitchAgentCapability(logHostId, req.body?.ipSwitchSupported);
 
@@ -1296,12 +1305,20 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     // 获取该主机的转发规则
     const [rawRules, hostTunnels, { protocols: forwardProtocolSettings, blockedTargets }, configRevision] = await Promise.all([
       db.getForwardRulesForAgent(host.id),
-      db.getTunnelsByHost(host.id),
+      db.getTunnelsByHost(host.id, { ensureCredentials: true }),
       getForwardRuntimeSettings(),
       latestConfigRevision(),
     ]);
     const matchesBlockedTarget = blockedTargetMatcher(blockedTargets);
-    const rules = gateBlockedTargets(await gateForwardRulesForRuntime(rawRules as any[]), matchesBlockedTarget);
+    const eligibleRules = gateBlockedTargets(await gateForwardRulesForRuntime(rawRules as any[]), matchesBlockedTarget);
+    const rules = gateRuleAccessLimits(eligibleRules, ruleAccessSupported);
+    const unsupportedRuleIds = new Set<number>();
+    if (!ruleAccessSupported) rules.forEach((rule, index) => {
+      if (rule !== eligibleRules[index]) unsupportedRuleIds.add(Number(rule.id));
+    });
+    if (unsupportedRuleIds.size && shouldLogAgentRuntimeDrift(logHostId, 0)) {
+      console.warn(`[Agent] host=${logHostId} 请升级入口 Agent，暂不启用 ${unsupportedRuleIds.size} 条设有连接数或 IP 限制的规则`);
+    }
     const actions: any[] = [];
     const dnsWatches = new Map<string, AgentDnsWatch>();
     const responseIssuedAt = Date.now();
@@ -1376,11 +1393,11 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         const serviceNameQuoted = shQuote(serviceName);
         const serviceActiveCheck = `if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl is-active --quiet ${serviceNameQuoted}.service; elif command -v rc-service >/dev/null 2>&1; then rc-service ${serviceNameQuoted} status >/dev/null 2>&1; elif [ -x /etc/init.d/${serviceName} ]; then /etc/init.d/${serviceName} status >/dev/null 2>&1; else false; fi`;
         const serviceEnabledCheck = `if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl is-enabled --quiet ${serviceNameQuoted}.service; elif command -v rc-update >/dev/null 2>&1; then rc-update show default 2>/dev/null | grep -q -F ${shQuote(serviceName)}; else false; fi`;
-        const enableRestoredService = `if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl enable ${serviceNameQuoted}.service; elif command -v rc-update >/dev/null 2>&1; then rc-update add ${serviceNameQuoted} default; else echo "[mimic] cannot restore enabled state for ${serviceName} on unsupported init system"; exit 1; fi`;
+        const enableRestoredService = `if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl enable --no-reload ${serviceNameQuoted}.service; elif command -v rc-update >/dev/null 2>&1; then rc-update add ${serviceNameQuoted} default; else echo "[mimic] cannot restore enabled state for ${serviceName} on unsupported init system"; exit 1; fi`;
         const restartRestoredService = `if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl restart ${serviceNameQuoted}.service; elif command -v rc-service >/dev/null 2>&1; then rc-service ${serviceNameQuoted} restart; elif [ -x /etc/init.d/${serviceName} ]; then /etc/init.d/${serviceName} restart; else echo "[mimic] cannot restore service ${serviceName} on unsupported init system"; exit 1; fi`;
         if (filters.length === 0) {
           removalCommands.push(
-            `if [ -f ${shQuote(configPath)} ] && grep -q '^# Managed by ForwardX$' ${shQuote(configPath)} 2>/dev/null; then ${stopManagedServiceCmd(serviceName)}; if [ -f ${shQuote(backupPath)} ]; then mv -f ${shQuote(backupPath)} ${shQuote(configPath)}; if [ -f ${shQuote(backupEnabledPath)} ]; then if ! { ${enableRestoredService}; }; then exit 1; fi; fi; if [ -f ${shQuote(backupActivePath)} ]; then if ! { ${restartRestoredService}; }; then exit 1; fi; fi; else rm -f ${shQuote(configPath)}; fi; rm -f ${shQuote(backupActivePath)} ${shQuote(backupEnabledPath)} ${shQuote(dnsRefreshPath)} ${shQuote(xdpModePath)} ${shQuote(lifecyclePath)} ${shQuote(configTempPath)} ${shQuote(`${configPath}.forwardx-last-good`)} ${shQuote(configPath)}.sha256 ${shQuote(bpfDropInPath)} 2>/dev/null || true; rmdir ${shQuote(bpfDropInDir)} 2>/dev/null || true; if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl daemon-reload 2>/dev/null || true; fi; fi; rm -f ${shQuote(xdpModePath)} ${shQuote(lifecyclePath)} 2>/dev/null || true`,
+            `if [ -f ${shQuote(configPath)} ] && grep -q '^# Managed by ForwardX$' ${shQuote(configPath)} 2>/dev/null; then ${stopManagedServiceCmd(serviceName, bpfDropInPath)} || exit 1; if [ -f ${shQuote(backupPath)} ]; then mv -f ${shQuote(backupPath)} ${shQuote(configPath)}; if [ -f ${shQuote(backupEnabledPath)} ]; then if ! { ${enableRestoredService}; }; then exit 1; fi; fi; if [ -f ${shQuote(backupActivePath)} ]; then if ! { ${restartRestoredService}; }; then exit 1; fi; fi; else rm -f ${shQuote(configPath)}; fi; rm -f ${shQuote(backupActivePath)} ${shQuote(backupEnabledPath)} ${shQuote(dnsRefreshPath)} ${shQuote(xdpModePath)} ${shQuote(lifecyclePath)} ${shQuote(configTempPath)} ${shQuote(`${configPath}.forwardx-last-good`)} ${shQuote(configPath)}.sha256 2>/dev/null || true; rmdir ${shQuote(bpfDropInDir)} 2>/dev/null || true; fi; rm -f ${shQuote(xdpModePath)} ${shQuote(lifecyclePath)} 2>/dev/null || true`,
           );
           continue;
         }
@@ -1407,7 +1424,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
           `if ! mimic show ${shQuote(networkInterface)} >/dev/null 2>&1; then echo "[mimic] runtime hooks are unavailable on ${shQuote(networkInterface)}"; systemctl status ${shQuote(serviceName)}.service --no-pager -l 2>/dev/null || true; journalctl -u ${shQuote(serviceName)}.service -n 80 --no-pager 2>/dev/null || true; exit 1; fi`,
           `mimic_lifecycle_tmp=${shQuote(`${lifecyclePath}.tmp`)}.$$; printf '%s' ${shQuote(lifecycleToken)} > "$mimic_lifecycle_tmp"; chmod 644 "$mimic_lifecycle_tmp"; mv -f "$mimic_lifecycle_tmp" ${shQuote(lifecyclePath)}`,
         ].filter(Boolean).join("\n"));
-        rollbackCommands.push(`if [ -f ${shQuote(`${configPath}.forwardx-last-good`)} ]; then cp -p ${shQuote(`${configPath}.forwardx-last-good`)} ${shQuote(configPath)}; ${startManagedServiceCmd(serviceName)}; elif [ -f ${shQuote(backupPath)} ]; then ${stopManagedServiceCmd(serviceName)}; cp -p ${shQuote(backupPath)} ${shQuote(configPath)}; if [ -f ${shQuote(backupEnabledPath)} ]; then if ! { ${enableRestoredService}; }; then exit 1; fi; fi; if [ -f ${shQuote(backupActivePath)} ]; then if ! { ${restartRestoredService}; }; then exit 1; fi; fi; rm -f ${shQuote(backupPath)} ${shQuote(backupActivePath)} ${shQuote(backupEnabledPath)} ${shQuote(dnsRefreshPath)} ${shQuote(xdpModePath)} ${shQuote(configTempPath)} ${shQuote(configPath)}.sha256 2>/dev/null || true; else ${stopManagedServiceCmd(serviceName)}; rm -f ${shQuote(configPath)} ${shQuote(xdpModePath)} 2>/dev/null || true; fi`);
+        rollbackCommands.push(`if [ -f ${shQuote(`${configPath}.forwardx-last-good`)} ]; then cp -p ${shQuote(`${configPath}.forwardx-last-good`)} ${shQuote(configPath)}; ${startManagedServiceCmd(serviceName)}; elif [ -f ${shQuote(backupPath)} ]; then ${stopManagedServiceCmd(serviceName, bpfDropInPath)} || exit 1; cp -p ${shQuote(backupPath)} ${shQuote(configPath)}; if [ -f ${shQuote(backupEnabledPath)} ]; then if ! { ${enableRestoredService}; }; then exit 1; fi; fi; if [ -f ${shQuote(backupActivePath)} ]; then if ! { ${restartRestoredService}; }; then exit 1; fi; fi; rm -f ${shQuote(backupPath)} ${shQuote(backupActivePath)} ${shQuote(backupEnabledPath)} ${shQuote(dnsRefreshPath)} ${shQuote(xdpModePath)} ${shQuote(configTempPath)} ${shQuote(configPath)}.sha256 2>/dev/null || true; else ${stopManagedServiceCmd(serviceName, bpfDropInPath)} || exit 1; rm -f ${shQuote(configPath)} ${shQuote(xdpModePath)} 2>/dev/null || true; fi`);
       }
       return { commands: cmds, removalCommands, rollbackCommands };
     };
@@ -1540,17 +1557,17 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       const id = Number(hostId);
       if (!Number.isFinite(id) || id <= 0) return null;
       if (forwardChainHostById.has(id)) return forwardChainHostById.get(id);
-      const nextHost = await db.getHostById(id);
-      forwardChainHostById.set(id, nextHost || null);
-      return nextHost || null;
+      const pending = db.getHostById(id);
+      forwardChainHostById.set(id, pending);
+      return pending;
     };
     const getForwardChainGroup = async (groupId: number) => {
       const id = Number(groupId);
       if (!Number.isFinite(id) || id <= 0) return null;
       if (forwardChainGroupById.has(id)) return forwardChainGroupById.get(id);
-      const group = await db.getForwardGroupById(id);
-      forwardChainGroupById.set(id, group || null);
-      return group || null;
+      const pending = db.getForwardGroupById(id);
+      forwardChainGroupById.set(id, pending);
+      return pending;
     };
     const getForwardChainChildren = async (templateRuleId: number) => {
       const id = Number(templateRuleId);
@@ -1562,6 +1579,15 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       }
       return pending;
     };
+    const chainPools = new Map<number, ChainExitPool>();
+    const exitListeners = new Map<number, ReturnType<typeof db.chainExitListenersByTemplate>>();
+    const blockedChainRules = new Set<number>();
+    const blockChainChild = (rule: any) => {
+      blockedChainRules.add(Number(rule.id));
+      rule.isEnabled = false;
+      rule.resourceAccessDenied = true;
+      return null;
+    };
     const resolveForwardChainTarget = async (rule: any) => {
       const groupId = Number(rule?.forwardGroupId || 0);
       const memberId = Number(rule?.forwardGroupMemberId || 0);
@@ -1571,6 +1597,32 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       const members = [...(((group as any).members || []) as any[])]
         .filter((member: any) => runtimeBool(member?.isEnabled))
         .sort((a: any, b: any) => Number(a.priority) - Number(b.priority));
+      const role = chainExitRole(group, members, rule);
+      if (role === "blocked") return blockChainChild(rule);
+      if (role === "exit") return null;
+      if (role === "dispatch") {
+        if (req.body?.chainExitPoolSupported !== true) return blockChainChild(rule);
+        if (Number(rule.hostId) !== Number(members[0]?.hostId) && members[0]?.isChainExit) {
+          const entry = await getForwardChainGroup(group.entryGroupId);
+          if (entry?.groupMode !== "entry" || !runtimeBool(entry.isEnabled) ||
+              !entry.members.some((m: any) => runtimeBool(m.isEnabled) && Number(m.hostId) === Number(rule.hostId))) return blockChainChild(rule);
+        }
+        let snapshot = exitListeners.get(groupId);
+        if (!snapshot) {
+          snapshot = db.chainExitListenersByTemplate(groupId, members.filter(m => runtimeBool(m.isChainExit)).map(m => Number(m.id)));
+          exitListeners.set(groupId, snapshot);
+        }
+        const pool = await chainExitPool(group, await getForwardChainGroup(group.exitGroupId),
+          (await snapshot).get(Number(rule.forwardGroupRuleId)) || [], async (exit) => {
+            const next = await getForwardChainHost(Number(exit.hostId));
+            if (!next || !runtimeBool(next.isOnline)) return "";
+            const address = chainMemberAddress(exit, next);
+            // Independent cache keys for each endpoint, separate from positive rule ids.
+            return dnsChangedIpByHost.get(address.toLowerCase()) || resolveTargetIpCached(-Number(exit.id), address);
+          });
+        chainPools.set(Number(rule.id), pool);
+        return null;
+      }
       const memberIdx = members.findIndex((member: any) => Number(member.id) === memberId);
       if (memberIdx < 0) return null;
       const currentMember = members[memberIdx] as any;
@@ -1702,7 +1754,11 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       Number(host.id),
       (hostTunnels as any[]).map((tunnel: any) => Number(tunnel.id)),
     );
-    const agentAllRules = gateBlockedTargets(await gateForwardRulesForRuntime(rawAgentAllRules as any[]), matchesBlockedTarget);
+    const scopedRules = gateBlockedTargets(await gateForwardRulesForRuntime(rawAgentAllRules as any[]), matchesBlockedTarget);
+    // Exit and relay hosts need no rule-level support. Keep local entry decisions
+    // consistent in both views, including tunnels with multiple entry hosts.
+    const agentAllRules = gateRuleAccessLimits(scopedRules, ruleAccessSupported, unsupportedRuleIds);
+    for (const rule of agentAllRules) if (blockedChainRules.has(Number(rule.id))) blockChainChild(rule);
     const forwardGroupHealthConfigs = await db.getForwardGroupHealthConfigs(([...agentAllRules, ...agentHostRules] as any[])
       .map((rule: any) => Number(rule?.forwardGroupId || 0)));
     const forwardGroupRuntimeConfigById = new Map((forwardGroupHealthConfigs as any[])
@@ -1940,13 +1996,16 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     // below is a runtime copy; saved membership, ports and enable switches stay intact.
     const trafficExcludedHosts = await getTrafficExcludedHostIds();
     if (trafficExcludedHosts.size > 0) {
+      for (const pool of chainPools.values()) {
+        pool.targets = pool.targets.filter(target => !trafficExcludedHosts.has(target.hostId));
+      }
       const groupById = new Map<number, any>();
       for (const rule of [...agentHostRules, ...agentAllRules] as any[]) {
         const groupId = Number(rule.forwardGroupId || 0);
         if (groupId > 0 && !groupById.has(groupId)) groupById.set(groupId, await db.getForwardGroupById(groupId));
         const group = groupById.get(groupId);
         const chainHostIds = String(group?.groupMode) === "chain"
-          ? (group.members || []).filter((m: any) => runtimeBool(m.isEnabled, true)).map((m: any) => Number(m.hostId)) : [];
+          ? (group.members || []).filter((m: any) => runtimeBool(m.isEnabled, true) && !runtimeBool(m.isChainExit)).map((m: any) => Number(m.hostId)) : [];
         if (groupRuleTrafficBlocked(rule, trafficExcludedHosts, chainHostIds)) {
           rule.isEnabled = false;
           rule.resourceAccessDenied = true;
@@ -2091,7 +2150,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     };
     const gostRules = agentHostRules
       .filter((r: any) => {
-        if (runtimeBool(r.pendingDelete) || !runtimeBool(r.isEnabled) || r.forwardType !== "gost") return false;
+        if (chainPools.has(Number(r.id)) || runtimeBool(r.pendingDelete) || !runtimeBool(r.isEnabled) || r.forwardType !== "gost") return false;
         const tunnel = (r as any).tunnelId ? tunnelById.get((r as any).tunnelId) as any : null;
         if (tunnel && isNginxTunnelMode(tunnel)) return false;
         if (isReverseTunnel(tunnel) && !runtimeBool(tunnel.isEnabled)) return false;
@@ -2856,6 +2915,21 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         });
       }
     }
+    const reverseProbeOptions = (tunnel: any) => {
+      if (isForwardXWireGuardV2(tunnel)) return { wireGuardPeerId: String(tunnel.exitHostId) };
+      if (isForwardXTunnel(tunnel)) return { reverseFxp: true };
+      return { reverseGost: reverseGostHealthProbe(tunnel, RUNTIME_CONFIG_DIR) };
+    };
+    const withReverseProbe = (test: any) => {
+      if (test?.kind !== "tunnel-hop") return test;
+      const tunnel = tunnelById.get(Number(test.tunnelId));
+      if (!isReverseTunnel(tunnel) || Number(tunnel.entryHostId) !== Number(host.id)) return test;
+      return {
+        ...test, ...reverseProbeOptions(tunnel),
+        targetIp: "127.0.0.1",
+        targetPort: Number(isForwardXWireGuardV2(tunnel) ? tunnel.listenPort : tunnel.reverseListenPort),
+      };
+    };
     const tunnelProbes = (await Promise.all((hostTunnels as any[])
       .filter((tunnel: any) => runtimeBool(tunnel.isEnabled) && isTunnelProtocolEnabled(forwardProtocolSettings, tunnel))
       .map(async (tunnel: any) => {
@@ -2877,7 +2951,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
             protocol: "tcp",
             probeKey: reverseTunnelProbeKey(tunnel),
             topologyKey,
-            ...(wireGuard ? { wireGuardPeerId: String(tunnel.exitHostId) } : { reverseGost: reverseGostHealthProbe(tunnel, RUNTIME_CONFIG_DIR) }),
+            ...reverseProbeOptions(tunnel),
           };
         }
         if (Array.isArray(hops) && hops.length >= 3) {
@@ -3021,6 +3095,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       });
     };
     const shouldUseRuleGuard = async (rule: any) => {
+      if (chainPools.has(Number(rule.id))) return true;
       if(rule.listenFamily && rule.forwardType==="gost" && !rule.tunnelId) return true;
       const tunnel = tunnelForRule(rule);
       const nginxTunnelEntry = isNginxTunnelEntryRule(rule, tunnel);
@@ -3045,7 +3120,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     const guardListenPort = (rule: any) => protocolGuardPortsForRule(rule).guardListenPort;
     const guardBackendPort = (rule: any) => protocolGuardPortsForRule(rule).guardBackendPort;
     const guardTargetForRule = (rule: any, useRuleGuard: boolean) => (
-      useRuleGuard && shouldUseProcessBackendGuard(rule)
+      useRuleGuard && !chainPools.has(Number(rule.id)) && shouldUseProcessBackendGuard(rule)
         && (!tunnelForRule(rule) || isNginxTunnelEntryRule(rule))
         ? {
             targetIp: "127.0.0.1",
@@ -3066,7 +3141,8 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         `forwardx-socat-guard-tcp-${sourcePort}`,
         `forwardx-socat-guard-udp-${sourcePort}`,
       ];
-      const cmds = services.filter((name) => !keep.has(name)).map((name) => removeManagedServiceCmd(name));
+      const obsolete = services.filter((name) => !keep.has(name));
+      const cmds = obsolete.length ? [removeManagedServicesCmd(...obsolete)] : [];
       if (!keep.has(realmGuardService)) {
         cmds.push(`rm -f ${shQuote(realmGuardConfigPathForPort(sourcePort))} ${shQuote(`${realmGuardConfigPathForPort(sourcePort)}.sha256`)} 2>/dev/null || true`);
       }
@@ -3165,103 +3241,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         ? `127.0.0.1:${guardListenPort(rule)}`
         : failoverTargetAddr(rule, "exitSend");
     };
-    const gostServiceConfig = (await Promise.all(gostRules
-      .map(async (r: any) => {
-        const useRuleGuard = await shouldUseRuleGuard(r);
-        const tunnel = (r as any).tunnelId ? tunnelById.get((r as any).tunnelId) as any : null;
-        if (tunnel && !isGostTunnelMode(tunnel)) return [];
-        const protos = tunnel ? tunnelForwardProtos(r.protocol) : forwardRuleProtocols(r.protocol);
-        return Promise.all(protos.map(async (proto) => {
-          const tunnelHops = tunnel ? tunnelHopsByTunnelId.get(Number(tunnel.id)) : null;
-          const firstHop = Array.isArray(tunnelHops) && tunnelHops.length >= 2 ? (tunnelHops[0] as any) : null;
-          const isMultiHopTunnel = Array.isArray(tunnelHops) && tunnelHops.length >= 3;
-          const useMultiHopEntry =
-            isMultiHopTunnel
-            && isCurrentHostTunnelEntry(tunnel);
-          const relayFailover = useMultiHopEntry && isTunnelRelayFailover(tunnel, tunnelHops);
-          const exitCandidateCount = tunnel ? tunnelExitEndpointsForRule(r, tunnel).length : 0;
-          const routeRetries = Math.max(
-            relayFailover ? tunnelRelayCandidates(tunnelHops as any[]).length - 1 : 0,
-            exitCandidateCount - 1,
-          );
-          // Every multi-exit strategy must fail over promptly when a node is
-          // blackholed.  The selector already retries the remaining nodes;
-          // leaving the default dial timeout here makes round-robin/random/
-          // hash wait on the dead endpoint before that retry can happen.
-          const fastFailover = shouldUseFastTunnelFailover(exitCandidateCount, relayFailover);
-          const tunnelExitHost = tunnel ? tunnelExitEndpointById.get(tunnel.id)?.host : "";
-          const tunnelProxyPlan = tunnel ? tunnelProxyProtocolPlan(r) : null;
-          const protocolPlan = tunnel ? planGostTunnelRuleProtocol({
-            protocol: r.protocol,
-            tunnelId: Number(tunnel.id),
-            ruleId: Number(r.id),
-            secretSeed: tunnelSecretSeed(tunnel),
-          }) : null;
-          const handlerProxyMetadata = proto === "tcp"
-            ? (tunnel ? tunnelProxyPlan?.entryHandler : maybeProxyProtocolMetadata(r, "send"))
-            : undefined;
-          const serviceListenPort = useRuleGuard && !tunnel ? guardBackendPort(r) : Number(r.sourcePort);
-          const service: any = {
-            name: `fwx-${r.id}-${proto}`,
-            addr: useRuleGuard && !tunnel ? `127.0.0.1:${serviceListenPort}` : `:${serviceListenPort}`,
-            handler: tunnel
-              ? {
-                  type: proto,
-                  chain: isReverseTunnel(tunnel) ? `chain-tunnel-${r.id}-${proto}` : `chain-tunnel-${r.id}`,
-                  ...(routeRetries > 0 ? { retries: routeRetries } : {}),
-                  ...(handlerProxyMetadata ? { metadata: handlerProxyMetadata } : {}),
-                }
-              : { type: proto, ...(handlerProxyMetadata ? { metadata: handlerProxyMetadata } : {}) },
-            listener: buildGostRuleListener(proto),
-          };
-          if (proto === "tcp" && tunnelProxyPlan?.entryListener) {
-            service.metadata = tunnelProxyPlan.entryListener;
-          } else if (proto === "tcp" && !tunnel && proxyProtocolEnabled(r, "receive")) {
-            service.metadata = maybeProxyProtocolMetadata(r, "receive");
-          } else if (proto === "tcp" && useRuleGuard && proxyProtocolEnabled(r, "send")) {
-            service.metadata = gostProxyProtocolMetadata(proxyProtocolVersion(r));
-          }
-          if (fastFailover) {
-            service.metadata = { ...(service.metadata || {}), dialTimeout: "3s" };
-          }
-          // Private local API counters provide per-rule payload statistics. Only
-          // business entry listeners are counted, never tunnel hops or exits.
-          service.metadata = { ...(service.metadata || {}), enableStats: true, "observer.resetTraffic": false };
-          if (!tunnel) {
-            service.forwarder = {
-              nodes: [{
-                name: `target-${r.id}`,
-                addr: failoverTargetAddr(r),
-                connector: { type: proto },
-                dialer: { type: proto },
-              }],
-            };
-          } else if (isReverseTunnel(tunnel)) {
-            // The exit registration owns the business target. This local
-            // destination is only a placeholder for GOST's CONNECT request.
-            service.forwarder = { nodes: [{ name: `target-${r.id}`, addr: "127.0.0.1:1" }] };
-          } else if (!useMultiHopEntry && (!tunnelExitHost || tunnelExitEndpointsForRule(r, tunnel).length === 0)) {
-            return null;
-          } else if (useMultiHopEntry || protocolPlan?.entryNeedsTarget) {
-            service.forwarder = {
-              nodes: [{
-                name: `target-${r.id}`,
-                addr: protocolPlan?.entryNeedsTarget
-                  ? await gostTunnelExitTargetAddr(r, tunnel)
-                  : failoverTargetAddr(r),
-                connector: { type: proto },
-                dialer: { type: proto },
-              }],
-            };
-          }
-          return applyGostLimiter(service, r, tunnel);
-        }));
-      })))
-      .flat()
-      .filter(Boolean);
-    const tunnelGostChains = (await Promise.all(gostRules
-      .filter((r: any) => runtimeBool(r.isEnabled) && r.forwardType === "gost" && r.tunnelId)
-      .map(async (r: any) => {
+    const buildGostEntryChain = async (r: any) => {
         const tunnel = tunnelById.get((r as any).tunnelId) as any;
         if (!isGostTunnelMode(tunnel) || isReverseTunnel(tunnel)) return null;
         const tunnelExitHost = tunnel ? tunnelExitEndpointById.get(tunnel.id)?.host : "";
@@ -3359,7 +3339,331 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
             )] : exitNodes,
           }],
         };
-      }))).filter(Boolean);
+    };
+    // Windows uses the built-in Go proxy. The full snapshot is authoritative,
+    // including an empty array. Never send shell actions or systemd units.
+    if (req.body?.agentPlatform === "windows") {
+      const version = req.body.windowsRuntimeVersion;
+      if (version !== 1 && version !== 2 && version !== 3) {
+        res.status(409).json({ error: "Unsupported Windows runtime version" });
+        return;
+      }
+      const live = new Map((localRuntimeState.state?.rules ?? []).map(item => [Number(item.ruleId), item]));
+      const modes = await db.getForwardGroupModesByIds(agentHostRules.map(rule => Number(rule.forwardGroupId)));
+      const chains = new Set(modes.filter(group => group.groupMode === "chain").map(group => group.id));
+      const incompatibility = (tunnel: any) => version < 2
+        ? "请更新 Windows Agent 以使用隧道"
+        : windowsTunnelError(tunnel, (tunnelHopsByTunnelId.get(Number(tunnel.id))?.length ?? 0) >= 3, version);
+      const windowsLink = async (tunnel: any, rule?: any, sourcePort = 0, hopIndex = -1) => {
+        const tunnelId = Number(tunnel.id);
+        const hops = tunnelHopsByTunnelId.get(tunnelId) || [];
+        const wireGuard = isForwardXWireGuardV2(tunnel) ? await getCurrentHostForwardXWireGuardPlan(tunnel) : undefined;
+        if (wireGuard === null) return null;
+        if (isGostTunnelMode(tunnel)) {
+          const mode = gostTunnelTransportType(tunnel.mode);
+          const relayInput = { tunnelId, secretSeed: tunnelSecretSeed(tunnel) };
+          if (isReverseTunnel(tunnel)) {
+            if (!tunnel.secret || (mode !== "tcp" && (!tunnel.reverseCertPem || !tunnel.reverseKeyPem))) return null;
+            const entry = isCurrentHostTunnelEntry(tunnel);
+            const hostName = entry ? "127.0.0.1" : await reverseTunnelEntryAddress(tunnel);
+            if (!hostName) return null;
+            const routes = [];
+            const list = rule ? [rule] : entry ? [] : tunnelExitRules.filter(r => Number(r.tunnelId) === tunnelId);
+            for (const r of list) {
+              for (const protocol of tunnelForwardProtos(r.protocol)) {
+                const id = reverseGostRoute(tunnel, `rule-${r.id}-${protocol}`).id;
+                routes.push({ id, protocol, target: entry ? undefined : await gostTunnelExitTargetAddr(r,tunnel) });
+              }
+            }
+            return { gost: { mode, auth: reverseGostAuth(tunnel), udp: buildGostRuleListener("udp").metadata,
+              reverse: {
+                entry, endpoint: endpointHostPort(hostName, tunnel.reverseListenPort), routes,
+                health: reverseGostRoute(tunnel, "health").id,
+                certificate: !rule && mode !== "tcp" ? tunnel.reverseCertPem : undefined,
+                privateKey: entry && !rule && mode !== "tcp" ? tunnel.reverseKeyPem : undefined,
+              },
+            } };
+          }
+          if (!rule) {
+            const relay = hopIndex >= 0 && hopIndex < hops.length - 1
+              ? planGostTunnelHopRelay(relayInput) : planGostTunnelExitRelay(relayInput);
+            return { gost: { mode: hopIndex === 0 ? "tcp" : mode, auth: relay.auth } };
+          }
+          const chain = await buildGostEntryChain(rule);
+          if (!chain || !chain.hops.length) return null;
+          const destination = chain.hops[0].nodes[0];
+          if (!destination) return null;
+          return { gost: { mode, auth: planGostTunnelExitRelay(relayInput).auth, address: destination.addr,
+            hops: version >= 3 ? chain.hops : undefined,
+            target: await gostTunnelExitTargetAddr(rule,tunnel), udp: buildGostRuleListener("udp").metadata } };
+        }
+        if (!isForwardXTunnel(tunnel)) return null;
+        const key = tunnelSecretSeed(tunnel);
+        const base = { tunnelId, dnsGeneration: tunnelDnsGeneration(tunnel) };
+        if (isReverseTunnel(tunnel) && !wireGuard) {
+          const reverseConnectHost = await reverseTunnelEntryAddress(tunnel);
+          if (!reverseConnectHost || !tunnel.reverseListenPort || !key) return null;
+          const reverseRule = (r: any) => ({
+            role: "entry", ruleId: Number(r.id), tunnelId, reverse: true, key,
+            targetIp: processTarget(r), targetPort: Number(r.targetPort), protocol: normalizeForwardRuleProtocol(r.protocol),
+          });
+          const fxp = await applyForwardXTransport(rule ? {
+            ...base, ...reverseRule(rule), reverseConnectHost, reverseListenPort: Number(tunnel.reverseListenPort),
+          } : {
+            ...base, role: "reverse-exit", reverse: true, ruleId: 0, key,
+            reverseConnectHost, reverseConnectPort: Number(tunnel.reverseListenPort),
+            entries: agentAllRules.filter(r => Number(r.tunnelId) === tunnelId && r.forwardType === "gost"
+              && runtimeBool(r.isEnabled) && !runtimeBool(r.pendingDelete)
+              && isRuleProtocolEnabled(forwardProtocolSettings, r, tunnel)).map(reverseRule),
+          },tunnel);
+          return fxp ? { fxp } : null;
+        }
+        if (!rule && hopIndex > 0) {
+          const fxp = await buildForwardXHopSpec(tunnel, hops, hopIndex, "apply");
+          if (!fxp) return null;
+          if (hopIndex === hops.length - 1) fxp.udpTargets = forwardXUDPTargets(tunnel);
+          return { fxp, wireGuard };
+        }
+        const routes = rule ? await forwardXEntryRoutes(rule,tunnel) : [];
+        const route = routes[0];
+        if (rule && !route) return null;
+        const proxy = rule && effectiveTunnelProxyProtocolOptions({
+          entryReceive: proxyProtocolEnabled(rule,"entryReceive"), entrySend: proxyProtocolEnabled(rule,"entrySend"),
+          exitReceive: proxyProtocolEnabled(rule,"exitReceive"), exitSend: proxyProtocolEnabled(rule,"exitSend"),
+          version: proxyProtocolVersion(rule),
+        });
+        const fxp = await applyForwardXTransport({
+          ...base,
+          ...(route ? {
+            role:"entry", ruleId:Number(rule.id), protocol:normalizeForwardRuleProtocol(rule.protocol),
+            exitHost: route.host, exitPort:route.port, exitPeerId:wireGuard ? String(route.hostId) : undefined,
+            exitStrategy: isTunnelRelayFailover(tunnel, hops) ? "fallback" : forwardXExitStrategy(tunnel.loadBalanceStrategy),
+            exits: routes.map(r => ({ host: r.host, port: r.port, key: r.key, peerId: wireGuard ? String(r.hostId) : undefined })),
+            targetIp:processTarget(rule), targetPort:Number(rule.targetPort), key:route.key,
+            proxyProtocolExitReceive:proxy.exitReceive, proxyProtocolExitSend:proxy.exitSend, proxyProtocolVersion:proxy.version,
+          } : {
+            role:"exit", ruleId:0, protocol:"both", listenPort:sourcePort,
+            key, udpTargets:forwardXUDPTargets(tunnel),
+          }),
+        },tunnel);
+        return fxp ? {fxp,wireGuard} : null;
+      };
+      const nativeRules = await Promise.all(agentHostRules.map(async rule => {
+        const id = Number(rule.id);
+        const local = live.get(id);
+        const tunnel = tunnelForRule(rule);
+        const enabled = runtimeBool(rule.isEnabled) && !runtimeBool(rule.pendingDelete)
+          && (!rule.tunnelId || (!!tunnel && runtimeBool(tunnel.isEnabled) && isCurrentHostTunnelEntry(tunnel)))
+          && isRuleProtocolEnabled(forwardProtocolSettings, rule, tunnel);
+        const account = userAccessLimits(Number(rule.userId));
+        let unsupported = !enabled ? "" : windowsRuleError(rule, chains.has(Number(rule.forwardGroupId))) || (tunnel && incompatibility(tunnel)) || "";
+        const link = enabled && tunnel && !unsupported ? await windowsLink(tunnel,rule) : undefined;
+        if (link === null) unsupported = "Windows 隧道端点配置尚未就绪";
+        return {
+          sourceHash: tunnel?.loadBalanceStrategy === "ip_hash",
+          tunnelId:Number(rule.tunnelId || 0), link, ruleId: id, userId: Number(rule.userId), scopeId: Number(rule.forwardGroupRuleId || id),
+          op: enabled ? "apply" : "remove", statusType: "rule", forwardType: "guard",
+          listenPort: Number(rule.sourcePort), sourcePort: Number(rule.sourcePort),
+          bindAddress: guardBindAddress(rule.listenFamily), protocol: normalizeForwardRuleProtocol(rule.protocol),
+          targetIp: String(processTarget(rule) || "").replace(/^\[|\]$/g, ""), targetPort: Number(rule.targetPort),
+          policy: protocolPolicyFromHost(host), proxyProtocolReceive: proxyProtocolEnabled(rule, "receive"),
+          proxyProtocolSend: proxyProtocolEnabled(rule, "send"), proxyProtocolVersion: proxyProtocolVersion(rule),
+          ...ruleRateLimits(rule,tunnel), maxIPs: Number(rule.maxIPs || 0), maxConnections: Number(rule.maxConnections || 0),
+          accountIPs: account.maxIPs, accountConnections: account.maxConnections, unsupported,
+          running: enabled ? !!local?.ready && runtimeBool(rule.isRunning) && !unsupported
+            : !!local || runtimeBool(rule.pendingDelete) || runtimeBool(rule.isRunning),
+        };
+      }));
+      const exits = [];
+      const bridges = [];
+      // WireGuard latency probes use the user-space network even when no
+      // forwarding listener has been assigned to the tunnel yet.
+      const probePeers = [];
+      const activeEntries = new Set(nativeRules.filter(rule => rule.link).map(rule => rule.tunnelId));
+      for (const tunnel of hostTunnels as any[]) {
+        if (isCurrentHostTunnelEntry(tunnel) && isForwardXWireGuardV2(tunnel)
+            && !activeEntries.has(Number(tunnel.id)) && runtimeBool(tunnel.isEnabled)
+            && isTunnelProtocolEnabled(forwardProtocolSettings, tunnel) && !incompatibility(tunnel)) {
+          const plan = await getCurrentHostForwardXWireGuardPlan(tunnel);
+          if (plan) probePeers.push(plan);
+        }
+        const tunnelId = Number(tunnel.id);
+        const hops = tunnelHopsByTunnelId.get(tunnelId) || [];
+        const index = hops.findIndex((hop: any) => Number(hop.hostId) === Number(host.id));
+        const extra = (tunnelExitNodesByTunnelId.get(tunnelId) || [])
+          .find((node: any) => runtimeBool(node.isEnabled,true) && Number(node.hostId) === Number(host.id));
+        const reverse = isReverseTunnel(tunnel) && !isForwardXWireGuardV2(tunnel);
+        const entryService = (reverse && isGostTunnelMode(tunnel) && isCurrentHostTunnelEntry(tunnel))
+          || (index === 0 && hops.length >= 3);
+        if (!entryService && index < 1 && !extra && Number(tunnel.exitHostId) !== Number(host.id)) continue;
+        const passive = entryService && isForwardXTunnel(tunnel);
+        const sourcePort = reverse ? (entryService ? Number(tunnel.reverseListenPort) : 0)
+          : Number((index >= 0 ? hops[index] : extra || tunnel).listenPort);
+        const enabled = runtimeBool(tunnel.isEnabled) && isTunnelProtocolEnabled(forwardProtocolSettings,tunnel)
+          && (!extra || normalizeExitGroupStrategy(tunnel.loadBalanceStrategy) !== "none");
+        const error = enabled ? incompatibility(tunnel) : "";
+        const link = enabled && !error && !passive ? await windowsLink(tunnel, undefined, sourcePort, index) : undefined;
+        const local = localRuntimeState.state?.tunnels?.find(t => t.tunnelId === tunnelId && t.port === sourcePort);
+        const ready = index >= 0 || extra || runtimeBool(tunnel.loadBalanceEnabled)
+          ? isTunnelRuntimeHostReady(tunnelId,Number(host.id)) : runtimeBool(tunnel.isRunning);
+        const available = passive || (reverse && !entryService && !sourcePort) || !!local?.ready;
+        const endpoint = {
+          tunnelId, ruleId:0, statusType:"tunnel", op:enabled ? "apply" : "remove", entryService, passive,
+          forwardType: index >= 0 ? tunnelHopRuntimeForwardType(tunnel) : tunnelExitRuntimeForwardType(tunnel), sourcePort, link,
+          unsupported:error || (link === null ? "Windows 隧道端点配置尚未就绪" : ""),
+          running:enabled ? available && ready : !!local || ready,
+        };
+        exits.push({...endpoint, issuedAt:responseIssuedAt});
+        if (!link || !isGostTunnelMode(tunnel)) continue;
+        for (const rule of tunnelExitRules.filter((r:any)=>Number(r.tunnelId)===tunnelId)) {
+          const policy=await tunnelProtocolPolicy(tunnel);
+          const proxy=tunnelProxyProtocolPlan(rule);
+          if (!shouldUseProtocolGuard(rule,policy) && !proxy.exitBridgeReceive && !proxy.exitBridgeSend) continue;
+          bridges.push({ruleId:rule.id,tunnelId,listenPort:guardListenPort(rule),bindAddress:"127.0.0.1",
+            targetIp:processTarget(rule),targetPort:rule.targetPort,protocol:normalizeForwardRuleProtocol(rule.protocol),
+            policy,proxyProtocolReceive:!!proxy.exitBridgeReceive,proxyProtocolSend:!!proxy.exitBridgeSend,
+            proxyProtocolVersion:proxyProtocolVersion(rule)});
+        }
+      }
+      const stamps = resolveActionIssuedAts(Number(host.id), [...nativeRules,...exits], responseIssuedAt, configRevision);
+      exits.forEach((endpoint,index) => {
+        endpoint.issuedAt = stamps[nativeRules.length+index] || responseIssuedAt;
+        agentStatusOrderGuard.expect(agentStatusOrderingKey(Number(host.id),endpoint),endpoint.issuedAt,responseIssuedAt);
+      });
+      const snapshot = nativeRules.map((rule, index) => {
+        const issuedAt = stamps[index] || responseIssuedAt;
+        agentStatusOrderGuard.expect(agentStatusOrderingKey(Number(host.id), rule), issuedAt, responseIssuedAt);
+        return { ...rule, issuedAt };
+      });
+      const expected = snapshot.filter(rule => rule.op === "apply");
+      const ready = expected.filter(rule => rule.running).length;
+      const pending = expected.length - ready + snapshot.filter(rule => rule.op === "remove" && rule.running).length;
+      if (previousHost.agentPendingActions !== pending || previousHost.agentReadyRules !== ready ||
+          previousHost.agentExpectedRules !== expected.length || recoveryTriggered || (!pending && previousHost.agentRecoveryStartedAt && !previousHost.agentRecoveryCompletedAt)) {
+        await db.updateHostHeartbeat(host.id, { agentPendingActions: pending, agentReadyRules: ready,
+          agentExpectedRules: expected.length, agentRecoveryProgressAt: new Date(),
+          agentRecoveryExpected: expected.length, agentRecoveryReady: ready,
+          ...(!pending ? { agentRecoveryCompletedAt: new Date() } : {}),
+        } as any);
+      }
+      const selfTests = [];
+      for (const test of await db.getPendingForwardTestsByHost(host.id)) {
+        if (!await db.markForwardTestRunning(test.id)) continue;
+        const meta = parseSelfTestMeta((test as any).requestMessage ?? test.message);
+        const probe = buildMetaAgentSelfTestPayload(test, meta) || await pendingRuleSelfTest(test);
+        if (probe) selfTests.push(withReverseProbe(probe));
+      }
+      const { panelMigration, panelUrl } = await heartbeatUpgrade(host, agentVersion, responseIssuedAt);
+      const forceTcping = hasHostTcpingRequest(host.id);
+      if (forceTcping) clearHostTcpingRequest(host.id);
+      res.json({
+        success: true, windowsRuntime: { version, rules: snapshot, exits, bridges, probePeers }, panelMigration, panelUrl,
+        actions: [], selfTests, tunnelProbes, hostProbeServices: await db.getHostProbeTasksForHost(host.id),
+        runningRules: expected.filter(rule => !rule.unsupported).map(({ruleId, sourcePort, targetIp, targetPort, protocol, forwardType}) =>
+          ({ruleId, sourcePort, targetIp, targetPort, protocol, forwardType})),
+        forceTcping, linkSpeedTasks: takeLinkSpeedTasks(host.id), streamUnlockTests: takeStreamUnlockAgentTasks(host.id),
+        trafficReportInterval: isHostMetricsWatching(host.id) ? 10 : 30,
+      });
+      return;
+    }
+
+    const gostServiceConfig = (await Promise.all(gostRules
+      .map(async (r: any) => {
+        const useRuleGuard = await shouldUseRuleGuard(r);
+        const tunnel = (r as any).tunnelId ? tunnelById.get((r as any).tunnelId) as any : null;
+        if (tunnel && !isGostTunnelMode(tunnel)) return [];
+        const protos = tunnel ? tunnelForwardProtos(r.protocol) : forwardRuleProtocols(r.protocol);
+        return Promise.all(protos.map(async (proto) => {
+          const tunnelHops = tunnel ? tunnelHopsByTunnelId.get(Number(tunnel.id)) : null;
+          const firstHop = Array.isArray(tunnelHops) && tunnelHops.length >= 2 ? (tunnelHops[0] as any) : null;
+          const isMultiHopTunnel = Array.isArray(tunnelHops) && tunnelHops.length >= 3;
+          const useMultiHopEntry =
+            isMultiHopTunnel
+            && isCurrentHostTunnelEntry(tunnel);
+          const relayFailover = useMultiHopEntry && isTunnelRelayFailover(tunnel, tunnelHops);
+          const exitCandidateCount = tunnel ? tunnelExitEndpointsForRule(r, tunnel).length : 0;
+          const routeRetries = Math.max(
+            relayFailover ? tunnelRelayCandidates(tunnelHops as any[]).length - 1 : 0,
+            exitCandidateCount - 1,
+          );
+          // Every multi-exit strategy must fail over promptly when a node is
+          // blackholed.  The selector already retries the remaining nodes;
+          // leaving the default dial timeout here makes round-robin/random/
+          // hash wait on the dead endpoint before that retry can happen.
+          const fastFailover = shouldUseFastTunnelFailover(exitCandidateCount, relayFailover);
+          const tunnelExitHost = tunnel ? tunnelExitEndpointById.get(tunnel.id)?.host : "";
+          const tunnelProxyPlan = tunnel ? tunnelProxyProtocolPlan(r) : null;
+          const protocolPlan = tunnel ? planGostTunnelRuleProtocol({
+            protocol: r.protocol,
+            tunnelId: Number(tunnel.id),
+            ruleId: Number(r.id),
+            secretSeed: tunnelSecretSeed(tunnel),
+          }) : null;
+          const handlerProxyMetadata = proto === "tcp"
+            ? (tunnel ? tunnelProxyPlan?.entryHandler : maybeProxyProtocolMetadata(r, "send"))
+            : undefined;
+          const serviceListenPort = useRuleGuard && !tunnel ? guardBackendPort(r) : Number(r.sourcePort);
+          const service: any = {
+            name: `fwx-${r.id}-${proto}`,
+            addr: useRuleGuard && !tunnel ? `127.0.0.1:${serviceListenPort}` : `:${serviceListenPort}`,
+            handler: tunnel
+              ? {
+                  type: proto,
+                  chain: isReverseTunnel(tunnel) ? `chain-tunnel-${r.id}-${proto}` : `chain-tunnel-${r.id}`,
+                  ...(routeRetries > 0 ? { retries: routeRetries } : {}),
+                  ...(handlerProxyMetadata ? { metadata: handlerProxyMetadata } : {}),
+                }
+              : { type: proto, ...(handlerProxyMetadata ? { metadata: handlerProxyMetadata } : {}) },
+            listener: buildGostRuleListener(proto),
+          };
+          if (proto === "tcp" && tunnelProxyPlan?.entryListener) {
+            service.metadata = tunnelProxyPlan.entryListener;
+          } else if (proto === "tcp" && !tunnel && proxyProtocolEnabled(r, "receive")) {
+            service.metadata = maybeProxyProtocolMetadata(r, "receive");
+          } else if (proto === "tcp" && useRuleGuard && proxyProtocolEnabled(r, "send")) {
+            service.metadata = gostProxyProtocolMetadata(proxyProtocolVersion(r));
+          }
+          if (fastFailover) {
+            service.metadata = { ...(service.metadata || {}), dialTimeout: "3s" };
+          }
+          // Private local API counters provide per-rule payload statistics. Only
+          // business entry listeners are counted, never tunnel hops or exits.
+          service.metadata = { ...(service.metadata || {}), enableStats: true, "observer.resetTraffic": false };
+          if (!tunnel) {
+            service.forwarder = {
+              nodes: [{
+                name: `target-${r.id}`,
+                addr: failoverTargetAddr(r),
+                connector: { type: proto },
+                dialer: { type: proto },
+              }],
+            };
+          } else if (isReverseTunnel(tunnel)) {
+            // The exit registration owns the business target. This local
+            // destination is only a placeholder for GOST's CONNECT request.
+            service.forwarder = { nodes: [{ name: `target-${r.id}`, addr: "127.0.0.1:1" }] };
+          } else if (!useMultiHopEntry && (!tunnelExitHost || tunnelExitEndpointsForRule(r, tunnel).length === 0)) {
+            return null;
+          } else if (useMultiHopEntry || protocolPlan?.entryNeedsTarget) {
+            service.forwarder = {
+              nodes: [{
+                name: `target-${r.id}`,
+                addr: protocolPlan?.entryNeedsTarget
+                  ? await gostTunnelExitTargetAddr(r, tunnel)
+                  : failoverTargetAddr(r),
+                connector: { type: proto },
+                dialer: { type: proto },
+              }],
+            };
+          }
+          return applyGostLimiter(service, r, tunnel);
+        }));
+      })))
+      .flat()
+      .filter(Boolean);
+    const tunnelGostChains = (await Promise.all(gostRules
+      .filter((r: any) => runtimeBool(r.isEnabled) && r.forwardType === "gost" && r.tunnelId)
+      .map(buildGostEntryChain))).filter(Boolean);
     const gostChains = [...tunnelGostChains];
     const gostManagedConfigs: any[] = [];
     for (const tunnel of hostTunnels as any[]) {
@@ -3429,17 +3733,16 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         `mkdir -p ${shQuote(RUNTIME_CONFIG_DIR)}`,
         `mkdir -p ${shQuote(GOST_API_DIR)} && chmod 700 ${shQuote(GOST_API_DIR)}`,
         ...proxyDebugCmds,
-        writeGostRuntimeServiceCmd(gostServiceName, RUNTIME_BIN, RUNTIME_CONFIG_PATH),
-        stopManagedServiceCmd(LEGACY_GOST_SERVICE_NAME),
       ];
       if (gostServiceConfig.length > 0) {
         cmds.unshift(ensureRuntimeBinaryCmd());
+        cmds.push(writeGostRuntimeServiceCmd(gostServiceName, RUNTIME_BIN, RUNTIME_CONFIG_PATH), stopManagedServiceCmd(LEGACY_GOST_SERVICE_NAME));
         if (anyTunnelDnsRefresh(hostTunnels as any[])) {
           cmds.push(dnsRuntimeRefreshCmd("gost"), `rm -f ${shQuote(`${RUNTIME_CONFIG_PATH}.sha256`)} 2>/dev/null || true`);
         }
         cmds.push(syncGostServiceIfConfigChangedCmd(gostServiceName, RUNTIME_CONFIG_PATH));
       } else {
-        cmds.push(stopManagedServiceCmd(gostServiceName));
+        cmds.push(stopManagedServicesCmd(LEGACY_GOST_SERVICE_NAME, gostServiceName));
       }
       return cmds;
     };
@@ -3511,17 +3814,16 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         `mkdir -p ${shQuote(RUNTIME_CONFIG_DIR)}`,
         `mkdir -p ${shQuote(GOST_API_DIR)} && chmod 700 ${shQuote(GOST_API_DIR)}`,
         ...proxyDebugCmds,
-        writeGostRuntimeServiceCmd(TUNNEL_RUNTIME_SERVICE_NAME, RUNTIME_BIN, TUNNEL_RUNTIME_CONFIG_PATH),
-        stopManagedServiceCmd(LEGACY_TUNNEL_SERVICE_NAME),
       ];
       if (services.length > 0) {
         cmds.unshift(ensureRuntimeBinaryCmd());
+        cmds.push(writeGostRuntimeServiceCmd(TUNNEL_RUNTIME_SERVICE_NAME, RUNTIME_BIN, TUNNEL_RUNTIME_CONFIG_PATH), stopManagedServiceCmd(LEGACY_TUNNEL_SERVICE_NAME));
         if (anyTunnelDnsRefresh(hostTunnels as any[])) {
           cmds.push(dnsRuntimeRefreshCmd("gost-tunnel"), `rm -f ${shQuote(`${TUNNEL_RUNTIME_CONFIG_PATH}.sha256`)} 2>/dev/null || true`);
         }
         cmds.push(syncGostServiceIfConfigChangedCmd(TUNNEL_RUNTIME_SERVICE_NAME, TUNNEL_RUNTIME_CONFIG_PATH));
       } else {
-        cmds.push(stopManagedServiceCmd(TUNNEL_RUNTIME_SERVICE_NAME));
+        cmds.push(stopManagedServicesCmd(LEGACY_TUNNEL_SERVICE_NAME, TUNNEL_RUNTIME_SERVICE_NAME));
       }
       return cmds;
     };
@@ -3649,7 +3951,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       };
 
       for (const rule of agentHostRules as any[]) {
-        if (!rule || runtimeBool(rule.pendingDelete) || !runtimeBool(rule.isEnabled) || rule.forwardType !== "nginx") continue;
+        if (!rule || chainPools.has(Number(rule.id)) || runtimeBool(rule.pendingDelete) || !runtimeBool(rule.isEnabled) || rule.forwardType !== "nginx") continue;
         if (!isRuleProtocolEnabled(forwardProtocolSettings, rule, null)) continue;
         const useRuleGuard = await shouldUseRuleGuard(rule);
         const listenPort = useRuleGuard ? guardBackendPort(rule) : Number(rule.sourcePort);
@@ -3946,8 +4248,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         if (normalizeForwardRuleProtocol(rule.protocol) === "both") {
           const svcTcp = `forwardx-socat-tcp-${rule.sourcePort}`;
           const svcUdp = `forwardx-socat-udp-${rule.sourcePort}`;
-          removeCmds.push(removeManagedServiceCmd(svcTcp));
-          removeCmds.push(removeManagedServiceCmd(svcUdp));
+          removeCmds.push(removeManagedServicesCmd(svcTcp, svcUdp));
         } else {
           const svcName = socatServiceNameForPort(rule.sourcePort, rule.protocol);
           removeCmds.push(removeManagedServiceCmd(svcName));
@@ -4322,7 +4623,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
             && isRuleProtocolEnabled(forwardProtocolSettings, rule, tunnel);
         });
       const fxpEntries = ruleEntries.map((rule: any) => ({
-        role: isEntry ? "entry" : "entry",
+        role: "entry",
         tunnelId: Number(tunnel.id),
         ruleId: Number(rule.id),
         listenPort: isEntry ? Number(rule.sourcePort) : 0,
@@ -4332,7 +4633,6 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         key: tunnelSecretSeed(tunnel),
         reverse: true,
       }));
-      if (isEntry && fxpEntries.length === 0) continue;
       const baseSpec: any = isEntry ? {
         role: "reverse-entry-group",
         reverse: true,
@@ -4341,7 +4641,8 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         key: tunnelSecretSeed(tunnel),
         reverseConnectHost: String(tunnel.reverseConnectHost || defaultTunnelHostAddress(tunnel)),
         reverseListenPort: Number(tunnel.reverseListenPort || 0),
-        maxConnections: Math.max(0, ...fxpEntries.map((item: any) => Number(ruleEntries.find((r: any) => Number(r.id) === item.ruleId)?.maxConnections || 0))),
+        // Limits apply to individual entry ports, never to the shared reverse transport.
+        maxConnections: 0,
         panelUrl: await resolveAgentAdvertisedPanelUrl(host),
       } : {
         role: "reverse-exit",
@@ -4354,7 +4655,9 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         entries: fxpEntries,
         panelUrl: await resolveAgentAdvertisedPanelUrl(host),
       };
-      const fxp = transportEnabled && fxpEntries.length > 0 ? await applyForwardXTransport(baseSpec, tunnel) : baseSpec;
+      const fxp = transportEnabled && fxpEntries.length > 0
+        ? await applyForwardXTransport(baseSpec, tunnel)
+        : { ...baseSpec, transportVersion: forwardXTransportVersionForTunnel(tunnel) };
       if (!fxp) continue;
       const ready = isTunnelRuntimeHostReady(Number(tunnel.id), Number(host.id));
       if (transportEnabled && fxpEntries.length > 0) {
@@ -4644,6 +4947,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
               tunnelId: 0,
               listenPort: Number(rule.sourcePort),
               bindAddress:guardBindAddress(rule.listenFamily),
+              chainExitPool: chainPools.get(Number(rule.id)),
               targetIp: guardTarget.targetIp,
               targetPort: guardTarget.targetPort,
               backendPort: guardTarget.backendPort,
@@ -4732,6 +5036,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
             tunnelId: 0,
             listenPort: Number(rule.sourcePort),
             bindAddress:guardBindAddress(rule.listenFamily),
+            chainExitPool: chainPools.get(Number(rule.id)),
             targetIp: guardTarget.targetIp,
             targetPort: guardTarget.targetPort,
             backendPort: guardTarget.backendPort,
@@ -5320,8 +5625,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
           if (normalizeForwardRuleProtocol(rule.protocol) === "both") {
             const svcTcp = `forwardx-socat-tcp-${rule.sourcePort}`;
             const svcUdp = `forwardx-socat-udp-${rule.sourcePort}`;
-            removeCmds.push(removeManagedServiceCmd(svcTcp));
-            removeCmds.push(removeManagedServiceCmd(svcUdp));
+            removeCmds.push(removeManagedServicesCmd(svcTcp, svcUdp));
           } else {
             const svcName = socatServiceNameForPort(rule.sourcePort, rule.protocol);
             removeCmds.push(removeManagedServiceCmd(svcName));
@@ -5747,16 +6051,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         const meta = parseSelfTestMeta((t as any).requestMessage ?? (t as any).message);
         const metaSelfTest = buildMetaAgentSelfTestPayload(t, meta);
         if (metaSelfTest) {
-          const tunnel = "tunnelId" in metaSelfTest ? tunnelById.get(Number(metaSelfTest.tunnelId)) : null;
-          if (isReverseTunnel(tunnel) && tunnel.mode === "tls" && tunnel.secret && metaSelfTest.kind === "tunnel-hop") {
-            selfTests.push({
-              ...metaSelfTest,
-              targetPort: Number(tunnel.reverseListenPort),
-              reverseGost: reverseGostHealthProbe(tunnel, RUNTIME_CONFIG_DIR),
-            });
-          } else {
-            selfTests.push(metaSelfTest);
-          }
+          selfTests.push(withReverseProbe(metaSelfTest));
           continue;
         }
         const payload = await pendingRuleSelfTest(t);
@@ -6096,6 +6391,11 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       if (connectionAction) actions.push(connectionAction);
     }
     const effectiveActions = dropStalePortRemoveActions(actions, protectedRuleRemoveActionKeys);
+    for (const action of effectiveActions) {
+      if (action.op === "remove" && Array.isArray(action.commands)) {
+        action.commands = batchServiceRemovalCommands(action.commands);
+      }
+    }
     const actionBatchIssuedAt = resolveActionBatchIssuedAt(Number(host.id), effectiveActions, responseIssuedAt);
     const actionIssuedAts = resolveActionIssuedAts(Number(host.id), effectiveActions, responseIssuedAt, configRevision);
     const ruleByIdForDesired = new Map((rules as any[]).map((rule: any) => [Number(rule.id), rule]));
@@ -6314,6 +6614,8 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     if (stablePlanReady) {
       agentStableHeartbeatPlanCache.remember(host.id, {
         plannedAt: responseIssuedAt,
+        // Readiness of remote listeners can change without a local revision.
+        ...(chainPools.size ? { auditIntervalMs: 15_000 } : {}),
         configRevision,
         desiredStateHash,
         localStateSignature: localRuntimeStateSignature,

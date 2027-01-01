@@ -4,17 +4,20 @@
 
 | 组件 | 版本 |
 | --- | --- |
-| 面板 | 2.3.314 |
-| Android / iOS | 2.4.28 |
-| Agent | 2.2.222 |
-| FXP 运行时 | 2.2.126 |
+| 面板 | 2.3.315 |
+| Android / iOS | 2.4.29 |
+| Agent | 2.2.223 |
+| FXP 运行时 | 2.2.127 |
 
-`2.3.314` 于 2026-12-29 发布，修复主机监控指标清理任务在 MySQL 上长时间运行、重复叠加并阻塞主机指标写入的问题。该修复仅涉及面板端清理逻辑与 `host_metrics` 索引，Agent、FXP 运行时、Android / iOS 和 OpenWrt 软件包版本均无需变更；升级面板后启动时会自动补齐索引。升级前请阅读[升级与备份](./upgrade-backup.md)。完整记录见 [中文 changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.md) / [English changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.en.md)。
+`2.3.315` 于 2027-01-01 发布，新增 [Windows Agent 与配置工具](./agent.md)、[转发链出口组](./port-chains.md) 和[单条规则连接数与 IP 限制](./rules.md)，并更新按月计费和支付校验。完整记录见 [中文 changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.md) 和 [English changelog](https://github.com/poouo/Forwardx/blob/main/CHANGELOG.en.md)。
+
+升级前请阅读[升级与备份](./upgrade-backup.md)。升级时请尽量让隧道各节点同时在线。面板保留已有密钥，仅对缺失密钥的历史隧道生成并同步随机密钥，切换时相关连接可能短暂重连。请同时升级移动客户端，旧版安装包不会自动获得原生安全修复。使用 Mimic 共享缓存时请按[签名配置说明](./rules.md)更新可信构建机与面板。
 
 表中是仓库源码里的版本号。各平台安装包由 GitHub Actions 分别构建，完成时间有先后，升级前请确认 [GitHub Releases](https://github.com/poouo/Forwardx/releases) 里已经有对应附件。Android 和 iOS 共用一个 App 版本号，与面板、Agent、FXP 的版本号各自独立；iOS 包需要 [自行签名](./mobile-app.md)。
 
 ## 需要升级 Agent 的功能
 
+- 单条规则连接数和 IP 限制需要入口 Agent `2.2.223`。转发链引用出口组需要升级直接连接出口组的 Linux Agent。Windows 与 Linux 混合隧道建议全链路使用此版本和配套 FXP 运行时 `2.2.127`。
 - 限制端口转发的入口监听地址族需要 Agent `2.2.220` 或更高版本。使用 ForwardX 隧道时请在同一维护窗口更新整条链路。
 - Guard 限速接管修复需要升级到 Agent `2.2.218`。
 - ForwardxWG 和新版 ForwardX V2 转发及链路测速需要升级到 Agent `2.2.217`。

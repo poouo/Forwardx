@@ -56,7 +56,7 @@ apply_config() {
     echo "白名单防火墙规则应用失败（退出码: ${apply_status}）" >&2
     return "${apply_status}"
   fi
-  cn_install_systemd_service
+  if [[ "${1:-}" != runtime ]]; then cn_install_systemd_service || return 1; fi
   echo "已按 ForwardX 插件配置应用白名单规则。"
 }
 
@@ -477,7 +477,11 @@ update_asn_rules() {
 
 clear_rules() {
   cn_require_root
-  cn_disable_systemd_service
+  # Older installed units call "clear" from ExecStop. Never synchronously
+  # stop the same unit from inside its own stop job.
+  if [[ "${1:-}" != runtime && -z "${SERVICE_RESULT:-}" ]]; then
+    cn_disable_systemd_service || return 1
+  fi
   cn_render_best_effort_clear_commands | cn_run_rendered_commands
   echo "已清除 china-region-whitelist 管理的规则。"
 }
@@ -485,6 +489,8 @@ clear_rules() {
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   case "${1:-status}" in
     apply-config) apply_config ;;
+    apply-runtime) apply_config runtime ;;
+    clear-runtime) clear_rules runtime ;;
     dry-run-config) dry_run_config ;;
     status) status_rules ;;
     status-json) status_rules_json ;;

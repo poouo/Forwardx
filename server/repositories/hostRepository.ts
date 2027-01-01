@@ -31,6 +31,7 @@ import { pageResult, pageWindowForTotal, type PageRequest } from "../../shared/p
 import { recordConfigAuditEvent, shouldAuditConfigPatch } from "../configAudit";
 import { HOST_ONLINE_TTL_MS } from "../hostHeartbeatPolicy";
 import { invalidateAgentAuthTokenCandidates, isBatchAgentAuthToken } from "./tokenRepository";
+import { isWindowsAgentHost } from "../../shared/agentPlatform";
 import { hostAvailabilityRecorder } from "./hostAvailabilityRepository";
 import { getSetting, setSetting } from "./settingsRepository";
 import {
@@ -452,6 +453,7 @@ function compactHostOption(host: any) {
     isOnline: host?.isOnline,
     lastHeartbeat: host?.lastHeartbeat,
     agentVersion: host?.agentVersion,
+    windowsAgent: isWindowsAgentHost(host?.osInfo),
     ddnsEnabled: host?.ddnsEnabled,
     ddnsDomain: host?.ddnsDomain,
     ddnsIpVersion: host?.ddnsIpVersion,
@@ -515,6 +517,7 @@ export async function getHostOptions(ownerUserId?: number, allowedHostIds?: numb
         isOnline: hosts.isOnline,
         lastHeartbeat: hosts.lastHeartbeat,
         agentVersion: hosts.agentVersion,
+        osInfo: hosts.osInfo,
         ddnsEnabled: hosts.ddnsEnabled,
         ddnsDomain: hosts.ddnsDomain,
         ddnsIpVersion: hosts.ddnsIpVersion,

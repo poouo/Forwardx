@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="$ROOT_DIR/dist/openwrt"
 AGENT_OUT="$ROOT_DIR/dist/agent"
 VERSION="$(sed -nE 's/.*AGENT_VERSION[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$ROOT_DIR/shared/versions.ts" | head -n 1)"
-PACKAGE_REVISION="${PACKAGE_REVISION:-10}"
+PACKAGE_REVISION="${PACKAGE_REVISION:-11}"
 
 if [[ -z "$VERSION" ]]; then
   echo "AGENT_VERSION was not found" >&2

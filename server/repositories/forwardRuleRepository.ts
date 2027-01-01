@@ -678,6 +678,8 @@ export async function getForwardRuleTrafficContextsByIds(ruleIds: number[]) {
         quotaUsedIn: forwardRules.quotaUsedIn,
         adminManaged: forwardRules.adminManaged,
         rateLimitMbps: forwardRules.rateLimitMbps,
+        maxConnections: forwardRules.maxConnections,
+        maxIPs: forwardRules.maxIPs,
         expiresAt: forwardRules.expiresAt,
         ruleLimitReason: forwardRules.ruleLimitReason,
         trafficTunnelId: tunnels.id,
@@ -734,6 +736,7 @@ export async function getForwardRuleTrafficContextsByIds(ruleIds: number[]) {
         id: forwardGroupMembers.id,
         groupId: forwardGroupMembers.groupId,
         hostId: forwardGroupMembers.hostId,
+        isChainExit: forwardGroupMembers.isChainExit,
         isEnabled: forwardGroupMembers.isEnabled,
         priority: forwardGroupMembers.priority,
       })
@@ -784,6 +787,8 @@ export async function getForwardRuleTrafficContextsByIds(ruleIds: number[]) {
         quotaUsedIn: row.quotaUsedIn,
         adminManaged: row.adminManaged,
         rateLimitMbps: row.rateLimitMbps,
+        maxConnections: row.maxConnections,
+        maxIPs: row.maxIPs,
         expiresAt: row.expiresAt,
         ruleLimitReason: row.ruleLimitReason,
       },
@@ -1079,6 +1084,30 @@ export async function getForwardGroupChildRules(groupId: number) {
       sql`${forwardRules.forwardGroupRuleId} IS NOT NULL`,
     ))
     .orderBy(desc(forwardRules.createdAt));
+}
+
+/** Snapshot only the listening exit ports, once per chain and heartbeat. */
+export async function chainExitListenersByTemplate(groupId: number, memberIds: number[]) {
+  const db = await getDb();
+  const listeners = new Map<number, any[]>();
+  if (!db || !memberIds.length) return listeners;
+  const rows = await db.select({
+    forwardGroupRuleId: forwardRules.forwardGroupRuleId,
+    forwardGroupMemberId: forwardRules.forwardGroupMemberId,
+    hostId: forwardRules.hostId,
+    sourcePort: forwardRules.sourcePort,
+  }).from(forwardRules).where(and(
+    eq(forwardRules.forwardGroupId, groupId),
+    inArray(forwardRules.forwardGroupMemberId, memberIds),
+    eq(forwardRules.isEnabled, true), eq(forwardRules.isRunning, true), eq(forwardRules.pendingDelete, false),
+  ));
+  for (const row of rows) {
+    const id = Number(row.forwardGroupRuleId);
+    const targets = listeners.get(id) || [];
+    targets.push(row);
+    listeners.set(id, targets);
+  }
+  return listeners;
 }
 
 export async function getForwardGroupChildRulesForTemplate(templateRuleId: number) {

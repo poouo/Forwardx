@@ -17,6 +17,7 @@ test("subscription auto-renewal is timely, cycle-preserving, live-configured, an
     const runtime = await import(moduleUrl("server/dbRuntime.ts"));
     const schema = await import(moduleUrl("server/dbSchema.ts"));
     const billing = await import(moduleUrl("server/repositories/billingRepository.ts"));
+    const { billingAddMonthsClamped } = await import(moduleUrl("shared/billingTime.ts"));
     const users = await import(moduleUrl("server/repositories/userRepository.ts"));
     const quote = (name) => '"' + name + '"';
     const insert = async (table, columns, values) => runtime.executeRaw(
@@ -49,7 +50,7 @@ test("subscription auto-renewal is timely, cycle-preserving, live-configured, an
       assert.equal(await billing.expireUserSubscriptions(), 0);
       let [renewed] = await runtime.queryRaw('SELECT "status", "expiresAt", "planSnapshot" FROM "user_subscriptions" WHERE "id" = ?', [11]);
       assert.equal(renewed.status, "active");
-      assert.equal(Number(renewed.expiresAt), now + 60 + 90 * 86400);
+      assert.equal(Number(renewed.expiresAt), billingAddMonthsClamped((now + 60) * 1000, 3).getTime() / 1000);
       assert.equal(JSON.parse(renewed.planSnapshot).billingDurationDays, 90);
       let [renewedUser] = await runtime.queryRaw('SELECT "balanceCents", "trafficUsed" FROM "users" WHERE "id" = ?', [1]);
       assert.equal(Number(renewedUser.balanceCents), 2500);

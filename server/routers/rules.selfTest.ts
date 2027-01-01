@@ -131,6 +131,7 @@ export const selfTestRulesRouter = router({
                 targetPort: probe.targetPort,
                 method: probe.method,
                 hopLabel: probe.hopLabel,
+                exitHostId: probe.exitHostId,
                 routeLabel: probe.routeLabel,
                 batchId,
                 latencyMode: chainLatencyMode,

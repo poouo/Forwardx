@@ -161,6 +161,7 @@ export function selectAgentTrafficReportInterval(input: {
 
 export type AgentStableHeartbeatPlan = {
   plannedAt: number;
+  auditIntervalMs?: number;
   configRevision: number;
   desiredStateHash: string;
   localStateSignature: string;
@@ -236,7 +237,7 @@ export class AgentStableHeartbeatPlanCache {
     const plan = this.plans.get(hostId);
     if (!plan) return null;
     const currentTime = input.now ?? this.now();
-    if (currentTime - plan.plannedAt >= this.auditIntervalMs) return null;
+    if (currentTime - plan.plannedAt >= Math.min(this.auditIntervalMs, plan.auditIntervalMs ?? this.auditIntervalMs)) return null;
     if (
       input.forceReconcile
       || input.hasBlockingWork

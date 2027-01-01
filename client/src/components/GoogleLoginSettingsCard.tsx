@@ -48,7 +48,7 @@ export default function GoogleLoginSettingsCard() {
         <p className="break-words text-xs text-muted-foreground">{t("将此完整地址填写到 Google Cloud 的“已获授权的重定向 URI”。正式部署使用 HTTPS，本机开发可使用 HTTP。请从同一面板域名发起登录。")}</p>
       </div>
       <HelpDetails title={t("配置与账号说明")}>
-        <p>{t("关闭注册时，仅已绑定 Google 的账户可以登录。新账户仍为普通用户，不自动开通转发权限，并遵守邮箱注册白名单。")}</p>
+        <p>{t("关闭注册时，仅已绑定 Google 的账户可以使用 Google 登录。首次注册须符合邮箱白名单要求，新账户为普通用户，默认开启转发权限。")}</p>
         <p>{t("已有账户请先使用原方式登录，再到个人中心绑定 Google；不会根据相同邮箱自动合并账户。已有双重验证继续生效。")}</p>
         <p>{t("用户浏览器和面板服务器都需要能访问 Google。本入口用于网页版，移动 App 仍可使用原有登录方式。")}</p>
         <a className="inline-block text-primary underline underline-offset-4" href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer">{t("打开 Google Cloud 配置客户端")}</a>
