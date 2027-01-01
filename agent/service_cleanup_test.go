@@ -123,15 +123,50 @@ func TestManagedCleanupLinux(t *testing.T) {
 			t.Fatalf("%s exists=%v, expected %v", path, err == nil, exists)
 		}
 	}
-	run := func(script, extra string) string {
+	binDir := filepath.Join(root, "stub-bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeStub := func(name, body string) {
+		t.Helper()
+		path := filepath.Join(binDir, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// dash rejects function names such as update-rc.d and rc-service, so use
+	// executable stubs on PATH instead of shell functions.
+	writeStub("systemctl", `echo systemctl "$@"`)
+	writeStub("update-rc.d", "echo update-rc.d")
+	writeStub("chkconfig", "echo chkconfig")
+	// rc-update is redirected to /dev/null by the cleanup script, so the stub
+	// writes to fd 3, which exec 3>&1 below connects to the captured output.
+	writeStub("rc-update", `echo rc-update "$@" >&3`)
+	run := func(script, extra string, extraStubs ...string) string {
 		t.Helper()
 		var replacements []string
 		for _, p := range []string{"/etc/", "/run/", "/sys/", "/lib/", "/usr/", "/var/"} {
 			replacements = append(replacements, p, root+p)
 		}
 		script = strings.NewReplacer(replacements...).Replace(script)
-		stub := "set -eu\nexec 3>&1\nsystemctl() { echo systemctl \"$@\"; }\nupdate-rc.d() { echo update-rc.d; }\nchkconfig() { echo chkconfig; }\nrc-update() { echo rc-update \"$@\" >&3; }\n"
-		out, err := exec.Command("sh", "-c", stub+extra+"\n"+script).CombinedOutput()
+		for _, name := range extraStubs {
+			if name != "rc-service" {
+				t.Fatalf("unknown test stub %q", name)
+			}
+			writeStub(name, `echo rc-service "$@"`)
+		}
+		cmd := exec.Command("sh", "-c", "set -eu\nexec 3>&1\n"+extra+"\n"+script)
+		env := make([]string, 0, len(os.Environ())+1)
+		for _, entry := range os.Environ() {
+			if !strings.HasPrefix(entry, "PATH=") {
+				env = append(env, entry)
+			}
+		}
+		cmd.Env = append(env, "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
@@ -195,7 +230,7 @@ func TestManagedCleanupLinux(t *testing.T) {
 	}
 	create("/etc/init.d/"+a, "#!/bin/sh\necho init-stop\n")
 	link("/etc/runlevels/default/" + a)
-	got := run(cleanup, "rc-service() { echo rc-service \"$@\"; }")
+	got := run(cleanup, "", "rc-service")
 	if got != "rc-service "+a+" stop\nrc-update del "+a+" default\n" {
 		t.Fatal(got)
 	}

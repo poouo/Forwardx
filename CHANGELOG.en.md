@@ -2,6 +2,17 @@
 
 [简体中文](CHANGELOG.md) | [English](CHANGELOG.en.md)
 
+## [2.3.316] - 2027-01-01
+
+### Version
+
+- Panel `2.3.316`; Android / iOS remain `2.4.29`, Agent `2.2.223`, ForwardX FXP runtime `2.2.127`. This patch only fixes release pipeline tests and has no product behavior changes. No additional Agent or mobile updates are required.
+
+### Build and tests
+
+- Fixed the service cleanup test for Linux release environments. Its stubs no longer define dotted or hyphenated shell functions that dash rejects; executable stubs are injected through a temporary `PATH` so Ubuntu CI and local runs behave consistently.
+- Updated the host heartbeat traffic-shutdown assertion to match the current implementation, where only non-platform Agents advertise support.
+
 ## [2.3.315] - 2027-01-01
 
 ### Upgrade notes
